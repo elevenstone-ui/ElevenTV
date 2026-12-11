@@ -571,12 +571,13 @@ private fun InfoColumn(
                 entry.genres.forEach { genre ->
                     Box(
                         modifier = Modifier
-                            .background(C.Glass, CircleShape)
                             .focusRing(
                                 onClick = { onOpenGenre(genre) },
                                 scale = 1.05f,
                                 shape = CircleShape,
                             )
+                            // 底色在焦点环之后：scale 只缩放后面的绘制，否则环会跟胶囊脱开
+                            .background(C.Glass, CircleShape)
                             .padding(horizontal = D.Lg, vertical = 3.dp),
                     ) {
                         TvText(genre, style = T.Caption, color = C.Text1, maxLines = 1)
@@ -624,16 +625,17 @@ private fun SeasonChip(label: String, selected: Boolean, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .height(D.ChipH + 5.dp)
-            .background(
-                if (selected) C.Text1 else C.Glass,
-                CircleShape,
-            )
+            // 底色在焦点环之后：scale 只缩放后面的绘制，否则环会跟胶囊脱开
             .focusRing(
                 onClick = onClick,
                 scale = 1.03f,
                 shape = CircleShape,
                 // 选中项底色是文字色，白环看不见，光晕保持 2dp
                 glow = D.FocusGlowInverted,
+            )
+            .background(
+                if (selected) C.Text1 else C.Glass,
+                CircleShape,
             )
             .padding(horizontal = D.Lg),
     ) {

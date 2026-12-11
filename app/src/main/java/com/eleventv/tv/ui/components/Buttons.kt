@@ -66,11 +66,6 @@ fun TvButton(
         horizontalArrangement = Arrangement.spacedBy(D.ButtonGap),
         modifier = modifier
             .height(D.ButtonH)
-            .background(bg.copy(alpha = bg.alpha * alpha), CircleShape)
-            .then(
-                if (variant == TvButtonVariant.Primary) Modifier
-                else Modifier.glassBorder(C.StrokeGlass, 1f, CircleShape),
-            )
             // focusRing 必须在 padding 之前：Compose 修饰符由外向内生效，
             // 挂在 padding 内侧的话焦点环只包住内容（文字），不包整个胶囊——
             // 「紫色边框宽度错误」第二次上机的真正根因就是这里。
@@ -82,6 +77,15 @@ fun TvButton(
                 highlighted = highlighted,
                 // 主按钮底色就是文字色，内环隐形，光晕必须保持 2dp
                 glow = D.FocusGlowInverted,
+            )
+            // 底色与玻璃描边必须挂在 focusRing **之后**。
+            // focusRing 的 scale 是 graphicsLayer，只缩放「它后面的绘制」：背景挂在外面时
+            // 焦点态只有环和文字被放大、胶囊原地不动，宽按钮左右两端就会露出背景缝
+            // （详情页「继续观看」按钮的实测现象）。挂进来之后两者一起放大，环始终贴合。
+            .background(bg.copy(alpha = bg.alpha * alpha), CircleShape)
+            .then(
+                if (variant == TvButtonVariant.Primary) Modifier
+                else Modifier.glassBorder(C.StrokeGlass, 1f, CircleShape),
             )
             .padding(horizontal = if (variant == TvButtonVariant.Icon) D.Lg else D.ButtonPadH)
             .semantics { if (contentDescription != null) this.contentDescription = contentDescription },

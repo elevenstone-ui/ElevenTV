@@ -4,9 +4,9 @@
 
 ## 当前版本
 
-- **2.1.92-webdav**（versionCode 96）
+- **2.1.93-webdav**（versionCode 97）
 - 交付文件：
-  - `ElevenTV-2.1.92-webdav-debug.apk` — 可安装的 debug 包（`-debug` 后缀由构建自动追加，用于和同号 release 包区分）
+  - `ElevenTV-2.1.93-webdav-debug.apk` — 可安装的 debug 包（`-debug` 后缀由构建自动追加，用于和同号 release 包区分）
   - `ElevenTV-2.0-src-fixed.zip` — 完整源码与构建配置（不含审查记录）
 
 > 每次升版都要同步更新本文件的版本号、交付文件名与新增功能，别让 README 落到代码后面。

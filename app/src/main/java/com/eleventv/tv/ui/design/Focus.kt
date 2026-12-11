@@ -45,6 +45,14 @@ import com.eleventv.tv.ui.sound.LocalUiSound
  *
  * 改布局尺寸会触发整行重新测量，遥控器快速移动时表现为抖动。graphicsLayer 只影响绘制。
  *
+ * ## scale 会连带缩放「调用方挂在 focusRing 之后的背景」
+ *
+ * graphicsLayer 只作用于**它后面的绘制**，所以 `.background(...)` 必须写在
+ * `.focusRing(...)` **之后**：写在前面时，焦点态只有环和文字被放大、底色原地不动，
+ * 宽控件左右两端会露出背景缝（详情页「继续观看」按钮的实测现象就是它）。
+ * 反过来，`drawWithContent` 里焦点环是最后画的，不会被背景盖住，所以「环在外、底在内」
+ * 这个顺序对两者都成立。
+ *
  * ## 为什么 clickable 与 focusable 二选一
  *
  * 两者都自带焦点节点，同时挂会生成两个焦点目标（按一次 OK 要按两次才生效）。

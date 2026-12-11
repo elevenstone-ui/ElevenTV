@@ -186,16 +186,18 @@ private fun GroupChip(label: String, selected: Boolean, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .height(D.ChipH + 5.dp)
-            .background(
-                if (selected) C.Text1 else C.Glass,
-                CircleShape,
-            )
+            // 底色挂在 focusRing 之后：scale 是 graphicsLayer，只缩放它后面的绘制，
+            // 挂外面时焦点态只有环变大、胶囊不动，两端会露出背景缝
             .focusRing(
                 onClick = onClick,
                 scale = 1.03f,
                 shape = CircleShape,
                 // 选中项底色是文字色，白环看不见，光晕保持 2dp
                 glow = D.FocusGlowInverted,
+            )
+            .background(
+                if (selected) C.Text1 else C.Glass,
+                CircleShape,
             )
             .padding(horizontal = D.Lg),
     ) {

@@ -174,10 +174,17 @@ private fun RematchCandidateRow(
 ) {
     val base = Modifier
         .fillMaxWidth()
+        // 底色在焦点环之后：scale 只缩放后面的绘制，否则环会跟卡片脱开
+        // requester 必须走 focusRing 的参数：外挂 .then(Modifier.focusRequester(..))
+        // 与内部的 clickable 不在同一条焦点链上，requestFocus() 会静默失败
+        .focusRing(
+            onClick = onPick,
+            scale = 1.03f,
+            shape = RoundedCornerShape(D.RadiusWide),
+            requester = focusRequester,
+        )
         .background(C.Ink3, RoundedCornerShape(D.RadiusWide))
-        .focusRing(onClick = onPick, scale = 1.03f, shape = RoundedCornerShape(D.RadiusWide))
         .padding(D.Lg)
-        .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,

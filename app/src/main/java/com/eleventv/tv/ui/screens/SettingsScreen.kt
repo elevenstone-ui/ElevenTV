@@ -916,12 +916,13 @@ private fun LiveSourceDialog(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .background(if (sel) C.SelectedTint else C.Glass, CircleShape)
+                        // 底色在焦点环之后：scale 只缩放后面的绘制，否则环会跟胶囊脱开
                         .focusRing(
                             onClick = { onDraftChange(draft.copy(domestic = dom)) },
                             scale = 1.06f,
                             shape = CircleShape,
                         )
+                        .background(if (sel) C.SelectedTint else C.Glass, CircleShape)
                         .padding(horizontal = D.ChipPadH, vertical = D.Sm),
                 ) {
                     TvText(

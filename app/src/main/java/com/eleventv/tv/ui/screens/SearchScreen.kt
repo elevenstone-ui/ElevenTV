@@ -237,8 +237,9 @@ private fun FilterChipRow(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .background(if (isSel) C.SelectedTint else C.Glass, CircleShape)
+                        // 底色在焦点环之后：scale 只缩放后面的绘制，否则环会跟胶囊脱开
                         .focusRing(onClick = { onPick(opt) }, scale = 1.08f, shape = CircleShape)
+                        .background(if (isSel) C.SelectedTint else C.Glass, CircleShape)
                         .padding(horizontal = D.ChipPadH, vertical = D.Sm),
                 ) {
                     TvText(
