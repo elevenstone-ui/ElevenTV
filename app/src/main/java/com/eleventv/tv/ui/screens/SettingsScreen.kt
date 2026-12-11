@@ -95,6 +95,12 @@ fun SettingsScreen(
     onClearScraped: () -> Unit,
     onDiagnose: suspend () -> List<com.eleventv.tv.data.scrape.ScrapeDiagnostics.Item>,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    /** 数据备份：列出现有 zip / 导出 / 只读校验 / 校验并恢复 */
+    onListBackups: () -> List<com.eleventv.tv.data.store.BackupFile>,
+    onExportBackup: suspend (String) -> com.eleventv.tv.data.store.ExportResult,
+    onInspectBackup: (String) -> com.eleventv.tv.data.store.InspectResult,
+    onRestoreBackup: suspend (String) -> com.eleventv.tv.data.store.RestoreResult,
+    backupDir: String,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
@@ -108,6 +114,12 @@ fun SettingsScreen(
     var liveSourceDraft by remember { mutableStateOf<LiveSourceDraft?>(null) }
     var message by remember { mutableStateOf<Pair<String, String>?>(null) }
     var diagnosing by remember { mutableStateOf(false) }
+    // ---- 数据备份 UI 状态 ----
+    /** 当前备份列表；导出/恢复后刷新 */
+    var backups by remember { mutableStateOf(onListBackups()) }
+    /** 正在选中待恢复的备份（先只读校验，弹确认框） */
+    var restoreCandidate by remember { mutableStateOf<Pair<String, com.eleventv.tv.data.store.InspectResult>?>(null) }
+    var exporting by remember { mutableStateOf(false) }
     /** 正在做「连接 + 测速」的那台服务器；它的测试按钮会变「测速中…」并禁用 */
     var testingServerId by remember { mutableStateOf<String?>(null) }
 
@@ -664,6 +676,72 @@ fun SettingsScreen(
                 }
             }
 
+            // ---------------- 数据管理 ----------------
+            item("backup") {
+                SettingsCard(title = "数据管理") {
+                    TvText(
+                        text = "把媒体库、播放进度、服务器配置与设置打成一份备份 zip。换电视或恢复出厂前导出，装好新机后用 adb 把 zip 放回同一目录即可恢复。",
+                        style = T.Body2,
+                        color = C.Text2,
+                    )
+                    VSpace(D.Sm)
+                    InfoRow("备份目录", backupDir, valueMaxLines = Int.MAX_VALUE)
+                    InfoRow("现有备份", "${backups.size} 份")
+                    VSpace(D.Md)
+                    Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
+                        TvButton(
+                            modifier = focusOf("btn_export_backup"),
+                            label = if (exporting) "导出中…" else "导出备份",
+                            variant = TvButtonVariant.Primary,
+                            enabled = !exporting,
+                            loading = exporting,
+                            onClick = {
+                                exporting = true
+                                scope.launch {
+                                    // 时间戳做文件名，冒号在 Linux/文件名里非法，用横杠
+                                    val stamp = java.text.SimpleDateFormat(
+                                        "yyyyMMdd-HHmmss", java.util.Locale.US,
+                                    ).format(java.util.Date())
+                                    val r = onExportBackup(stamp)
+                                    exporting = false
+                                    backups = onListBackups()
+                                    message = when (r) {
+                                        is com.eleventv.tv.data.store.ExportResult.Success ->
+                                            "导出完成" to "已生成 ${r.name}（${r.fileCount} 个文件，${r.size / 1024} KB）。\n保存在：$backupDir\n用 adb pull 取走：$backupDir/${r.name}"
+                                        is com.eleventv.tv.data.store.ExportResult.Empty ->
+                                            "没有可备份的数据" to "数据目录是空的，先扫描一次媒体库再导出。"
+                                        is com.eleventv.tv.data.store.ExportResult.Failure ->
+                                            "导出失败" to r.reason
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    if (backups.isNotEmpty()) {
+                        VSpace(D.Lg)
+                        TvText("已有备份（选一份恢复）", style = T.Label, color = C.Text3)
+                        VSpace(D.Xs)
+                        backups.take(5).forEach { b ->
+                            TvButton(
+                                modifier = focusOf("btn_restore_${b.name}"),
+                                label = "恢复 · ${b.stamp}（${b.size / 1024} KB）",
+                                variant = TvButtonVariant.Ghost,
+                                onClick = {
+                                    // 先只读校验，坏包不弹确认框，直接报错
+                                    when (val ins = onInspectBackup(b.name)) {
+                                        is com.eleventv.tv.data.store.InspectResult.Ok ->
+                                            restoreCandidate = b.name to ins
+                                        is com.eleventv.tv.data.store.InspectResult.Bad ->
+                                            message = "备份不可恢复" to ins.reason
+                                    }
+                                },
+                            )
+                            VSpace(D.Xs)
+                        }
+                    }
+                }
+            }
+
             // ---------------- 关于 ----------------
             item("about") {
                 SettingsCard(
@@ -858,6 +936,30 @@ fun SettingsScreen(
                 }
             },
             onDismiss = { liveSourceDraft = null },
+        )
+    }
+
+    restoreCandidate?.let { (name, ins) ->
+        val names = (ins as? com.eleventv.tv.data.store.InspectResult.Ok)?.names ?: emptyList()
+        ConfirmDialog(
+            title = "恢复这份备份？",
+            text = "将用 ${name.removePrefix("eleventv-backup-").removeSuffix(".zip")} 的备份覆盖本机数据（${names.size} 个文件：库、进度、服务器、设置等）。\n\n导入前会自动留一份当前数据的快照，失败可回滚。恢复后页面会重新载入。\n\n注意：服务器密码在本机 Keystore 加密，换机恢复后若解不开需重新填写。",
+            confirmLabel = "确认恢复",
+            danger = true,
+            onConfirm = {
+                restoreCandidate = null
+                scope.launch {
+                    val r = onRestoreBackup(name)
+                    backups = onListBackups()
+                    message = when (r) {
+                        is com.eleventv.tv.data.store.RestoreResult.Success ->
+                            "恢复完成" to "已恢复 ${r.fileCount} 个文件，数据已重新载入。"
+                        is com.eleventv.tv.data.store.RestoreResult.Failure ->
+                            "恢复失败" to r.reason
+                    }
+                }
+            },
+            onDismiss = { restoreCandidate = null },
         )
     }
 

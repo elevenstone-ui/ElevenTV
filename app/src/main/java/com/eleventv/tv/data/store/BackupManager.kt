@@ -1,0 +1,281 @@
+package com.eleventv.tv.data.store
+
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+/**
+ * 本机数据备份/恢复。
+ *
+ * ## 为什么自己写而不是用 Android Backup / SAF
+ *
+ * - 应用的 `android:allowBackup=false`，且 TV 没有可靠的云备份通道；
+ * - 这台电视上 SAF 文件选择器是系统占位桩（CREATE_DOCUMENT → DocumentsStub，
+ *   OPEN_DOCUMENT → DummyPickActivity），弹不出文件管理器，标准「用户选 U 盘」路径不可用；
+ * - 于是导出落到应用外部专属目录的 `backup/`，换机/刷机前用 adb 取放一个 zip 即可。
+ *
+ * ## 备份格式
+ *
+ * 一个 zip，内含：
+ * - [MANIFEST]：JSON，记录格式版本、生成时间、每个条目的名字/字节数/SHA-256；
+ * - 受管数据文件（见 [DATA_FILES]）的原始字节，逐条目存入。
+ *
+ * 校验走两道：manifest 自身能解析且格式版本兼容；每个条目的 SHA-256 与实测一致。
+ * 任何一道失败都整包拒绝，不写入任何数据文件——宁可用户手动换包，也不半套覆盖。
+ *
+ * ## 恢复的原子性
+ *
+ * zip 合法后，先把当前所有数据文件复制成 `.preimport` 副本，再逐个覆盖；
+ * 全部成功才删副本，任一步失败就把副本逐个写回。这样即使中途断电，
+ * 下次启动至少能从 `.preimport` 捞回导入前的状态。
+ *
+ * 本类不依赖 Android Context，只操作传入的目录，便于 JVM 单测用临时目录跑全流程。
+ */
+class BackupManager(
+    /** 数据目录，即 `files/eleventv/` */
+    private val dataDir: File,
+    /** 备份 zip 的存放目录，即 `getExternalFilesDir("backup")` */
+    private val backupDir: File,
+) {
+
+    /** 会被备份的数据文件。顺序固定，manifest 与 zip 条目都按此顺序写，便于比对。 */
+    val dataFiles: List<String> = DATA_FILES
+
+    /** 列出备份目录里已有的 zip，按文件名倒序（最新在前） */
+    fun listBackups(): List<BackupFile> = backupDir.listFiles { f ->
+        f.isFile && f.name.startsWith(PREFIX) && f.name.endsWith(SUFFIX)
+    }?.sortedByDescending { it.name }
+        ?.map { BackupFile(it.name, it.length(), it.name.removePrefix(PREFIX).removeSuffix(SUFFIX)) }
+        ?: emptyList()
+
+    /** zip 在磁盘上的实际路径，供 UI 显示 / adb 取用 */
+    fun backupPath(name: String): File = File(backupDir, name)
+
+    /** 备份目录本身（空文件名会让 File.parent 退到上一级，所以单独暴露） */
+    fun dir(): File = backupDir
+
+    /**
+     * 导出：把当前所有存在的数据文件打包成一个 zip。
+     * @return 备份文件名；没有任何数据文件时返回 null（不产出空包）
+     */
+    fun export(stamp: String): ExportResult {
+        dataDir.mkdirs()
+        backupDir.mkdirs()
+        val present = DATA_FILES.map { File(dataDir, it) }.filter { it.exists() }
+        if (present.isEmpty()) return ExportResult.Empty
+
+        val manifest = StringBuilder()
+        manifest.append("{\"format\":").append(FORMAT_VERSION)
+        manifest.append(",\"created\":\"").append(escape(stamp)).append("\"")
+        manifest.append(",\"files\":[")
+        present.forEachIndexed { idx, f ->
+            if (idx > 0) manifest.append(',')
+            val digest = sha256(f.readBytes())
+            manifest.append("{\"name\":\"").append(escape(f.name))
+                .append("\",\"size\":").append(f.length())
+                .append(",\"sha256\":\"").append(digest).append("\"}")
+        }
+        manifest.append("]}")
+
+        val name = PREFIX + stamp + SUFFIX
+        val out = File(backupDir, name)
+        val tmp = File(backupDir, "$name.tmp")
+        runCatching {
+            ZipOutputStream(FileOutputStream(tmp)).use { zip ->
+                zip.putNextEntry(ZipEntry(MANIFEST))
+                zip.write(manifest.toString().toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+                present.forEach { f ->
+                    zip.putNextEntry(ZipEntry(f.name))
+                    f.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+            }
+            if (!tmp.renameTo(out)) {
+                out.delete()
+                if (!tmp.renameTo(out)) error("备份文件重命名失败")
+            }
+        }.onFailure {
+            tmp.delete()
+            return ExportResult.Failure(it.message ?: "导出失败")
+        }
+        return ExportResult.Success(name, out.length(), present.size)
+    }
+
+    /**
+     * 预览 zip 内容：只校验 manifest 与 sha256，不写任何文件。
+     * 设置页用它显示「这份备份含几个文件、什么时候生成」，导入前也可先校验。
+     */
+    fun inspect(name: String): InspectResult {
+        val file = backupPath(name)
+        if (!file.exists()) return InspectResult.Bad("备份文件不存在")
+        return runCatching {
+            ZipFile(file).use { zip ->
+                val manifestEntry = zip.getEntry(MANIFEST)
+                    ?: return@use InspectResult.Bad("缺少 $MANIFEST，不是 ElevenTV 备份")
+                val text = zip.getInputStream(manifestEntry).readBytes().toString(Charsets.UTF_8)
+                val parsed = parseManifest(text)
+                    ?: return@use InspectResult.Bad("备份清单损坏，无法读取")
+                if (parsed.format > FORMAT_VERSION) {
+                    return@use InspectResult.Bad("备份格式版本 ${parsed.format} 高于当前支持的 $FORMAT_VERSION，请升级应用")
+                }
+                val problems = mutableListOf<String>()
+                parsed.files.forEach { item ->
+                    val e = zip.getEntry(item.name)
+                    if (e == null) {
+                        problems += "缺少 ${item.name}"
+                        return@forEach
+                    }
+                    zip.getInputStream(e).use { input ->
+                        val bytes = input.readBytes()
+                        if (bytes.size.toLong() != item.size) {
+                            problems += "${item.name} 大小不符"
+                        } else if (sha256(bytes) != item.sha256) {
+                            problems += "${item.name} 校验和不符（文件可能损坏）"
+                        }
+                    }
+                }
+                if (problems.isNotEmpty()) {
+                    InspectResult.Bad(problems.joinToString("；"))
+                } else {
+                    InspectResult.Ok(parsed.created, parsed.files.map { it.name })
+                }
+            }
+        }.getOrElse { InspectResult.Bad(it.message ?: "备份读取失败") }
+    }
+
+    /**
+     * 恢复：校验通过后先把当前数据文件备份成 `.preimport`，再逐个覆盖。
+     * 全部成功删副本；任一步失败回滚。
+     */
+    fun restore(name: String): RestoreResult {
+        val file = backupPath(name)
+        if (!file.exists()) return RestoreResult.Failure("备份文件不存在")
+
+        val inspected = inspect(name)
+        if (inspected !is InspectResult.Ok) {
+            return RestoreResult.Failure((inspected as? InspectResult.Bad)?.reason ?: "备份校验失败")
+        }
+
+        val entries: Map<String, ByteArray> = runCatching {
+            ZipFile(file).use { zip ->
+                inspected.names.associateWith { n ->
+                    zip.getEntry(n)?.let { zip.getInputStream(it).readBytes() }
+                        ?: error("读取 $n 失败")
+                }
+            }
+        }.getOrElse { return RestoreResult.Failure(it.message ?: "备份读取失败") }
+
+        dataDir.mkdirs()
+        // 只备份"将被覆盖"的文件，且用固定的 .preimport 后缀：断电后下次进来还能认出来
+        val targets = inspected.names.map { File(dataDir, it) }
+        val snapshots = mutableListOf<Pair<File, File>>()
+        return runCatching {
+            targets.forEach { target ->
+                if (target.exists()) {
+                    val snap = File(dataDir, target.name + PRE_IMPORT_SUFFIX)
+                    target.copyTo(snap, overwrite = true)
+                    if (!snap.exists()) error("备份 ${target.name} 失败")
+                    snapshots += target to snap
+                }
+            }
+            // 覆盖：先写 .tmp 再 rename，避免写到一半断电留下截断 JSON
+            entries.forEach { (n, bytes) ->
+                val target = File(dataDir, n)
+                val tmp = File(dataDir, n + ".tmp")
+                FileOutputStream(tmp).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                    out.fd.sync()
+                }
+                if (!tmp.renameTo(target)) {
+                    target.delete()
+                    if (!tmp.renameTo(target)) error("写入 $n 失败")
+                }
+            }
+            snapshots.forEach { it.second.delete() }
+            RestoreResult.Success(entries.size)
+        }.getOrElse { e ->
+            // 回滚：能救回多少救多少，并如实报告
+            val rolled = snapshots.count { (target, snap) ->
+                runCatching { snap.copyTo(target, overwrite = true); snap.delete() }.isSuccess
+            }
+            RestoreResult.Failure("${e.message ?: "恢复失败"}；已回滚 $rolled/${snapshots.size} 个文件")
+        }
+    }
+
+    /** 是否存在上次导入失败留下的 `.preimport` 快照 */
+    fun hasPendingRollback(): Boolean =
+        dataDir.listFiles { f -> f?.name?.endsWith(PRE_IMPORT_SUFFIX) == true }?.isNotEmpty() == true
+
+    // ---- 纯函数：manifest 解析（private，单测通过 inspect 间接覆盖） ----
+
+    private data class Manifest(val format: Int, val created: String, val files: List<Item>) {
+        data class Item(val name: String, val size: Long, val sha256: String)
+    }
+
+    private fun parseManifest(text: String): Manifest? {
+        val format = regexInt(text, "\"format\"\\s*:\\s*(\\d+)") ?: return null
+        val created = regexStr(text, "\"created\"\\s*:\\s*\"([^\"]*)\"") ?: return null
+        // 条目是 {"name":..,"size":..,"sha256":..} 的序列，逐段抓
+        val items = mutableListOf<Manifest.Item>()
+        val itemRegex = Regex("\\{\"name\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"size\"\\s*:\\s*(\\d+)\\s*,\\s*\"sha256\"\\s*:\\s*\"([0-9a-f]+)\"\\}")
+        itemRegex.findAll(text).forEach { m ->
+            items += Manifest.Item(m.groupValues[1], m.groupValues[2].toLong(), m.groupValues[3])
+        }
+        if (items.isEmpty()) return null
+        return Manifest(format, created, items)
+    }
+
+    private fun regexInt(text: String, pattern: String): Int? =
+        Regex(pattern).find(text)?.groupValues?.get(1)?.toIntOrNull()
+
+    private fun regexStr(text: String, pattern: String): String? =
+        Regex(pattern).find(text)?.groupValues?.get(1)
+
+    private fun sha256(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun escape(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"")
+
+    companion object {
+        /** 受管数据文件——与 LocalRepository 的 store 一一对应，不含 subs/ 字幕目录 */
+        private val DATA_FILES = listOf(
+            "servers.json",
+            "settings.json",
+            "library.json",
+            "playback.json",
+            "track_prefs.json",
+            "iptv_cache.json",
+            "live_favorites.json",
+            "live_probe.json",
+        )
+
+        private const val FORMAT_VERSION = 1
+        private const val MANIFEST = "manifest.json"
+        private const val PREFIX = "eleventv-backup-"
+        private const val SUFFIX = ".zip"
+        private const val PRE_IMPORT_SUFFIX = ".preimport"
+    }
+}
+
+data class BackupFile(val name: String, val size: Long, val stamp: String)
+
+sealed interface ExportResult {
+    data class Success(val name: String, val size: Long, val fileCount: Int) : ExportResult
+    data object Empty : ExportResult
+    data class Failure(val reason: String) : ExportResult
+}
+
+sealed interface InspectResult {
+    data class Ok(val created: String, val names: List<String>) : InspectResult
+    data class Bad(val reason: String) : InspectResult
+}
+
+sealed interface RestoreResult {
+    data class Success(val fileCount: Int) : RestoreResult
+    data class Failure(val reason: String) : RestoreResult
+}

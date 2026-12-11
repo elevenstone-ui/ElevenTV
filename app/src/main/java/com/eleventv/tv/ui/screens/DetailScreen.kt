@@ -57,6 +57,7 @@ import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.PlaybackRecord
 import com.eleventv.tv.data.repo.continueFileFor
 import com.eleventv.tv.data.repo.episodeLabel
+import com.eleventv.tv.ui.FocusRules
 import com.eleventv.tv.ui.components.CastCard
 import com.eleventv.tv.ui.components.EpisodePosterCard
 import com.eleventv.tv.ui.components.HSpace
@@ -147,7 +148,8 @@ fun DetailScreen(
     val pageState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // 滚动区里 "episodes" 的固定序号：overview 恒有，seasons 只在多季时出现，seasonOverview 恒有
-    val episodesItemIndex = if (seasons.size > 1) 3 else 2
+    // 决策抽到 FocusRules 由单测守住（多季 3 / 单季 2），UI 只负责滚
+    val episodesItemIndex = FocusRules.episodesItemIndex(seasons.size)
 
     Box(
         modifier = modifier
@@ -314,7 +316,7 @@ fun DetailScreen(
                         }
                     }
                     // 按↓进选集时，优先落在最近播放的那一集；没播过就落第一张
-                    val jumpTarget = currentIndex.coerceAtLeast(0)
+                    val jumpTarget = FocusRules.episodeJumpTarget(currentIndex)
                     LaunchedEffect(epJump) {
                         if (epJump == 0) return@LaunchedEffect
                         runCatching { epState.scrollToItem((jumpTarget - 1).coerceAtLeast(0)) }

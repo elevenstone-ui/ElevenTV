@@ -301,24 +301,10 @@ fun AppRoot(
     //    TV 上 Compose Dialog 没拿到焦点时收不到返回键，按键会穿透到 Activity，
     //    dispatcher 里一个 enabled 的都没有，系统就按默认行为把应用关了；
     // 3. 引导页必须显式吞掉返回，否则同样会穿透。
-    val showNav =
-        current is Screen.Home || current is Screen.Browse ||
-            current is Screen.Settings || current is Screen.Franchises ||
-            current is Screen.Search || current is Screen.Live
-    val navSelected = when (current) {
-        Screen.Home -> "home"
-        // 纪录片已并入剧集（顶部菜单无该项），返回聚焦时归到「剧集」菜单项
-        is Screen.Browse -> if (current.kind == MediaKind.DOCUMENTARY) {
-            "series"
-        } else {
-            current.kind.name.lowercase()
-        }
-        Screen.Settings -> "settings"
-        Screen.Search -> "search"
-        Screen.Live -> "live"
-        Screen.Franchises, is Screen.FranchiseDetail -> "franchise"
-        else -> "home"
-    }
+    val showNav = FocusRules.hasNavBar(current)
+    // 「页面 → 顶部菜单标签」是纯决策，抽到 FocusRules 由单测守住
+    // （尤其纪录片 DOCUMENTARY 归到 series 那条，漏过一次导致返回焦点掉落）
+    val navSelected = FocusRules.navTabFor(current)
 
     // 顶部菜单当前是否持有焦点。由 TvNavBar 上报，用来实现两级返回：
     // 焦点在内容区（海报/设置项）时先把它拉回顶部菜单对应项，焦点已在菜单上才真正退页。
@@ -333,27 +319,30 @@ fun AppRoot(
     LaunchedEffect(current) { navHasFocus = false }
 
     BackHandler(enabled = backEnabled) {
-        when {
-            // 退出框开着时，返回等于取消
-            confirmExit -> confirmExit = false
-            // 引导页没有可退的地方，吞掉即可
-            current == Screen.Onboarding -> Unit
-            // 两级返回：焦点在内容区时，先把焦点还给顶部菜单的当前分类项，不切页。
-            // 用户要的效果：剧集海报墙按返回 → 焦点落在顶部菜单「剧集」，而不是跳回首页。
-            showNav && !navHasFocus -> {
-                navFocusIntent = navSelected
-            }
-            // 焦点已经在顶部菜单上：再按返回统一回首页（并把焦点落在「首页」标签）。
-            // 比「直接退出应用」安全：遥控器返回键与方向键挨着，误触不该退到电视桌面。
-            showNav && current != Screen.Home -> {
+        // 决策交给纯函数 FocusRules（单测覆盖全部分支），这里只执行副作用
+        when (
+            FocusRules.backAction(
+                confirmExit = confirmExit,
+                onboarding = current == Screen.Onboarding,
+                showNav = showNav,
+                navHasFocus = navHasFocus,
+                home = current == Screen.Home,
+                stackSize = stack.size,
+            )
+        ) {
+            BackAction.CancelExit -> confirmExit = false
+            BackAction.Swallow -> Unit
+            // 焦点在内容区：先还给顶部菜单当前项，不切页（剧集墙按返回落「剧集」）
+            BackAction.FocusNavTab -> navFocusIntent = navSelected
+            // 焦点已在菜单且非首页：回首页，焦点落「首页」标签。
+            // 比直接退应用安全：返回键与方向键挨着，误触不该退到桌面。
+            BackAction.GoHome -> {
                 go(Screen.Home)
                 navFocusIntent = "home"
             }
-            // 只有首页才谈"退出应用"（此时焦点已在菜单上）
-            current == Screen.Home -> confirmExit = true
-            // 其余一切页面（设置页、详情页、海报墙、分类页）：有上一页就回上一页，没有就回首页
-            stack.size > 1 -> stack = stack.dropLast(1)
-            else -> stack = listOf(Screen.Home)
+            BackAction.ConfirmExit -> confirmExit = true
+            BackAction.PopStack -> stack = stack.dropLast(1)
+            BackAction.HomeStack -> stack = listOf(Screen.Home)
         }
     }
 
@@ -583,6 +572,11 @@ fun AppRoot(
                             com.eleventv.tv.data.scrape.ScrapeDiagnostics.run(settings)
                         },
                         onUpdateSettings = { transform -> scope.launch { repo.updateSettings(transform) } },
+                        onListBackups = { repo.listBackups() },
+                        onExportBackup = { stamp -> repo.exportBackup(stamp) },
+                        onInspectBackup = { name -> repo.inspectBackup(name) },
+                        onRestoreBackup = { name -> repo.restoreBackup(name) },
+                        backupDir = repo.backupDir(),
                     )
                 }
             }

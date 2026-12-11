@@ -38,6 +38,7 @@ import com.eleventv.tv.data.smb.SmbPool
 import com.eleventv.tv.data.webdav.DavHttp
 import com.eleventv.tv.data.webdav.DavResponse
 import com.eleventv.tv.data.webdav.davRequestHeaders
+import com.eleventv.tv.data.store.BackupManager
 import com.eleventv.tv.data.store.JsonStore
 import com.eleventv.tv.data.store.SaveGate
 import com.eleventv.tv.data.store.SecretBox
@@ -76,9 +77,11 @@ import java.util.concurrent.atomic.AtomicInteger
 class LocalRepository(
     filesDir: File,
     private val scope: CoroutineScope,
+    backupDir: File = File(filesDir, "eleventv-backup"),
 ) : ElevenRepository {
 
     private val dir = File(filesDir, "eleventv").apply { mkdirs() }
+    private val backupManager = BackupManager(dir, backupDir)
     private val serverStore = JsonStore(File(dir, "servers.json"))
     private val settingsStore = JsonStore(File(dir, "settings.json"))
     private val libraryStore = JsonStore(File(dir, "library.json"))
@@ -1351,6 +1354,51 @@ class LocalRepository(
     override fun stopProbe() {
         probeJob?.cancel()
         probeJob = null
+    }
+
+    // ---- 数据备份 / 恢复 ----
+
+    override fun listBackups() = backupManager.listBackups()
+
+    override suspend fun exportBackup(stamp: String) = withContext(Dispatchers.IO) {
+        // 导出前把内存里的最新状态落盘：刮削/播放进度可能在内存里还没写进 JSON，
+        // 直接打包会导出一份"旧"数据。用 updateSettings 的 transform 只刷新 settings 不够，
+        // 这里显式 flush 关键文件（实现见下方 flushForBackup）。
+        flushForBackup()
+        backupManager.export(stamp)
+    }
+
+    override fun inspectBackup(name: String) = backupManager.inspect(name)
+
+    /**
+     * 恢复后必须重新 init()：内存里的 StateFlow 还是导入前的旧数据，
+     * 不重载的话界面看到的仍是旧库，直到用户重启应用。
+     */
+    override suspend fun restoreBackup(name: String) = withContext(Dispatchers.IO) {
+        val result = backupManager.restore(name)
+        if (result is com.eleventv.tv.data.store.RestoreResult.Success) {
+            init()
+        }
+        result
+    }
+
+    override fun backupDir(): String = backupManager.dir().absolutePath
+
+    /**
+     * 导出前把"还没落盘"的内存状态写回 JSON。
+     * 刮削每 SAVE_BATCH 条才写一次、播放记录也有闸门延迟，直接打包可能漏掉最后几笔。
+     * 这里按当前内存快照整份重写，不经过闸门——导出是低频操作，不会和常规写入打架。
+     */
+    private fun flushForBackup() {
+        runCatching { serverStore.write(serversSerializer, _servers.value.map { srv ->
+            // 内存里是明文密码，落盘必须重新加密（同 saveServer 的路径）
+            if (srv.id in passwordNeedsRefill) srv else srv.copy(password = SecretBox.seal(srv.password))
+        }) }
+        runCatching { settingsStore.write(com.eleventv.tv.data.model.AppSettings.serializer(), _settings.value) }
+        runCatching { libraryStore.write(entriesSerializer, _library.value.entries) }
+        runCatching { playbackStore.write(playbackSerializer, _playback.value) }
+        runCatching { trackPrefStore.write(trackPrefSerializer, _trackPrefs.value) }
+        runCatching { liveFavoritesStore.write(liveFavoritesSerializer, _liveFavorites.value) }
     }
 
     private companion object {

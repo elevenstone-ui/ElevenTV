@@ -200,4 +200,24 @@ interface ElevenRepository {
 
     /** 停掉正在跑的探测（离开直播页时调用，避免后台空转）。 */
     fun stopProbe()
+
+    // ---- 数据备份 / 恢复 ----
+
+    /** 现有备份 zip（名字、大小、时间戳），按最新在前 */
+    fun listBackups(): List<com.eleventv.tv.data.store.BackupFile>
+
+    /**
+     * 导出一份本机数据备份。
+     * [stamp] 由 UI 生成（形如 `20261211-134500`），只作文件名，不能含 `:` `/` 等非法字符。
+     */
+    suspend fun exportBackup(stamp: String): com.eleventv.tv.data.store.ExportResult
+
+    /** 只读校验一份备份（清单格式 + 每个文件 sha256），不写任何数据 */
+    fun inspectBackup(name: String): com.eleventv.tv.data.store.InspectResult
+
+    /** 校验并恢复一份备份；导入前自动留 `.preimport` 快照，失败逐文件回滚 */
+    suspend fun restoreBackup(name: String): com.eleventv.tv.data.store.RestoreResult
+
+    /** 备份 zip 在磁盘上的绝对路径，供 UI 提示用户用 adb 取放 */
+    fun backupDir(): String
 }

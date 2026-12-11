@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 /**
  * 应用容器。
@@ -28,7 +29,10 @@ class ElevenApp : Application() {
     override fun onCreate() {
         super.onCreate()
 
-        repository = LocalRepository(filesDir, appScope)
+        // 备份 zip 放外部专属目录：无需存储权限，且 adb pull/push 就能取放
+        // （这台电视的 SAF 文件选择器是系统占位桩，弹不出文件管理器）。
+        val backupDir = getExternalFilesDir("backup") ?: File(filesDir, "eleventv-backup")
+        repository = LocalRepository(filesDir, appScope, backupDir)
         appScope.launch { repository.init() }
 
         // 图片反代前缀跟着设置走：改完设置页立刻生效，不用重启、不用重刮。
