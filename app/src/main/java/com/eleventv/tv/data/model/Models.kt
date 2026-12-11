@@ -663,6 +663,11 @@ data class AppSettings(
     val autoScrapeAfterScan: Boolean = true,
     // 扫描
     val autoScanOnStart: Boolean = true,
+    /**
+     * 增量扫描。开：扫描时若某目录指纹与上次快照一致，整棵子树跳过（近零网络）。
+     * 关：每次全量遍历所有目录。默认开；老设置向后兼容（无此字段走 true）。
+     */
+    val incrementalScan: Boolean = true,
     val minFileSizeMb: Int = 50,
     val videoExtensions: List<String> = listOf("mkv", "mp4", "avi", "ts", "m2ts", "mov", "wmv", "flv", "rmvb", "iso"),
     // 播放

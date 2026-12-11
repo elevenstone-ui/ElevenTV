@@ -19,6 +19,7 @@ import com.eleventv.tv.data.model.ThroughputSample
 import com.eleventv.tv.data.model.SmbServer
 import com.eleventv.tv.data.model.StorageProtocol
 import com.eleventv.tv.data.scan.Scanner
+import com.eleventv.tv.data.scan.ScanSnapshot
 import com.eleventv.tv.data.scan.FilenameParser
 import com.eleventv.tv.data.scan.mergeEntries
 import com.eleventv.tv.data.iptv.IptvResult
@@ -90,12 +91,14 @@ class LocalRepository(
     private val iptvCacheStore = JsonStore(File(dir, "iptv_cache.json"))
     private val liveFavoritesStore = JsonStore(File(dir, "live_favorites.json"))
     private val liveProbeStore = JsonStore(File(dir, "live_probe.json"))
+    private val scanSnapshotStore = JsonStore(File(dir, "scan_snapshot.json"))
 
     private val serversSerializer = ListSerializer(SmbServer.serializer())
     private val entriesSerializer = ListSerializer(LibraryEntry.serializer())
     private val playbackSerializer = ListSerializer(PlaybackRecord.serializer())
     private val trackPrefSerializer = ListSerializer(TrackPref.serializer())
     private val liveFavoritesSerializer = ListSerializer(LiveChannel.serializer())
+    private val scanSnapshotSerializer = ScanSnapshot.serializer()
 
     private val pool = SmbPool()
 
@@ -549,7 +552,11 @@ class LocalRepository(
             // 按 id 建索引：下面每个新条目都要回查旧条目，线性扫整库是 O(F×P)
             val previousById = previous.associateBy { it.id }
 
-            val result = Scanner(pool).scan(servers, _settings.value) { p ->
+            // 增量扫描：读上一份目录指纹快照（命中指纹的目录本轮不再 list）
+            val oldSnapshot = runCatching {
+                scanSnapshotStore.read(scanSnapshotSerializer, ScanSnapshot())
+            }.getOrNull()
+            val onScanProgress: (com.eleventv.tv.data.scan.ScanProgress) -> Unit = { p ->
                 _scanJob.value = JobState(
                     status = JobStatus.Running,
                     message = "扫描中：${p.currentPath.takeLast(48)}",
@@ -557,6 +564,7 @@ class LocalRepository(
                     total = 0,
                 )
             }
+            val result = Scanner(pool).scan(servers, _settings.value, onScanProgress, oldSnapshot)
             // 扫描是整表重建；刮削结果必须继承下来，否则每扫一次海报就全掉，
             // 又得重刮——网络不稳时就会永远停在「只刮到一部分」的状态
             val fresh = result.entries.map { entry ->
@@ -635,6 +643,14 @@ class LocalRepository(
                 },
                 details = result.failedDirPaths,
             )
+
+            // 存下本轮的目录指纹快照，供下次增量扫描比对。
+            // 只在「没有目录读取失败」时写：快照代表「此刻的完整目录树」，
+            // 一旦有失败目录（网络抖、权限变更），结果不完整，写进去会让下次
+            // 误判这些目录「没变」而漏扫新片——宁可让下次全量，不拿残缺快照冒险。
+            if (result.failedDirs == 0) {
+                scanSnapshotStore.write(scanSnapshotSerializer, result.newSnapshot)
+            }
 
             if (_settings.value.autoScrapeAfterScan && entries.isNotEmpty()) {
                 scrapeAll(force = false)

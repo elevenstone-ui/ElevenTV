@@ -697,6 +697,13 @@ fun SettingsScreen(
                         checked = settings.autoScanOnStart,
                         onToggle = { onUpdateSettings { s -> s.copy(autoScanOnStart = !s.autoScanOnStart) } },
                     )
+                    ToggleRow(
+                        modifier = focusOf("toggle_13"),
+                        label = "增量扫描",
+                        description = "记住上次每个目录的内容指纹，库里没加新片时跳过未变的目录，扫描更快、几乎不占网络。关掉后每次都全量遍历。",
+                        checked = settings.incrementalScan,
+                        onToggle = { onUpdateSettings { s -> s.copy(incrementalScan = !s.incrementalScan) } },
+                    )
                 }
             }
 

@@ -44,6 +44,10 @@ data class ScanResult(
      * 排查全靠 logcat。[failedDirs] 保留作计数（`== failedDirPaths.size`），清单供 UI 直接列出。
      */
     val failedDirPaths: List<String> = emptyList(),
+    /** 本次扫描产生的新快照，调用方负责持久化；下次扫描时传入以跳过无变化的子树 */
+    val newSnapshot: ScanSnapshot = ScanSnapshot(),
+    /** 本次有多少个目录因指纹命中快照而跳过了子树遍历 */
+    val skippedDirs: Int = 0,
 )
 
 /**
@@ -59,6 +63,23 @@ class Scanner(private val pool: SmbPool) {
 
     /** 一个文件连同它的解析结果：归并时两个键都要用（见 [groupEntries]） */
     private class Found(val file: MediaFile, val parsed: ParsedName)
+
+    /**
+     * 增量扫描的运行时状态：把「上一份快照 + 本轮新快照 + 命中计数」装在一起，
+     * 让 [walk] 递归时能共享同一个可变 map，不必层层传参。
+     *
+     * @param enabled 是否启用增量（[AppSettings.incrementalScan] 且上一份快照版本匹配）
+     * @param prev 上一份 [ScanSnapshot]（`enabled=false` 时为 null）
+     * @param next 本轮要落盘的新快照目录表（每层 list 成功时写一条）
+     * @param skippedDirs 因指纹命中而跳过整棵子树的目录数
+     */
+    private class SnapshotState(
+        val enabled: Boolean,
+        val prev: ScanSnapshot?,
+    ) {
+        val next: MutableMap<String, ScanSnapshot.DirSnapshot> = HashMap()
+        var skippedDirs: Int = 0
+    }
 
     /**
      * 候选视频文件：只记目录项，解析放到遍历全部结束之后。
@@ -92,8 +113,19 @@ class Scanner(private val pool: SmbPool) {
         servers: List<SmbServer>,
         settings: AppSettings,
         onProgress: (ScanProgress) -> Unit = {},
+        /** 上一份扫描快照；`incrementalScan` 开时命中指纹的目录跳过子树遍历 */
+        snapshot: ScanSnapshot? = null,
     ): ScanResult = withContext(Dispatchers.IO) {
         val minBytes = settings.minFileSizeMb.toLong() * 1024 * 1024
+        // 影响「哪些文件被接受」的设置签名；与快照里的不一致就强制全量
+        val settingsSig = settings.videoExtensions.sorted().joinToString(",") + "|" + settings.minFileSizeMb
+        // 能否「回放命中」取决于上一份快照是否存在、版本与设置签名都对得上；
+        // 但无论能否命中，本轮都要把各目录指纹写进新快照，供下次比对——
+        // 所以 SnapshotState 恒创建，prev 仅在增量可用时带上。
+        val canReplay = settings.incrementalScan && snapshot != null &&
+            snapshot.version == ScanSnapshot.VERSION &&
+            snapshot.settingsSig == settingsSig
+        val snap = SnapshotState(enabled = canReplay, prev = if (canReplay) snapshot else null)
         // 扩展名只认设置里那一条：以前还叠了一个 FilenameParser.isVideoFile，
         // 于是用户新增 `strm` / `vob` 之类的扩展名永远不生效（白名单有两份，改一份没用）
         // 与内置白名单取并集：设置项目前只能看不能改（且旧库里的默认值比内置少
@@ -155,11 +187,11 @@ class Scanner(private val pool: SmbPool) {
             val serverFailed = when (server.protocol) {
                 // SMB：连接由池管理，用完归还（不关闭）
                 StorageProtocol.SMB -> pool.with(server) { conn ->
-                    walkRoots(SmbStorage(conn), server, onFile)
+                    walkRoots(SmbStorage(conn), server, onFile, snap)
                 }
                 // WebDAV：一次性客户端，用完即弃——它没有需要复用的长连接
                 StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
-                    walkRoots(dav, server, onFile)
+                    walkRoots(dav, server, onFile, snap)
                 }
             }
             failedDirPaths += serverFailed.map { "${server.display} ${if (it.isBlank()) "/" else it}" }
@@ -212,6 +244,8 @@ class Scanner(private val pool: SmbPool) {
             entries = groupEntries(found).sortedByDescending { it.addedAt },
             failedDirs = failedDirPaths.size,
             failedDirPaths = failedDirPaths,
+            newSnapshot = ScanSnapshot(settingsSig = settingsSig, dirs = snap.next),
+            skippedDirs = snap.skippedDirs,
         )
     }
 
@@ -227,15 +261,18 @@ class Scanner(private val pool: SmbPool) {
         storage: RemoteStorage,
         server: SmbServer,
         onFile: (RemoteEntry, String, MediaKind?) -> Unit,
+        snap: SnapshotState? = null,
     ): List<String> {
+        val dirKeyPrefix = "${server.id}|${server.share}"
         val failed = ArrayList<String>()
         for (root in server.roots) {
             // visited 按根独立：两个根存在包含关系时（/Video 与 /Video/Tv），后一个根仍要
             // 按自己的 kindOverride 走一遍，否则类型覆写会丢。防环只针对「单个根内部的目录自引用」。
             val visited = HashSet<String>()
-            failed += walk(storage, root.path, depth = 0, visited) { entry, relPath ->
+            val rootOnFile: (RemoteEntry, String) -> Unit = { entry, relPath ->
                 onFile(entry, relPath, root.kind)
             }
+            failed += walk(storage, root.path, 0, visited, rootOnFile, snap, dirKeyPrefix)
         }
         return failed
     }
@@ -251,6 +288,8 @@ class Scanner(private val pool: SmbPool) {
         depth: Int,
         visited: MutableSet<String>,
         onFile: (RemoteEntry, String) -> Unit,
+        snap: SnapshotState? = null,
+        dirKeyPrefix: String = "",
     ): List<String> {
         if (depth > MAX_DEPTH) {
             // 超深目录必须计入失败：返回空清单会让「零结果保护」和「失败目录增量合并」
@@ -269,20 +308,121 @@ class Scanner(private val pool: SmbPool) {
             Log.w(TAG, "跳过目录 $path：${e.message}")
             return listOf(path)
         }
-        val failed = ArrayList<String>()
-        for (item in items) {
-            // @eaDir / #recycle / .DS_Store 之类，遍历它们纯属浪费时间
-            if (item.name.startsWith(".") || item.name.startsWith("@")) continue
-            if (item.name.lowercase() in SKIP_DIRS) continue
 
+        // 过滤掉跳过的目录/隐藏文件，只保留有效项（与旧行为一致）
+        val visible = items.filter {
+            !it.name.startsWith(".") &&
+            !it.name.startsWith("@") &&
+            it.name.lowercase() !in SKIP_DIRS
+        }
+
+        // 当前层的指纹素材：可直接接受的视频文件 + 子目录 name/mtime
+        val fileSigs = visible.filter { !it.isDirectory }
+            .map { ScanSnapshot.fileSignature(it.name, it.sizeBytes, it.modifiedAt) }
+        val subDirMtimes = visible.filter { it.isDirectory }
+            .map { it.name to it.modifiedAt }
+        val curFp = ScanSnapshot.fingerprint(fileSigs, subDirMtimes)
+
+        val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
+
+        // 增量模式：指纹命中（本目录直接内容 + 所有子目录的 name/mtime 都没变）
+        // 且子目录 mtime 都可用（>0，能证明「内部没动」）→ 整棵子树原样回放，一层都不再 list。
+        // 这是「库里没加新片时近零网络」的核心路径。
+        if (snap != null) {
+            if (snap.enabled) {
+                val prev = snap.prev
+                val prevDir = prev?.dirs?.get(dirKey)
+                // 指纹相等（本目录直接内容没变）+ 整棵子树都可靠（每层子目录 mtime 都可信、
+                // 且都还在快照里）→ 回放整棵子树，一层都不 list。
+                if (prev != null && prevDir != null && prevDir.fingerprint == curFp &&
+                    subtreeReplayable(prev, dirKeyPrefix, path)) {
+                    snap.skippedDirs++
+                    replaySubtree(snap, dirKeyPrefix, path, onFile)
+                    return emptyList()
+                }
+            }
+            // 未命中 / 增量不可用（首次扫描）→ 全量走，并把当前目录写进新快照供下次比对
+            snap.next[dirKey] = ScanSnapshot.DirSnapshot(
+                fingerprint = curFp,
+                files = visible.filter { !it.isDirectory }.map {
+                    ScanSnapshot.SnapFile(it.name, it.sizeBytes, it.modifiedAt)
+                },
+                subDirs = visible.filter { it.isDirectory }.map {
+                    ScanSnapshot.SnapDir(it.name, it.modifiedAt)
+                },
+            )
+        }
+
+        val failed = ArrayList<String>()
+        for (item in visible) {
             val child = if (path.isBlank()) item.name else "$path/${item.name}"
             if (item.isDirectory) {
-                failed += walk(storage, child, depth + 1, visited, onFile)
+                failed += walk(storage, child, depth + 1, visited, onFile, snap, dirKeyPrefix)
             } else {
                 onFile(item, child)
             }
         }
         return failed
+    }
+
+    /**
+     * 判断 [prev] 里以 [path] 为根的整棵子树是否「全程可回放」：
+     * 每个目录的每个子目录 mtime 都必须 > 0。
+     *
+     * 之所以要 DFS 到叶子：某目录的子目录 mtime==0（服务器不给目录 mtime）时，
+     * 无法凭父目录指纹判断「它内部有没有变」，只能对该子树照旧全量 list，
+     * 否则会漏扫新片。任一层出现 mtime==0，整棵子树都不走回放（安全优先于省）。
+     * 纯内存遍历 [prev]，不发网络请求。
+     */
+    private fun subtreeReplayable(prev: ScanSnapshot, dirKeyPrefix: String, path: String): Boolean {
+        val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
+        val cur = prev.dirs[dirKey] ?: return false
+        for (sd in cur.subDirs) {
+            if (sd.mtime <= 0) return false
+            val childPath = if (path.isBlank()) sd.name else "$path/${sd.name}"
+            if (!subtreeReplayable(prev, dirKeyPrefix, childPath)) return false
+        }
+        return true
+    }
+
+    /**
+     * 从 [snap.prev] 快照递归回放整棵子树：把快照里记下的文件逐个回放进 [onFile]，
+     * 再对每个子目录递归回放，**全程不发起任何 `list` 请求**。
+     * 同时把整棵子树的目录原样搬进 [snap].next，保证下一轮仍能比对、优化可持续。
+     *
+     * 只在 [walk] 的指纹命中分支调用——此时已证明本目录及所有子目录的 name/mtime 都没变，
+     * 内部文件必然也没变，回放等价于重新扫一遍。这是「库里没加新片时近零网络」的实现。
+     *
+     * @param snap  共享的 [SnapshotState]，prev 是上一份快照，next 是本轮要落盘的新快照
+     * @param dirKeyPrefix `${serverId}|${share}`，与 [walk] 拼 dirKey 的前缀一致
+     * @param path 当前目录相对路径（空串 = 共享根）
+     * @param onFile 与 [walk] 同源的回调（已绑定本根的 kindOverride），保证回放与实扫归类一致
+     */
+    private fun replaySubtree(
+        snap: SnapshotState,
+        dirKeyPrefix: String,
+        path: String,
+        onFile: (RemoteEntry, String) -> Unit,
+    ) {
+        val prev = snap.prev ?: return
+        val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
+        val snapDir = prev.dirs[dirKey] ?: return
+        // 搬到 next，下一轮也能命中
+        snap.next[dirKey] = snapDir
+        for (f in snapDir.files) {
+            onFile(
+                RemoteEntry(
+                    name = f.name,
+                    isDirectory = false,
+                    sizeBytes = f.sizeBytes,
+                    modifiedAt = f.modifiedAt,
+                ),
+                if (path.isBlank()) f.name else "$path/${f.name}",
+            )
+        }
+        for (sd in snapDir.subDirs) {
+            replaySubtree(snap, dirKeyPrefix, if (path.isBlank()) sd.name else "$path/${sd.name}", onFile)
+        }
     }
 
     /**
