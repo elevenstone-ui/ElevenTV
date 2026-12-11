@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -115,6 +116,26 @@ fun PosterCard(
                             text = fmtScore(score),
                             style = T.Caption.copy(fontWeight = FontWeight(700)),
                             color = Media.Gold,
+                        )
+                    }
+                }
+
+                // 已看完（≥90%）右下角一枚薄荷勾：海报只有 120dp 宽，写不下「已观看」三个字，
+                // 进度条已经表达了「看到哪」，这里只补一个「看完了」的确认。
+                // 垫一层半透明底，压在亮剧照上也看得清。
+                if ((item.progress ?: 0f) >= 0.90f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(D.Sm)
+                            .background(C.Scrim, CircleShape)
+                            .padding(3.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_check_circle),
+                            contentDescription = "已观看",
+                            tint = Media.Mint,
+                            modifier = Modifier.size(12.dp),
                         )
                     }
                 }
@@ -348,7 +369,34 @@ fun EpisodePosterCard(
                         TvText(
                             text = label,
                             style = T.Caption.copy(fontWeight = FontWeight(700)),
-                            color = if (watched) Media.Mint else Media.Fg,
+                            color = Media.Fg,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                // 「已观看」标记：进度 ≥ 90% 才画。集号在左上、这里占右上，两枚角标不打架。
+                // 以前只是把集号文字染成薄荷色——三米外根本看不出差别，等于没有标记。
+                if (watched) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(D.Sm)
+                            .background(C.Scrim, RoundedCornerShape(D.RadiusBadge))
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_check_circle),
+                            contentDescription = null,
+                            tint = Media.Mint,
+                            modifier = Modifier.size(10.dp),
+                        )
+                        TvText(
+                            text = "已观看",
+                            style = T.Caption.copy(fontWeight = FontWeight(700)),
+                            color = Media.Mint,
                             maxLines = 1,
                         )
                     }

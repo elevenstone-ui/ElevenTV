@@ -1157,13 +1157,22 @@ class LocalRepository(
         // 否则续播与「继续播放」行对这类片源完全失效。
         // PlaybackRecord.progress / finished 已按 duration<=0 兜底为 0 / false。
         if (positionMs <= 0L) return
+        val clampedPosition = if (durationMs > 0L) positionMs.coerceAtMost(durationMs) else positionMs
+        val progress = if (durationMs > 0L) {
+            clampedPosition.toFloat() / durationMs
+        } else {
+            0f
+        }
+        // 「看过哪些集」要累积：这条记录本身只存最后播放的那一个文件，
+        // 不累积的话换集之后上一集的「已观看」标记就没了
+        val previousWatched = _playback.value.firstOrNull { it.entryId == entryId }?.watchedFiles.orEmpty()
         val record = PlaybackRecord(
             entryId = entryId,
             fileId = file.id,
-            // 时长为 0 时不能 coerceAtMost(0)，那会把位置压成 0
-            positionMs = if (durationMs > 0L) positionMs.coerceAtMost(durationMs) else positionMs,
+            positionMs = clampedPosition,
             durationMs = durationMs,
             updatedAt = System.currentTimeMillis(),
+            watchedFiles = PlaybackRecord.mergeWatched(previousWatched, file.id, progress),
         )
         val next = _playback.value.filterNot { it.entryId == entryId } + record
         _playback.value = next

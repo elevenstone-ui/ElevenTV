@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -27,12 +28,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -43,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.LibraryEntry
+import kotlinx.coroutines.launch
 import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.PlaybackRecord
@@ -129,6 +138,17 @@ fun DetailScreen(
             )
     }
 
+    // 头部按↓要落到「最近播放的那一集」。空间搜索只会挑水平最近的一张卡（实测是 E12），
+    // 所以这里显式：记住目标卡的 requester，用 epJump 这个递增计数通知选集行去滚动并聚焦。
+    val epTargetFocus = remember(entry.id) { FocusRequester() }
+    var epJump by remember(entry.id) { mutableIntStateOf(0) }
+    // 选集行可能在首屏之外（简介很长时），只滚内层横向列表是不够的：
+    // 外层页面没滚到那一项，那个 item 根本没组合，effect 不会跑，按↓就像没反应
+    val pageState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    // 滚动区里 "episodes" 的固定序号：overview 恒有，seasons 只在多季时出现，seasonOverview 恒有
+    val episodesItemIndex = if (seasons.size > 1) 3 else 2
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -198,6 +218,11 @@ fun DetailScreen(
                     InfoColumn(
                         entry = entry,
                         record = record,
+                        onDownToEpisodes = {
+                            epJump++
+                            // 先让外层滚到选集那一项（否则 item 没组合，跳转落空）
+                            scope.launch { pageState.scrollToItem(episodesItemIndex) }
+                        },
                         resumeLabel = resumeLabel,
                         onPlay = { resumeFileOf(entry, record)?.let { onPlay(entry, it) } },
                         onRematch = onRematch,
@@ -209,6 +234,7 @@ fun DetailScreen(
 
             // ---- 滚动区：简介 / 季标签 / 选集 ----
             LazyColumn(
+                state = pageState,
                 contentPadding = PaddingValues(
                     start = D.ScreenPaddingX,
                     end = D.ScreenPaddingX,
@@ -287,6 +313,18 @@ fun DetailScreen(
                             runCatching { epState.scrollToItem((currentIndex - 1).coerceAtLeast(0)) }
                         }
                     }
+                    // 按↓进选集时，优先落在最近播放的那一集；没播过就落第一张
+                    val jumpTarget = currentIndex.coerceAtLeast(0)
+                    LaunchedEffect(epJump) {
+                        if (epJump == 0) return@LaunchedEffect
+                        runCatching { epState.scrollToItem((jumpTarget - 1).coerceAtLeast(0)) }
+                        repeat(4) {
+                            withFrameNanos { }
+                            if (runCatching { epTargetFocus.requestFocus() }.isSuccess) {
+                                return@LaunchedEffect
+                            }
+                        }
+                    }
                     val isMovie = entry.kind == MediaKind.MOVIE
 
                     Column(modifier = Modifier.padding(top = D.Lg)) {
@@ -351,9 +389,18 @@ fun DetailScreen(
                                     // 没有单集剧照时退回横版剧照：至少能认出是哪部剧，
                                     // 用竖版海报会被 16:9 裁掉大半个封面
                                     stillUrl = file.stillUrl ?: entry.backdropUrl,
-                                    watched = isCurrent && record.progress >= 0.95f,
+                                    // ≥90% 就算已观看（比「从头播」的 95% 早一步，见 PlaybackRecord.watched）
+                                    // 看过的集次是累积集合：换集之后上一集仍然显示「已观看」
+                                    watched = record != null &&
+                                        (file.id in record.watchedFiles || (isCurrent && record.watched)),
                                     progress = if (isCurrent) record.progress else 0f,
                                     onClick = { onPlay(entry, file) },
+                                    // 跳转目标挂在「最近播放」那张卡上（没有记录时是第一张）
+                                    focusModifier = if (file.id == episodes.getOrNull(jumpTarget)?.id) {
+                                        Modifier.focusRequester(epTargetFocus)
+                                    } else {
+                                        Modifier
+                                    },
                                 )
                             }
                         }
@@ -481,6 +528,12 @@ private fun InfoColumn(
     onRematch: () -> Unit,
     onBack: () -> Unit,
     onOpenGenre: (String) -> Unit,
+    /**
+     * 按钮行按↓：交给选集行去滚到「最近播放」那一集并聚焦。
+     *
+     * 不接管的话走空间搜索，落点是**水平最近**的那张卡——实测会跳到 E12 而不是 E02。
+     */
+    onDownToEpisodes: () -> Unit = {},
 ) {
     // 进详情页焦点直接落到播放按钮：这是用户最可能的下一步动作，
     // 让遥控器多按几次才到播放，比滚动列表更违背直觉。
@@ -605,7 +658,18 @@ private fun InfoColumn(
 
         VSpace(D.Xl)
 
-        Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(D.Lg),
+            // preview 先于子按钮收到事件，能盖过空间导航
+            modifier = Modifier.onPreviewKeyEvent { e ->
+                if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) {
+                    onDownToEpisodes()
+                    true
+                } else {
+                    false
+                }
+            },
+        ) {
             TvButton(
                 onClick = onPlay,
                 label = resumeLabel,

@@ -555,6 +555,15 @@ data class PlaybackRecord(
     val positionMs: Long,
     val durationMs: Long,
     val updatedAt: Long = System.currentTimeMillis(),
+    /**
+     * 该条目下**看过**的文件 id（进度曾经到过 [WATCHED_THRESHOLD]）。
+     *
+     * 一个条目只保留一条播放记录，换集时 `fileId` 会被覆盖——只靠 `fileId + progress`
+     * 打标记的话，看完 E02 接着看 E03，E02 的「已观看」立刻消失。所以看过哪些文件
+     * 是**累积**下来的集合，扫描时按 fileId 归属重映射（见 LocalRepository.remapPlayback）。
+     * 默认空：老版本 json 没有这个字段，反序列化照常。
+     */
+    val watchedFiles: List<String> = emptyList(),
 ) {
     /** 0..1 */
     val progress: Float
@@ -562,6 +571,29 @@ data class PlaybackRecord(
 
     /** 看到 95% 以上算看完，「继续播放」行不再显示 */
     val finished: Boolean get() = progress >= 0.95f
+
+    /**
+     * 当前这个文件是否画「已观看」标记：进度 ≥ 90%，或它已经在 [watchedFiles] 里。
+     *
+     * 阈值比 [finished] 早 5 个百分点，两者**故意不同**：
+     * - [finished] 管的是「下次从头播」和「继续播放行要不要显示」，在 91% 时把进度清零
+     *   重播是用户最容易骂人的行为，所以门槛放在 95%；
+     * - 这里只管「卡片上打个已完成标记」，给早一点没关系——片尾字幕也算看了。
+     */
+    val watched: Boolean get() = progress >= WATCHED_THRESHOLD || fileId in watchedFiles
+
+    companion object {
+        /** 进度达到这个比例就算「看过」：打「已观看」标记，并记进 [watchedFiles] */
+        const val WATCHED_THRESHOLD = 0.90f
+
+        /**
+         * 保存进度时更新看过的集合：达到阈值就记下这个文件，已经记过则原样返回。
+         *
+         * 纯函数，单测可钉：换了集不许把上一集的记录弄丢。
+         */
+        fun mergeWatched(previous: List<String>, fileId: String, progress: Float): List<String> =
+            if (progress >= WATCHED_THRESHOLD && fileId !in previous) previous + fileId else previous
+    }
 }
 
 /**
