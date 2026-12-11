@@ -621,6 +621,12 @@ data class JobState(
     val current: Int = 0,
     val total: Int = 0,
     val error: String? = null,
+    /**
+     * 失败目录路径清单（形如「客厅NAS /TV/进击的巨人」）。扫描结果不完整时带回，
+     * 让「N 个目录读取失败」不再是句没头没尾的提示——用户能直接知道是哪条路径读不动。
+     * 仅作 UI 瞬态，不参与落盘，故不加进序列化。
+     */
+    val details: List<String> = emptyList(),
 ) {
     val fraction: Float
         get() = if (total <= 0) 0f else (current.toFloat() / total).coerceIn(0f, 1f)

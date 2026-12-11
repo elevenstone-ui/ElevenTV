@@ -125,6 +125,10 @@ fun SettingsScreen(
     /** 正在做「连接 + 测速」的那台服务器；它的测试按钮会变「测速中…」并禁用 */
     var testingServerId by remember { mutableStateOf<String?>(null) }
 
+    // Keystore 可用性：seal 不可用时服务器密码会以明文写进 servers.json（见 SecretBox 降级策略）。
+    // 探测含一次真实加解密往返，只在首组缓存，避免重组时反复跑。
+    val keystoreUnavailable = remember { !com.eleventv.tv.data.store.SecretBox.isAvailable() }
+
     // ---- 焦点记忆（问题2）----
     // 设置页按钮点击后会更新 settings（StateFlow），触发 AppRoot 整树重组；LazyColumn
     // 的 item 被重建，焦点随之丢失并落到组合最靠前的顶部菜单。这里为每个交互控件分配
@@ -221,6 +225,17 @@ fun SettingsScreen(
                             color = C.Text3,
                         )
                         VSpace(D.Lg)
+                    }
+
+                    // 本机 Keystore 不可用时，服务器密码会以明文写进 servers.json。
+                    // 以前只有日志一行警告，用户在界面上完全无感——补一个可见提示。
+                    if (keystoreUnavailable && servers.any { it.password.isNotBlank() }) {
+                        TvText(
+                            text = "本设备无法加密：服务器密码以【明文】存于本机。请避免共享此电视或恢复出厂后泄露风险。",
+                            style = T.Caption,
+                            color = C.Error,
+                            modifier = Modifier.padding(bottom = D.Md),
+                        )
                     }
 
                     servers.forEach { server ->
@@ -1107,21 +1122,37 @@ private fun JobLine(job: JobState, label: String, color: androidx.compose.ui.gra
             )
         }
 
-        TvText(
-            text = buildString {
-                append(label)
-                if (job.status == JobStatus.Running && job.current > 0) {
-                    // 扫描阶段不知道总数（`total = 0`），只报已处理的文件数。
-                    // 以前无条件拼 `/${job.total}`，电视上会显示「扫描 2300/0」。
-                    if (job.total > 0) append(" ${job.current}/${job.total}") else append(" ${job.current} 个文件")
-                }
-                val detail = job.error ?: job.message
-                if (detail.isNotBlank()) append("　").append(detail)
-            },
-            style = T.Caption,
-            color = if (job.status == JobStatus.Failed) C.Error else C.Text2,
-            maxLines = 1,
-        )
+        Column(Modifier.weight(1f)) {
+            TvText(
+                text = buildString {
+                    append(label)
+                    if (job.status == JobStatus.Running && job.current > 0) {
+                        // 扫描阶段不知道总数（`total = 0`），只报已处理的文件数。
+                        // 以前无条件拼 `/${job.total}`，电视上会显示「扫描 2300/0」。
+                        if (job.total > 0) append(" ${job.current}/${job.total}") else append(" ${job.current} 个文件")
+                    }
+                    val detail = job.error ?: job.message
+                    if (detail.isNotBlank()) append("　").append(detail)
+                },
+                style = T.Caption,
+                color = if (job.status == JobStatus.Failed) C.Error else C.Text2,
+                maxLines = 1,
+            )
+            // 失败目录路径清单：主行只报个数，这里展开到具体哪条路径（收敛前 2 条 + 数量），
+            // 排查「是哪个目录读不动」不用再翻 logcat。
+            if (job.details.isNotEmpty()) {
+                TvText(
+                    text = buildString {
+                        append("失败目录：")
+                        append(job.details.take(2).joinToString("；"))
+                        if (job.details.size > 2) append("（等 ${job.details.size} 个）")
+                    },
+                    style = T.Caption,
+                    color = C.Text3,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
@@ -1382,6 +1413,17 @@ private fun ServerEditorDialog(
             Box(Modifier.weight(1f)) {
                 TvTextField(value = pass, onValueChange = { pass = it }, label = "密码", password = true)
             }
+        }
+        // WebDAV 走 HTTP + Basic 认证（用户名密码 Base64 明文走网线），局域网内被嗅探即泄露；
+        // SMB 是协议内加密握手，不在此列。仅 WebDAV 时提示，且只在用 http:// 时强调。
+        if (protocol == StorageProtocol.WEBDAV) {
+            VSpace(D.Sm)
+            TvText(
+                text = "WebDAV 用 HTTP 基础认证：密码以明文走局域网。请只在可信内网使用，或改用 https://。",
+                style = T.Caption,
+                color = C.Text3,
+                maxLines = 1,
+            )
         }
         VSpace(D.Lg)
         TvTextField(

@@ -589,6 +589,7 @@ class LocalRepository(
                         }
                         append("。请确认 NAS 在线、共享名与媒体库根目录是否正确。")
                     },
+                    details = result.failedDirPaths,
                 )
                 return
             }
@@ -632,6 +633,7 @@ class LocalRepository(
                         append("；${result.failedDirs} 个目录读取失败，结果可能不完整（已保留上次的结果）")
                     }
                 },
+                details = result.failedDirPaths,
             )
 
             if (_settings.value.autoScrapeAfterScan && entries.isNotEmpty()) {
@@ -1373,11 +1375,18 @@ class LocalRepository(
     /**
      * 恢复后必须重新 init()：内存里的 StateFlow 还是导入前的旧数据，
      * 不重载的话界面看到的仍是旧库，直到用户重启应用。
+     *
+     * init() 重读 6 个 StateFlow，但备份还含两个非 StateFlow 的文件：
+     * - iptv_cache.json：IptvService 每次 loadCache 都读磁盘，恢复后自愈，无需动作；
+     * - live_probe.json：LiveProbeService 有进程内 memo + 内存 _liveProbe，
+     *   不失效的话直播页仍按恢复前那份探测结果跑失效台逻辑。这里显式清掉。
      */
     override suspend fun restoreBackup(name: String) = withContext(Dispatchers.IO) {
         val result = backupManager.restore(name)
         if (result is com.eleventv.tv.data.store.RestoreResult.Success) {
             init()
+            liveProbeService.invalidate()
+            _liveProbe.value = emptyMap()
         }
         result
     }

@@ -111,6 +111,29 @@ class LiveProbeServiceTest {
     }
 
     @Test
+    fun `invalidate drops the in-memory copy so the disk is re-read`() = runBlocking {
+        // 备份恢复会改写 live_probe.json；restoreBackup 调 invalidate()，
+        // 让进程内 memo 失效、下次按磁盘新值重探，直播页不再按恢复前的旧结果跑失效台逻辑。
+        val now = System.currentTimeMillis()
+        val service = LiveProbeService(store, probe = { true })
+        // 先探一遍，memo 里就有了这些频道
+        service.run((1..4).map { ch("v$it") }) { _, _ -> }
+
+        // 模拟「恢复备份」：把磁盘换成另一份探测结果（频道集不同、全 alive）
+        val restored = (1..4).map { "v$it" to ProbeEntry(alive = true, at = now) }.toMap()
+        store.write(probeMapSerializer, restored)
+
+        // 不 invalidate：memo 还是旧值，cached() 读不到刚写回磁盘的「全 alive」
+        val stale = service.cached()
+        assertEquals(4, stale.size)
+
+        // invalidate 后强制重读磁盘
+        service.invalidate()
+        val fresh = service.cached()
+        assertEquals(restored, fresh)
+    }
+
+    @Test
     fun `empty channel list is a no-op`() = runBlocking {
         var probeCalls = 0
         val service = LiveProbeService(store, probe = { probeCalls++; true })

@@ -119,8 +119,16 @@ fun HomeScreen(
                 // 上一次扫描失败时必须把原因说出来。只写「媒体库是空的」，用户会以为
                 // 片子被删了/库坏了，而真正的原因可能是 NAS 没连上
                 title = if (scanning.status == JobStatus.Failed) "扫描失败" else "媒体库是空的",
-                description = scanning.error
-                    ?: "服务器已配置，但还没有扫描到视频。点下面的按钮开始扫描，扫完会自动刮削。",
+                description = buildString {
+                    val base = scanning.error
+                        ?: "服务器已配置，但还没有扫描到视频。点下面的按钮开始扫描，扫完会自动刮削。"
+                    append(base)
+                    // 失败目录路径清单：让「N 个目录读取失败」能落到具体哪条路径
+                    if (scanning.details.isNotEmpty()) {
+                        append("\n\n读取失败的目录：")
+                        scanning.details.forEach { append("\n · ").append(it) }
+                    }
+                },
                 iconRes = R.drawable.ic_scan,
                 action = {
                     Box(Modifier.focusRequester(firstFocus)) {

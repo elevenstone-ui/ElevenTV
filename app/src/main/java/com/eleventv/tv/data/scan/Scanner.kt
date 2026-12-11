@@ -37,6 +37,13 @@ data class ScanProgress(
 data class ScanResult(
     val entries: List<LibraryEntry> = emptyList(),
     val failedDirs: Int = 0,
+    /**
+     * 读不动的目录路径清单（带服务器名，形如 `「客厅NAS」/TV/进击的巨人`）。
+     *
+     * 之前只带 [failedDirs] 个数，用户看到「1 个目录读取失败」却不知是哪条路径，
+     * 排查全靠 logcat。[failedDirs] 保留作计数（`== failedDirPaths.size`），清单供 UI 直接列出。
+     */
+    val failedDirPaths: List<String> = emptyList(),
 )
 
 /**
@@ -97,8 +104,8 @@ class Scanner(private val pool: SmbPool) {
             .toSet()
         val raw = ArrayList<RawFile>()
         val seenIds = HashSet<String>()
+        val failedDirPaths = ArrayList<String>()
         var scanned = 0
-        var failedDirs = 0
 
         for (server in servers.filter { it.enabled }) {
             val counter = intArrayOf(0)
@@ -139,13 +146,13 @@ class Scanner(private val pool: SmbPool) {
                             scanned = scanned + counter[0],
                             found = raw.size,
                             currentPath = relPath,
-                            failedDirs = failedDirs,
+                            failedDirs = failedDirPaths.size,
                         ),
                     )
                 }
             }
 
-            failedDirs += when (server.protocol) {
+            val serverFailed = when (server.protocol) {
                 // SMB：连接由池管理，用完归还（不关闭）
                 StorageProtocol.SMB -> pool.with(server) { conn ->
                     walkRoots(SmbStorage(conn), server, onFile)
@@ -155,12 +162,15 @@ class Scanner(private val pool: SmbPool) {
                     walkRoots(dav, server, onFile)
                 }
             }
+            failedDirPaths += serverFailed.map { "${server.display} ${if (it.isBlank()) "/" else it}" }
 
             scanned += counter[0]
-            onProgress(ScanProgress(scanned, raw.size, server.display, failedDirs))
+            onProgress(ScanProgress(scanned, raw.size, server.display, failedDirPaths.size))
         }
 
-        if (failedDirs > 0) Log.w(TAG, "有 $failedDirs 个目录读取失败，本次扫描结果可能不完整")
+        if (failedDirPaths.isNotEmpty()) {
+            Log.w(TAG, "有 ${failedDirPaths.size} 个目录读取失败，本次扫描结果可能不完整：$failedDirPaths")
+        }
 
         // 第二遍：先把「哪些目录靠文件名里的连续数字当集号」统计出来，再解析。
         // 这一步不能省——`/剧集/Show/xxx01xxx.mkv` 这种命名，纯看一个文件
@@ -200,7 +210,8 @@ class Scanner(private val pool: SmbPool) {
 
         ScanResult(
             entries = groupEntries(found).sortedByDescending { it.addedAt },
-            failedDirs = failedDirs,
+            failedDirs = failedDirPaths.size,
+            failedDirPaths = failedDirPaths,
         )
     }
 
@@ -210,14 +221,14 @@ class Scanner(private val pool: SmbPool) {
      * 一个服务器可以有多个根（Movie → 电影、Tv → 剧集），各根独立遍历；
      * 用户给根指定的类型随回调带出去，扫描器据此跳过「按文件名猜类型」。
      *
-     * @return 读取失败的目录数
+     * @return 读取失败的目录路径清单（裸相对路径，含递归下去的；空清单 = 全部读通）
      */
     private fun walkRoots(
         storage: RemoteStorage,
         server: SmbServer,
         onFile: (RemoteEntry, String, MediaKind?) -> Unit,
-    ): Int {
-        var failed = 0
+    ): List<String> {
+        val failed = ArrayList<String>()
         for (root in server.roots) {
             // visited 按根独立：两个根存在包含关系时（/Video 与 /Video/Tv），后一个根仍要
             // 按自己的 kindOverride 走一遍，否则类型覆写会丢。防环只针对「单个根内部的目录自引用」。
@@ -232,7 +243,7 @@ class Scanner(private val pool: SmbPool) {
     /**
      * 深度优先遍历。深度上限 8，跳过 NAS 元数据目录。
      *
-     * @return 读取失败的目录数（含递归下去的）
+     * @return 读取失败的目录路径清单（含递归下去的；空清单 = 全部读通）
      */
     private fun walk(
         storage: RemoteStorage,
@@ -240,24 +251,25 @@ class Scanner(private val pool: SmbPool) {
         depth: Int,
         visited: MutableSet<String>,
         onFile: (RemoteEntry, String) -> Unit,
-    ): Int {
+    ): List<String> {
         if (depth > MAX_DEPTH) {
-            // 超深目录必须计入失败：return 0 会让「零结果保护」和「失败目录增量合并」
+            // 超深目录必须计入失败：返回空清单会让「零结果保护」和「失败目录增量合并」
             // 两条兜底都不触发，深层目录里的片子被静默丢弃，界面还写着「扫描完成」。
+            // 带上路径，任务栏能直接告诉用户是这一层被跳了。
             Log.w(TAG, "目录层级超过 $MAX_DEPTH，已跳过：$path")
-            return 1
+            return listOf(path)
         }
         // 服务器返回的 href 与请求 URL 编码形式不一致时，目录会把自己列成子项。
         // 不给环加一道闸，walk 会一路递归到深度上限并产生大量重复条目。
         if (!visited.add(path.trimEnd('/'))) {
             Log.w(TAG, "检测到重复目录路径，已跳过：$path")
-            return 0
+            return emptyList()
         }
         val items = runCatching { storage.list(path) }.getOrElse { e ->
             Log.w(TAG, "跳过目录 $path：${e.message}")
-            return 1
+            return listOf(path)
         }
-        var failed = 0
+        val failed = ArrayList<String>()
         for (item in items) {
             // @eaDir / #recycle / .DS_Store 之类，遍历它们纯属浪费时间
             if (item.name.startsWith(".") || item.name.startsWith("@")) continue

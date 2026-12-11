@@ -162,6 +162,17 @@ class LiveProbeService(
     fun cached(): Map<String, ProbeEntry> =
         memo ?: store.read(serializer, emptyMap()).also { memo = it }
 
+    /**
+     * 丢弃进程内副本，下次 [cached] 强制从磁盘重读。
+     *
+     * 备份恢复会改写 `live_probe.json`；若不清 memo，恢复回来那份探测结果
+     * 会被旧副本顶住（TTL 内不重探），直播页仍按失效台移除/保留的旧逻辑跑。
+     * 单写者、[memo] 是 `@Volatile`，置 null 即安全失效。
+     */
+    fun invalidate() {
+        memo = null
+    }
+
     /** 只返回 TTL 内的缓存 */
     fun freshCache(now: Long = System.currentTimeMillis()): Map<String, ProbeEntry> =
         cached().filterValues { now - it.at in 0..ttlMs }

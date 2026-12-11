@@ -73,6 +73,19 @@ object SecretBox {
     fun open(stored: String): String = tryOpen(stored) ?: ""
 
     /**
+     * 本设备的 Keystore 是否真能加密。不可用时 [seal] 会静默退回明文，
+     * 密码就以明文写进 servers.json——个别廉价盒子没有可用 Keystore，
+     * 这条提示让 UI 能在设置页显式告知用户，而不是只有日志里一行警告。
+     *
+     * 用一个无害探测值实测一次加解密往返，比「KeyStore.getInstance 不抛异常」
+     * 更贴近真实：有的设备能建 store 但生成不了 256 位 AES 密钥。
+     */
+    fun isAvailable(): Boolean = runCatching {
+        val sealed = seal("probe")
+        sealed.startsWith(PREFIX) && tryOpen(sealed) == "probe"
+    }.getOrDefault(false)
+
+    /**
      * 取（或首次生成）本地密钥。
      *
      * 必须同步：两个协程同时走到这里会各自 `generateKey()`，后一次会把前一次生成的密钥
