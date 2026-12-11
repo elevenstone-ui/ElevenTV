@@ -1,5 +1,8 @@
 package com.eleventv.tv.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -34,11 +37,23 @@ import androidx.compose.ui.input.key.type
  */
 class NavFocusState {
 
-    /** 「内容区第一行第一张卡」的焦点请求器，由各页挂到自己的第一张卡上 */
+    /**
+     * 「内容区入口」的焦点请求器。挂在哪由当前页的 [ContentEntryTarget] 决定：
+     * 海报页挂第一张卡、搜索页挂输入框、设置页挂首按钮。
+     *
+     * 一个 FocusRequester 同一时刻只能挂在一个节点上——两处都挂时后挂的生效，
+     * 前一个 requestFocus 会失败。所以不能让海报网格无条件占用它。
+     */
     val contentEntry = FocusRequester()
 
     /** 把焦点交给当前页面对应的顶部菜单项；由 App 在组合时赋值 */
     var focusNavTab: () -> Unit = {}
+
+    /**
+     * 当前页的入口类型，由 App 换页时更新。用 mutableStateOf 是为了让读取它的组件
+     * （海报网格）在换页时重组，及时挂上/摘掉 contentEntry——否则会残留上一页的挂载。
+     */
+    var contentEntryTarget by mutableStateOf(ContentEntryTarget.POSTER_FIRST)
 }
 
 val LocalNavFocus = staticCompositionLocalOf<NavFocusState?> { null }

@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -32,6 +33,8 @@ import com.eleventv.tv.data.search.decadeChoices
 import com.eleventv.tv.data.search.filterAndSort
 import com.eleventv.tv.data.search.genreChoices
 import com.eleventv.tv.data.search.initialsOf
+import com.eleventv.tv.ui.ContentEntryTarget
+import com.eleventv.tv.ui.LocalNavFocus
 import com.eleventv.tv.ui.components.StateView
 import com.eleventv.tv.data.model.PlaybackRecord
 import com.eleventv.tv.ui.components.TvPosterGrid
@@ -59,6 +62,10 @@ fun SearchScreen(
     onOpenTitle: (TitleSummary) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val navFocus = LocalNavFocus.current
+    // 搜索框按↓的逃生出口：IME 开着时 moveFocus(Down) 搜不到下方 chip，
+    // 显式请求第一个筛选 chip 并收起键盘，否则焦点锁死在输入框选不了标签。
+    val firstChipFocus = remember { FocusRequester() }
     var query by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf<MediaKind?>(null) }
     var sort by remember { mutableStateOf(SortMode.LATEST_ADDED) }
@@ -108,12 +115,19 @@ fun SearchScreen(
             TvText("共 ${results.size} 部", style = T.Caption, color = C.Text3)
         }
 
-        // 搜索框：输入即实时过滤。放在最上，进页面焦点自然落到这里并弹出 IME。
+        // 搜索框：输入即实时过滤。菜单按↓必须落到这里（不是海报第一卡），
+        // 否则筛选 chip 和输入框都会被「菜单↓→海报 / 海报↑→菜单」两头夹死。
         com.eleventv.tv.ui.components.TvTextField(
             value = query,
             onValueChange = { query = it },
             placeholder = "输入影片名称搜索",
             imeAction = ImeAction.Done,
+            // 只有搜索页的入口才是输入框；海报网格在 SEARCH_FIELD 下已摘掉 contentEntry
+            focusRequester = navFocus?.contentEntry
+                ?.takeIf { navFocus.contentEntryTarget == ContentEntryTarget.SEARCH_FIELD },
+            // 输入框↑直接回顶部菜单「搜索」：IME 开着时 moveFocus(Up) 搜不到被遮住的菜单项
+            onUp = navFocus?.focusNavTab,
+            downFocusRequester = firstChipFocus,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = D.ScreenPaddingX),
@@ -128,6 +142,7 @@ fun SearchScreen(
             options = listOf("全部", "电影", "剧集", "动漫", "综艺"),
             selected = kind?.label ?: "全部",
             onPick = { name -> kind = MediaKind.entries.firstOrNull { it.label == name } },
+            firstChipFocus = firstChipFocus,
         )
 
         // 排序
@@ -213,6 +228,7 @@ private fun FilterChipRow(
     selected: String?,
     onPick: (String) -> Unit,
     allowNone: Boolean = false,
+    firstChipFocus: FocusRequester? = null,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -232,13 +248,20 @@ private fun FilterChipRow(
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(D.Md)) {
-            options.forEach { opt ->
+            options.forEachIndexed { index, opt ->
                 val isSel = opt == selected
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         // 底色在焦点环之后：scale 只缩放后面的绘制，否则环会跟胶囊脱开
-                        .focusRing(onClick = { onPick(opt) }, scale = 1.08f, shape = CircleShape)
+                        .focusRing(
+                            onClick = { onPick(opt) },
+                            scale = 1.08f,
+                            shape = CircleShape,
+                            // 搜索框按↓的落点：requester 必须走 focusRing 的参数，
+                            // 外挂 Modifier.focusRequester 与内部 clickable 不同链，会静默失败
+                            requester = if (index == 0) firstChipFocus else null,
+                        )
                         .background(if (isSel) C.SelectedTint else C.Glass, CircleShape)
                         .padding(horizontal = D.ChipPadH, vertical = D.Sm),
                 ) {

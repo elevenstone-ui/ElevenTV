@@ -82,6 +82,32 @@ object FocusRules {
      * 按↓必须先让外层滚到这里，内层 effect 才会组合（2.1.95 踩过的坑）。
      */
     fun episodesItemIndex(seasonCount: Int): Int = if (seasonCount > 1) 3 else 2
+
+    /**
+     * 顶部菜单按↓时，内容区入口（`NavFocusState.contentEntry`）该挂在哪一类组件上。
+     *
+     * 2.1.97 踩过的坑：这个 requester 被海报网格无条件挂在第一张卡上，于是搜索页
+     * 「菜单↓落海报第一卡 / 海报首行↑直接回菜单」，搜索框和筛选行被两头夹死，
+     * 用户既搜不了也没法选标签；而设置页压根没有组件挂它，requestFocus 失败后
+     * 退回空间导航，落点和滚动双双失控。
+     *
+     * 入口由页面类型唯一决定，海报网格只在 POSTER_FIRST 时才挂/才拦首行↑。
+     */
+    fun contentEntryTarget(screen: Screen): ContentEntryTarget = when (screen) {
+        is Screen.Search -> ContentEntryTarget.SEARCH_FIELD
+        is Screen.Settings -> ContentEntryTarget.FIRST_BUTTON
+        else -> ContentEntryTarget.POSTER_FIRST
+    }
+}
+
+/** 内容入口的挂载目标；决定菜单↓落到哪个组件上 */
+enum class ContentEntryTarget {
+    /** 海报网格/首页行的第一张卡（首页、各分类页、系列页、直播页） */
+    POSTER_FIRST,
+    /** 搜索页的输入框——必须能进搜索框，否则筛选项也到不了 */
+    SEARCH_FIELD,
+    /** 设置页第一张卡的首个按钮——落进去后 LazyColumn 才能逐项↓并滚动 */
+    FIRST_BUTTON,
 }
 
 /** 返回键决策结果；UI 层只负责执行对应副作用 */

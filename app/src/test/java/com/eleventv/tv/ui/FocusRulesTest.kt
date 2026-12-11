@@ -145,4 +145,25 @@ class FocusRulesTest {
         assertEquals(2, FocusRules.episodesItemIndex(1))
         assertEquals(2, FocusRules.episodesItemIndex(0))
     }
+
+    // ---- 菜单↓的内容入口（2.1.98 修复：搜索框/设置页被海报网格夹死）----
+
+    @Test
+    fun `搜索页入口落输入框不再被海报网格抢走`() {
+        // 菜单↓→海报第一卡、海报↑→菜单，会把搜索框和筛选 chip 两头夹死
+        assertEquals(ContentEntryTarget.SEARCH_FIELD, FocusRules.contentEntryTarget(Screen.Search))
+    }
+
+    @Test
+    fun `设置页入口落首按钮才能逐项下移并滚动`() {
+        assertEquals(ContentEntryTarget.FIRST_BUTTON, FocusRules.contentEntryTarget(Screen.Settings))
+    }
+
+    @Test
+    fun `其余带菜单页面入口仍是海报首卡`() {
+        assertEquals(ContentEntryTarget.POSTER_FIRST, FocusRules.contentEntryTarget(Screen.Home))
+        assertEquals(ContentEntryTarget.POSTER_FIRST, FocusRules.contentEntryTarget(Screen.Browse(MediaKind.MOVIE)))
+        assertEquals(ContentEntryTarget.POSTER_FIRST, FocusRules.contentEntryTarget(Screen.Franchises))
+        assertEquals(ContentEntryTarget.POSTER_FIRST, FocusRules.contentEntryTarget(Screen.Live))
+    }
 }

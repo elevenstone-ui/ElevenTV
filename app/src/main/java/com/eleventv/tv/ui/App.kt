@@ -313,7 +313,12 @@ fun AppRoot(
     // 菜单 ↔ 内容 的焦点桥：下键固定落到第一张卡，上键固定回到当前页的标签。
     // focusNavTab 每次组合刷新一次（navSelected 会随页面变），所以放在 SideEffect 里赋值。
     val navFocus = remember { NavFocusState() }
-    SideEffect { navFocus.focusNavTab = { navFocusIntent = navSelected } }
+    SideEffect {
+        navFocus.focusNavTab = { navFocusIntent = navSelected }
+        // 换页时更新内容入口类型：海报网格据此挂/摘 contentEntry，
+        // 搜索页挂输入框、设置页挂首按钮，避免菜单↓被海报网格抢走或无人接。
+        navFocus.contentEntryTarget = FocusRules.contentEntryTarget(current)
+    }
 
     // 进入带顶部菜单的页面时清掉上一页残留的菜单焦点态，避免刚进页面就被当成“已在菜单”
     LaunchedEffect(current) { navHasFocus = false }

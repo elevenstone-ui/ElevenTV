@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -77,6 +78,22 @@ fun TvTextField(
      * 不传则维持原 `moveFocus` 行为。
      */
     upFocusRequester: FocusRequester? = null,
+    /**
+     * 焦点实际持有者的请求器，挂在内部 BasicTextField 上（不是外层 Box）。
+     * 搜索页把顶部菜单的内容入口挂到这里，让菜单↓落在输入框而非海报卡。
+     */
+    focusRequester: FocusRequester? = null,
+    /**
+     * 按↑时直接执行的动作，优先于 [upFocusRequester]。
+     * 搜索页用它把焦点交还顶部菜单——IME 开着时 moveFocus(Up) 搜不到被遮住的菜单项。
+     */
+    onUp: (() -> Unit)? = null,
+    /**
+     * 按↓时的逃生出口，挂在下方第一个可聚焦项上。
+     * 与 [upFocusRequester] 同理：IME 打开时 moveFocus(Down) 只在键盘区域内搜索，
+     * 屏幕下方的筛选 chip 不在其中，焦点会被锁死在输入框——显式 requestFocus 不受此限。
+     */
+    downFocusRequester: FocusRequester? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -115,11 +132,23 @@ fun TvTextField(
                     // requestFocus 才把焦点拉回标签行——表现就是「先到首页、再按下才到标签」。
                     // 直接从输入框 requestFocus，焦点原子转移，无中间帧。
                     if (e.key == Key.DirectionUp) {
+                        onUp?.let {
+                            keyboard?.hide()
+                            it()
+                            return@onPreviewKeyEvent true
+                        }
                         upFocusRequester?.let { req ->
                             keyboard?.hide()
                             // 直接从输入框把焦点原子转移到 chip。不要先 clearFocus——
                             // 清空会让焦点树先回落到默认焦点（首页）闪一帧，requestFocus 才拉回来，
                             // 表现就是「先跑到首页、再按下才到标签」。
+                            req.requestFocus()
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+                    if (e.key == Key.DirectionDown) {
+                        downFocusRequester?.let { req ->
+                            keyboard?.hide()
                             req.requestFocus()
                             return@onPreviewKeyEvent true
                         }
@@ -157,7 +186,10 @@ fun TvTextField(
                     imeAction = imeAction,
                 ),
                 keyboardActions = KeyboardActions(onDone = { onSubmit() }, onNext = { onSubmit() }),
-                modifier = Modifier.fillMaxWidth(),
+                // requester 必须挂在真正持有焦点的 BasicTextField 上；挂外层 Box 会 requestFocus 失败
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
             )
         }
     }

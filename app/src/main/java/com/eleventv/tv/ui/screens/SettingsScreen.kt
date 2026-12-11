@@ -59,6 +59,8 @@ import com.eleventv.tv.ui.components.TvDialog
 import com.eleventv.tv.ui.components.TvText
 import com.eleventv.tv.ui.components.TvTextField
 import com.eleventv.tv.ui.components.VSpace
+import com.eleventv.tv.ui.ContentEntryTarget
+import com.eleventv.tv.ui.LocalNavFocus
 import com.eleventv.tv.ui.upToNavTab
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
@@ -129,7 +131,14 @@ fun SettingsScreen(
     // 一个稳定的 FocusRequester，控件获得焦点时记下它的 key，重组/弹窗关闭后统一还回去，
     // 焦点就停在用户刚点过的按钮上。
     val focusRegistry = remember { mutableMapOf<String, FocusRequester>() }
-    fun requesterOf(key: String): FocusRequester = focusRegistry.getOrPut(key) { FocusRequester() }
+    val navFocus = LocalNavFocus.current
+    fun requesterOf(key: String): FocusRequester = when {
+        // 设置页的内容入口 = 媒体库卡第一个按钮。菜单按↓落这里，才能逐项↓滚动到下面的卡片。
+        // 一个节点只能挂一个 requester，所以直接复用 contentEntry，不再另挂 registry 的。
+        key == "action_btn_1" && navFocus?.contentEntryTarget == ContentEntryTarget.FIRST_BUTTON ->
+            navFocus.contentEntry
+        else -> focusRegistry.getOrPut(key) { FocusRequester() }
+    }
     var lastFocusKey by remember { mutableStateOf<String?>(null) }
     fun focusOf(key: String): Modifier = Modifier
         .focusRequester(requesterOf(key))
@@ -818,7 +827,7 @@ fun SettingsScreen(
     // 拿它当触发源会在扫描期间反复抢焦点。
     suspend fun restoreLastFocus() {
         val key = lastFocusKey ?: return
-        val req = focusRegistry[key] ?: return
+        val req = requesterOf(key)
         repeat(4) {
             withFrameNanos { }
             if (runCatching { req.requestFocus() }.isSuccess) return

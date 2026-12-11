@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.eleventv.tv.data.model.CardType
 import com.eleventv.tv.data.model.Row
 import com.eleventv.tv.data.model.TitleSummary
+import com.eleventv.tv.ui.ContentEntryTarget
 import com.eleventv.tv.ui.LocalNavFocus
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
@@ -151,7 +152,8 @@ fun TvRowSection(
                 // 同一个节点只挂一个 requester：两个并存时后挂的生效，前一个 requestFocus 会失败。
                 val focusModifier = when {
                     item.id == focusId -> Modifier.focusRequester(targetFocus)
-                    isFirstRow && index == 0 && navFocus != null ->
+                    isFirstRow && index == 0 && navFocus != null &&
+                        navFocus.contentEntryTarget == ContentEntryTarget.POSTER_FIRST ->
                         Modifier.focusRequester(navFocus.contentEntry)
                     else -> Modifier
                 }
@@ -221,7 +223,7 @@ fun TvPosterGrid(
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (navFocus != null) {
+                if (navFocus != null && navFocus.contentEntryTarget == ContentEntryTarget.POSTER_FIRST) {
                     Modifier.onPreviewKeyEvent { e ->
                         val firstRow = focusedIndex in 0 until columns
                         if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionUp && firstRow) {
@@ -238,9 +240,13 @@ fun TvPosterGrid(
     ) {
         itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
             // 同一个节点只挂一个 requester：两个并存时后挂的生效，前一个 requestFocus 会失败
+            // 只有在「入口=首卡」的页面才挂 contentEntry。搜索页的入口是输入框，
+            // 这里再挂就会把菜单↓抢到海报上，搜索框和筛选 chip 全被跳过。
             val focusModifier = when {
                 item.id == focusId -> Modifier.focusRequester(targetFocus)
-                index == 0 && navFocus != null -> Modifier.focusRequester(navFocus.contentEntry)
+                index == 0 && navFocus != null &&
+                    navFocus.contentEntryTarget == ContentEntryTarget.POSTER_FIRST ->
+                    Modifier.focusRequester(navFocus.contentEntry)
                 else -> Modifier
             }.onFocusChanged { if (it.isFocused) focusedIndex = index }
             PosterCard(
