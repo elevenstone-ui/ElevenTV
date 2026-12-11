@@ -158,6 +158,8 @@ fun HomeScreen(
                             // 只有包含目标卡的那一行才接收恢复意图，否则每行都会去抢焦点
                             focusId = focusId.takeIf { index == focusRow },
                             onFocusHandled = onFocusHandled,
+                            // 第一行负责接住顶部菜单按下来的焦点、并把上键交还菜单
+                            isFirstRow = index == 0,
                         )
                     }
                 }

@@ -32,6 +32,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.eleventv.tv.ui.sound.LocalUiSound
@@ -211,6 +213,37 @@ fun Modifier.focusBorder(
         drawContent()
         if (!focused) return@drawWithContent
         drawFocusVisuals(shape, ringColor, glowColor, glow ?: D.FocusGlow)
+    }
+}
+
+/**
+ * 让横向列表的视口左右各外扩 [inset]，但上报给父级的宽度保持不变。
+ *
+ * ## 解决什么
+ *
+ * `LazyRow` 会裁掉视口之外的一切。第一张卡贴在视口左边缘时，焦点态的溢出部分
+ * （光晕 + 放大 1.04 的半宽溢出 + 落影）全被切掉——详情页「选集」第一张卡片的左半圈
+ * 环就是这么没的。而卡片位置又不能挪：它必须和上方的标题、简介左对齐。
+ *
+ * ## 怎么解决
+ *
+ * 测量时把约束放宽 `2 × inset`、放置时左移 `inset`，但 `layout()` 上报原宽度。
+ * 调用方再给列表加 `contentPadding = PaddingValues(start = inset, end = inset)`：
+ * 视口宽了 2×inset，卡片被 padding 推回原位，**位置一像素不变，环有地方画**。
+ *
+ * 只在宽度有界时生效（`Constraints.Infinity` 下算不出外扩量，直接按原样测量）。
+ */
+fun Modifier.focusOverflowRoom(inset: Dp): Modifier = layout { measurable, constraints ->
+    val room = inset.roundToPx()
+    val width = constraints.maxWidth
+    if (room <= 0 || width == Constraints.Infinity) {
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    } else {
+        val placeable = measurable.measure(
+            constraints.copy(minWidth = width + room * 2, maxWidth = width + room * 2),
+        )
+        layout(width, placeable.height) { placeable.place(-room, 0) }
     }
 }
 

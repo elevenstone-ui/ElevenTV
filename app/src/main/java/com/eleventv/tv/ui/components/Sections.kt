@@ -8,23 +8,34 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import com.eleventv.tv.data.model.CardType
 import com.eleventv.tv.data.model.Row
 import com.eleventv.tv.data.model.TitleSummary
+import com.eleventv.tv.ui.LocalNavFocus
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
@@ -60,9 +71,18 @@ fun TvRowSection(
     onViewAll: (() -> Unit)? = null,
     focusId: String? = null,
     onFocusHandled: () -> Unit = {},
+    /**
+     * 是否是页面上的第一行。
+     *
+     * 两件事只有第一行要做：接住顶部菜单按下来的焦点（第一张卡挂 [NavFocusState.contentEntry]），
+     * 以及把按上键的焦点交还给顶部菜单的当前标签——否则空间搜索会挑一个水平最近的菜单项，
+     * 常常是「搜索」「设置」。
+     */
+    isFirstRow: Boolean = false,
 ) {
     val listState = rememberLazyListState()
     val targetFocus = remember { FocusRequester() }
+    val navFocus = LocalNavFocus.current
     val targetIndex = remember(row.id, focusId) {
         focusId?.let { id -> row.items.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
     }
@@ -111,14 +131,29 @@ fun TvRowSection(
             horizontalArrangement = Arrangement.spacedBy(D.RowGap),
             // 上下留 10dp：焦点缩放与光晕需要空间，否则会被 LazyRow 裁掉
             contentPadding = PaddingValues(start = D.ScreenPaddingX, end = D.ScreenPaddingX, top = 10.dp, bottom = 10.dp),
+            // 第一行按上键直接交还顶部菜单：preview 先于子项收到事件，能盖过空间导航
+            modifier = if (isFirstRow && navFocus != null) {
+                Modifier.onPreviewKeyEvent { e ->
+                    if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionUp) {
+                        navFocus.focusNavTab()
+                        true
+                    } else {
+                        false
+                    }
+                }
+            } else {
+                Modifier
+            },
         ) {
-            items(row.items, key = { it.id }) { item ->
+            itemsIndexed(row.items, key = { _, item -> item.id }) { index, item ->
                 // 焦点请求器要挂在卡片内部**真正可聚焦**的海报节点上，不能挂在外层列上：
-                // 标题搬到海报下方后，外层 Column 不再是焦点目标，挂上去 requestFocus 会抛异常
-                val focusModifier = if (item.id == focusId) {
-                    Modifier.focusRequester(targetFocus)
-                } else {
-                    Modifier
+                // 标题搬到海报下方后，外层 Column 不再是焦点目标，挂上去 requestFocus 会抛异常。
+                // 同一个节点只挂一个 requester：两个并存时后挂的生效，前一个 requestFocus 会失败。
+                val focusModifier = when {
+                    item.id == focusId -> Modifier.focusRequester(targetFocus)
+                    isFirstRow && index == 0 && navFocus != null ->
+                        Modifier.focusRequester(navFocus.contentEntry)
+                    else -> Modifier
                 }
                 if (row.cardType == CardType.Wide) {
                     WideCard(item = item, onClick = { onItemClick(item) }, focusModifier = focusModifier)
@@ -150,6 +185,9 @@ fun TvPosterGrid(
 ) {
     val gridState = rememberLazyGridState()
     val targetFocus = remember { FocusRequester() }
+    val navFocus = LocalNavFocus.current
+    // 当前聚焦项的下标：只有第一行的项要把上键交还顶部菜单，靠它判断「在不在第一行」
+    var focusedIndex by remember { mutableIntStateOf(-1) }
     val targetIndex = remember(items, focusId) {
         focusId?.let { id -> items.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
     }
@@ -178,13 +216,37 @@ fun TvPosterGrid(
             top = 10.dp,
             bottom = BottomSpace,
         ),
-        modifier = modifier.fillMaxWidth(),
+        // 第一行按上键交还顶部菜单：preview 先于子项收到事件，能盖过空间导航。
+        // 不在第一行时不拦，继续交给 Compose 往上走一行。
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (navFocus != null) {
+                    Modifier.onPreviewKeyEvent { e ->
+                        val firstRow = focusedIndex in 0 until columns
+                        if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionUp && firstRow) {
+                            navFocus.focusNavTab()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            ),
     ) {
-        items(items, key = { it.id }) { item ->
+        itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+            // 同一个节点只挂一个 requester：两个并存时后挂的生效，前一个 requestFocus 会失败
+            val focusModifier = when {
+                item.id == focusId -> Modifier.focusRequester(targetFocus)
+                index == 0 && navFocus != null -> Modifier.focusRequester(navFocus.contentEntry)
+                else -> Modifier
+            }.onFocusChanged { if (it.isFocused) focusedIndex = index }
             PosterCard(
                 item = item,
                 onClick = { onItemClick(item) },
-                focusModifier = if (item.id == focusId) Modifier.focusRequester(targetFocus) else Modifier,
+                focusModifier = focusModifier,
             )
         }
     }

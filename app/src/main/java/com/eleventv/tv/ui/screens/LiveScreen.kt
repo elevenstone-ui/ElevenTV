@@ -47,6 +47,7 @@ import com.eleventv.tv.ui.components.TvButtonVariant
 import com.eleventv.tv.ui.components.TvText
 import com.eleventv.tv.ui.components.TvTextField
 import com.eleventv.tv.ui.components.VSpace
+import com.eleventv.tv.ui.upToNavTab
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
@@ -231,7 +232,10 @@ fun LiveScreen(
                 .fillMaxWidth()
                 .padding(start = D.ScreenPaddingX, end = D.ScreenPaddingX, top = D.Xl, bottom = D.Md),
         ) {
-            TabChipRow(selected = tab, onPick = { tab = it }, upFocus = upFocus)
+            // 标签行按上键交还顶部菜单的「直播」
+            Box(Modifier.upToNavTab()) {
+                TabChipRow(selected = tab, onPick = { tab = it }, upFocus = upFocus)
+            }
             Box(Modifier.weight(1f))
             if (!isFavoritesTab) {
                 statusLine(

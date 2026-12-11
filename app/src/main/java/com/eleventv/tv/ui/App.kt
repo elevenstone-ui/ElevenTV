@@ -7,7 +7,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -322,6 +324,11 @@ fun AppRoot(
     // 焦点在内容区（海报/设置项）时先把它拉回顶部菜单对应项，焦点已在菜单上才真正退页。
     var navHasFocus by remember { mutableStateOf(false) }
 
+    // 菜单 ↔ 内容 的焦点桥：下键固定落到第一张卡，上键固定回到当前页的标签。
+    // focusNavTab 每次组合刷新一次（navSelected 会随页面变），所以放在 SideEffect 里赋值。
+    val navFocus = remember { NavFocusState() }
+    SideEffect { navFocus.focusNavTab = { navFocusIntent = navSelected } }
+
     // 进入带顶部菜单的页面时清掉上一页残留的菜单焦点态，避免刚进页面就被当成“已在菜单”
     LaunchedEffect(current) { navHasFocus = false }
 
@@ -335,6 +342,12 @@ fun AppRoot(
             // 用户要的效果：剧集海报墙按返回 → 焦点落在顶部菜单「剧集」，而不是跳回首页。
             showNav && !navHasFocus -> {
                 navFocusIntent = navSelected
+            }
+            // 焦点已经在顶部菜单上：再按返回统一回首页（并把焦点落在「首页」标签）。
+            // 比「直接退出应用」安全：遥控器返回键与方向键挨着，误触不该退到电视桌面。
+            showNav && current != Screen.Home -> {
+                go(Screen.Home)
+                navFocusIntent = "home"
             }
             // 只有首页才谈"退出应用"（此时焦点已在菜单上）
             current == Screen.Home -> confirmExit = true
@@ -382,34 +395,40 @@ fun AppRoot(
         }.orEmpty()
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(C.Ink0),
-    ) {
-        Column(Modifier.fillMaxSize()) {
-            if (showNav) {
-                TvNavBar(
-                    selectedId = navSelected,
-                    onSelect = { item: NavItem ->
-                        navHasFocus = true
-                        navFocusIntent = null
-                        when (item.id) {
-                            "home" -> go(Screen.Home)
-                            "settings" -> go(Screen.Settings)
-                            "franchise" -> go(Screen.Franchises)
-                            "search" -> go(Screen.Search)
-                            "live" -> go(Screen.Live)
-                            else -> MediaKind.entries
-                                .firstOrNull { it.name.lowercase() == item.id }
-                                ?.let { go(Screen.Browse(it)) }
-                        }
-                    },
-                    initialFocusId = navFocusIntent,
-                    onFocusHandled = { navFocusIntent = null },
-                    onNavFocusChanged = { navHasFocus = it },
-                )
-            }
+    CompositionLocalProvider(LocalNavFocus provides navFocus) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(C.Ink0),
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                if (showNav) {
+                    TvNavBar(
+                        selectedId = navSelected,
+                        onSelect = { item: NavItem ->
+                            navHasFocus = true
+                            navFocusIntent = null
+                            when (item.id) {
+                                "home" -> go(Screen.Home)
+                                "settings" -> go(Screen.Settings)
+                                "franchise" -> go(Screen.Franchises)
+                                "search" -> go(Screen.Search)
+                                "live" -> go(Screen.Live)
+                                else -> MediaKind.entries
+                                    .firstOrNull { it.name.lowercase() == item.id }
+                                    ?.let { go(Screen.Browse(it)) }
+                            }
+                        },
+                        initialFocusId = navFocusIntent,
+                        onFocusHandled = { navFocusIntent = null },
+                        onNavFocusChanged = { navHasFocus = it },
+                        // 下键固定落到内容区第一张卡；没有内容页（如设置页还没挂入口）时
+                        // requestFocus 会失败，返回 false 让按键退回空间导航，不至于卡住
+                        onDownFromNav = {
+                            runCatching { navFocus.contentEntry.requestFocus() }.isSuccess
+                        },
+                    )
+                }
 
             Box(Modifier.weight(1f)) {
                 when (current) {
@@ -605,6 +624,7 @@ fun AppRoot(
                     onRefresh = { openRematch(rematchTarget.entryId) },
                 )
             }
+        }
         }
     }
 }

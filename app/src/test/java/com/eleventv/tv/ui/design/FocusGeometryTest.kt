@@ -58,4 +58,19 @@ class FocusGeometryTest {
             D.CardTextGap.value > D.CardBar.value,
         )
     }
+
+    @Test
+    fun `横向列表的余量放得下最宽卡片的单侧溢出`() {
+        // 选集卡最宽（208dp），放大 4% 后单侧溢出 = 宽 × (scale-1) / 2，再加一圈光晕。
+        // 这个余量是 LazyRow 视口外扩的量，不够就会把第一张卡的左半圈环切掉（详情页实测）。
+        val widest = max(D.PosterW.value, max(D.WideW.value, D.EpisodeW.value))
+        val overflow = widest * (maxCardScale - 1f) / 2f
+        val needed = D.FocusGlow.value + overflow
+        assertTrue(
+            "FocusOverflowRoom(${D.FocusOverflowRoom}) 至少要 ${"%.2f".format(needed)}dp " +
+                "（最宽卡 ${widest}dp 的放大溢出 ${"%.2f".format(overflow)} + 光晕 ${D.FocusGlow.value}），" +
+                "否则列表首尾的焦点环会被视口切掉",
+            D.FocusOverflowRoom.value >= needed,
+        )
+    }
 }

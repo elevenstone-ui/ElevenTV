@@ -59,6 +59,7 @@ import com.eleventv.tv.ui.components.TvDialog
 import com.eleventv.tv.ui.components.TvText
 import com.eleventv.tv.ui.components.TvTextField
 import com.eleventv.tv.ui.components.VSpace
+import com.eleventv.tv.ui.upToNavTab
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
@@ -145,7 +146,9 @@ fun SettingsScreen(
         ) {
             // ---------------- 媒体库 ----------------
             item("library") {
-                SettingsCard(title = "媒体库") {
+                // 第一张卡按上键交还顶部菜单的「设置」：这一页内容整宽铺开，
+                // 空间搜索会把焦点送到「首页」那一项
+                SettingsCard(title = "媒体库", modifier = Modifier.upToNavTab()) {
                     InfoRow("已识别条目", "$entryCount 部")
                     InfoRow("已刮削", "$scrapedCount / $entryCount")
 

@@ -60,6 +60,7 @@ import com.eleventv.tv.ui.components.fmtScore
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
+import com.eleventv.tv.ui.design.focusOverflowRoom
 import com.eleventv.tv.ui.design.focusRing
 
 /**
@@ -238,8 +239,16 @@ fun DetailScreen(
                     item("seasons") {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(D.Md),
-                            contentPadding = PaddingValues(vertical = D.Sm),
-                            modifier = Modifier.padding(top = D.Sm),
+                            // 同选集行：首个季标签的焦点环不能被视口切掉
+                            contentPadding = PaddingValues(
+                                start = D.FocusOverflowRoom,
+                                top = D.Sm,
+                                end = D.FocusOverflowRoom,
+                                bottom = D.Sm,
+                            ),
+                            modifier = Modifier
+                                .padding(top = D.Sm)
+                                .focusOverflowRoom(D.FocusOverflowRoom),
                         ) {
                             items(seasons) { s ->
                                 SeasonChip(
@@ -318,7 +327,15 @@ fun DetailScreen(
                         LazyRow(
                             state = epState,
                             horizontalArrangement = Arrangement.spacedBy(D.RowGap),
-                            contentPadding = PaddingValues(vertical = 10.dp),
+                            // 左右留出焦点环的溢出空间：LazyRow 会裁掉视口外的一切，
+                            // 第一张卡贴在视口左边缘时左半圈环会被切掉（配合 focusOverflowRoom）
+                            contentPadding = PaddingValues(
+                                start = D.FocusOverflowRoom,
+                                top = 10.dp,
+                                end = D.FocusOverflowRoom,
+                                bottom = 10.dp,
+                            ),
+                            modifier = Modifier.focusOverflowRoom(D.FocusOverflowRoom),
                         ) {
                             items(episodes, key = { it.id }) { file ->
                                 val isCurrent = record?.fileId == file.id

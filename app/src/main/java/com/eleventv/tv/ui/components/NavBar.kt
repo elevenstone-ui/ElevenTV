@@ -94,6 +94,13 @@ fun TvNavBar(
     onFocusHandled: () -> Unit = {},
     /** 焦点是否进入/离开顶部菜单区（任一菜单项持有焦点时为 true），供路由层实现两级返回 */
     onNavFocusChanged: (Boolean) -> Unit = {},
+    /**
+     * 菜单项上按下方向键时的落点。
+     *
+     * 返回 true 表示已把焦点送到内容区，这个按键不再交给空间导航。
+     * 不接管的话 Compose 会按「水平最近」落点，从「电影」按下键会跳到第 3 列。
+     */
+    onDownFromNav: () -> Boolean = { false },
 ) {
     // 每个菜单项一个独立 FocusRequester，**始终挂在该 NavTab 上**。
     // 不能用单个共享 requester 按 initialFocusId 动态挂：意图被 onFocusHandled 清成 null 时，
@@ -162,6 +169,9 @@ fun TvNavBar(
                                 requesters.getValue(DefaultNavItems.first().id).requestFocus()
                                 true
                             }
+
+                            // 下键固定落到内容区第一张卡，不让空间搜索按水平距离挑
+                            key == Key.DirectionDown -> onDownFromNav()
 
                             else -> false
                         }
