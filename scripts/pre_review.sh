@@ -225,6 +225,16 @@ if [ -f "$APK" ]; then
     else
         fail "APK zip 损坏"
     fi
+    # 增量打包空洞：zip 完整性/签名/badging 全绿也照样存在，必须单独体检 ZIP 布局。
+    # 用 apk_integrity.py 算条目间空隙 + 查 dex 字典序；>100KB 或乱序即拦下。
+    APK_LAYOUT=$(python3 "$SCRIPT_DIR/apk_integrity.py" "$APK" 2>&1)
+    APK_LAYOUT_RC=$?
+    APK_LAYOUT_HEAD=$(echo "$APK_LAYOUT" | head -1)
+    case $APK_LAYOUT_RC in
+        0) pass "APK 打包结构干净（${APK_LAYOUT_HEAD}）" ;;
+        1) fail "APK 有增量打包空洞，需 clean 重建：${APK_LAYOUT_HEAD}" ;;
+        *) warn "APK 结构体检未能执行：${APK_LAYOUT_HEAD}" ;;
+    esac
 else
     warn "未找到 ${APK}（本轮未出包，跳过）"
 fi

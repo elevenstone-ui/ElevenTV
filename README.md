@@ -4,9 +4,9 @@
 
 ## 当前版本
 
-- **2.1.95-webdav**（versionCode 99）
+- **2.1.96-webdav**（versionCode 100）
 - 交付文件：
-  - `ElevenTV-2.1.95-webdav-debug.apk` — 可安装的 debug 包（`-debug` 后缀由构建自动追加，用于和同号 release 包区分）
+  - `ElevenTV-2.1.96-webdav-debug.apk` — 可安装的 debug 包（`-debug` 后缀由构建自动追加，用于和同号 release 包区分）
   - `ElevenTV-2.0-src-fixed.zip` — 完整源码与构建配置（不含审查记录）
 
 > 每次升版都要同步更新本文件的版本号、交付文件名与新增功能，别让 README 落到代码后面。
@@ -106,7 +106,10 @@ app/src/main/java/com/eleventv/tv/
 
 ```bash
 # 需要 Android SDK（compileSdk 36）与 JDK（Gradle 9.x）
-./gradlew :app:assembleDebug
+./scripts/build_delivery.sh   # 交付出包：强制 clean，见下方说明
+
+# 仅改代码时快速编译验证（不出交付包）
+./gradlew :app:compileDebugKotlin
 ```
 
 安装前把 `local.properties.example` 复制为 `local.properties`，指向本机 Android SDK，并按需填入 TMDB / Fanart 的 key。该文件含机器路径与凭证，不入库。
@@ -119,6 +122,14 @@ app/src/main/java/com/eleventv/tv/
 ./scripts/pre_review.sh          # 全量
 ./scripts/pre_review.sh --fast   # 改代码途中随手跑（跳过单测）
 ```
+
+出包走专用脚本，它把 `clean` 固化成第一步，杜绝增量打包的对齐空洞：
+
+```bash
+./scripts/build_delivery.sh      # clean → 编译 → 单测 → assemble → 交付 → 校验 + SHA-256
+```
+
+**为什么出包必须 clean**：AGP 增量打包在 dex 重新切片后不重算 ZIP 条目布局，被挪动的 dex 原位留成 150~300KB 空洞。空洞是合法填充，签名、安装、`unzip -tq` 全通过，唯一症状是包体积虚胖——所以门禁里用 `scripts/apk_integrity.py` 单独查条目间空隙与 dex 顺序，超过 100KB 或顺序乱了就拦下，脏包进不了交付。
 
 标准和流程见《代码审查标准与流程.md》（四道门禁 G0–G3、P0/P1/P2 分级、六域清单）；
 每版审查记录归档在 `code-review/v<版本>-review.md`，模板见 `scripts/review_record_template.md`。

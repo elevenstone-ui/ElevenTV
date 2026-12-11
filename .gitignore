@@ -13,6 +13,8 @@ captures/
 .externalNativeBuild/
 .cxx/
 .DS_Store
+__pycache__/
+*.pyc
 # 产物目录：APK、源码包、审查报告都不进版本库
 outputs/
 tools/sound_candidates/
