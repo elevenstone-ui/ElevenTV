@@ -1,0 +1,136 @@
+package com.eleventv.tv.data.iptv
+
+import com.eleventv.tv.data.store.JsonStore
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.util.Collections
+
+/**
+ * [LiveProbeService] 的纯逻辑单测。
+ *
+ * 用临时 [JsonStore] + 假探测函数，不起真机、不碰真网，钉住：
+ * - 新鲜缓存不重探（进直播页不会对上千台重发请求）
+ * - 过期缓存重探（源可能恢复/挂掉）
+ * - 结果增量回调（UI 才能「边探边消失」）
+ * - 结果落盘（下次启动不用重探）
+ */
+class LiveProbeServiceTest {
+
+    private lateinit var file: File
+    private lateinit var store: JsonStore
+
+    @Before
+    fun setUp() {
+        file = File.createTempFile("live_probe_test", ".json").apply { delete() }
+        store = JsonStore(file)
+    }
+
+    @After
+    fun tearDown() {
+        file.delete()
+    }
+
+    private fun ch(id: String, url: String = "http://x/$id.m3u8") =
+        LiveChannel(id = id, name = id, url = url)
+
+    /** 与 service 内部用的是同一种 Map 序列化，用于预置 / 校验缓存文件 */
+    private val probeMapSerializer = MapSerializer(String.serializer(), ProbeEntry.serializer())
+
+    @Test
+    fun `fresh cache is not re-probed and is reported immediately`() = runBlocking {
+        // 预置一份「刚探过」的缓存
+        val now = System.currentTimeMillis()
+        store.write(
+            probeMapSerializer,
+            mapOf(
+                "a" to ProbeEntry(alive = true, at = now),
+                "b" to ProbeEntry(alive = false, at = now),
+            ),
+        )
+
+        var probeCalls = 0
+        val service = LiveProbeService(store, probe = { probeCalls++; true })
+        val results = Collections.synchronizedMap(mutableMapOf<String, Boolean>())
+
+        service.run(listOf(ch("a"), ch("b"))) { id, alive -> results[id] = alive }
+
+        // 一个都没重探
+        assertEquals(0, probeCalls)
+        // 立即拿到缓存结果
+        assertEquals(true, results["a"])
+        assertEquals(false, results["b"])
+    }
+
+    @Test
+    fun `stale cache triggers re-probe`() = runBlocking {
+        // 预置一份远超 TTL 的缓存
+        val old = System.currentTimeMillis() - LiveProbeService.DEFAULT_TTL_MS - 1000
+        store.write(
+            probeMapSerializer,
+            mapOf("a" to ProbeEntry(alive = false, at = old)),
+        )
+
+        var probeCalls = 0
+        val service = LiveProbeService(store, probe = { probeCalls++; true })
+        val results = Collections.synchronizedMap(mutableMapOf<String, Boolean>())
+
+        service.run(listOf(ch("a"))) { id, alive -> results[id] = alive }
+
+        assertEquals(1, probeCalls)
+        assertEquals(true, results["a"]) // 重探结果覆盖旧的 false
+    }
+
+    @Test
+    fun `results are reported incrementally and persisted`() = runBlocking {
+        val service = LiveProbeService(store, probe = { url -> url.contains("good") })
+        val channels = listOf(ch("g1", "http://x/good1.m3u8"), ch("bad1", "http://x/dead.m3u8"))
+
+        val results = Collections.synchronizedMap(mutableMapOf<String, Boolean>())
+        service.run(channels, concurrency = 2) { id, alive -> results[id] = alive }
+
+        assertEquals(2, results.size)
+        assertTrue(results["g1"] == true)
+        assertFalse(results["bad1"] == true)
+
+        // 落盘后，同一 service 再跑一遍不应重探（全部命中新鲜缓存）
+        var probeCalls = 0
+        val second = LiveProbeService(store, probe = { probeCalls++; true })
+        second.run(channels) { _, _ -> }
+        assertEquals(0, probeCalls)
+    }
+
+    @Test
+    fun `empty channel list is a no-op`() = runBlocking {
+        var probeCalls = 0
+        val service = LiveProbeService(store, probe = { probeCalls++; true })
+        service.run(emptyList()) { _, _ -> }
+        assertEquals(0, probeCalls)
+    }
+
+    @Test
+    fun `cancelled run still persists the results it already has`() = runBlocking {
+        // 离开直播页会 cancel 探测 Job。未到 FLUSH_EVERY 阈值时若直接抛取消，
+        // 已探到的那批结果会全部丢掉，下次进页面又对同一批台重发请求。
+        // 这里钉住「finally 兜底落盘」。
+        val service = LiveProbeService(store, probe = { delay(40); true })
+        val channels = (1..24).map { ch("c$it") }
+
+        val job = launch { service.run(channels) { _, _ -> } }
+        delay(120)          // 让前几批探完，但远不到每 100 条落盘的阈值
+        job.cancelAndJoin()
+
+        val persisted = store.read(probeMapSerializer, emptyMap())
+        assertTrue("取消后应保留已探到的结果，实际 ${persisted.size} 条", persisted.isNotEmpty())
+    }
+}

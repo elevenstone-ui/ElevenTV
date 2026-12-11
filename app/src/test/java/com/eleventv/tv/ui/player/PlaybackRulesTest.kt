@@ -1,0 +1,134 @@
+package com.eleventv.tv.ui.player
+
+import com.eleventv.tv.data.model.MediaFile
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * [PlaybackRules] 的回归用例。
+ *
+ * 这两条规则原先写在 `PlayerState` 的私有方法里，而 `PlayerState` 需要
+ * Context + ExoPlayer，JVM 起不来，所以「自动连播跳回第 1 集」「无字幕轨时音轨
+ * 偏好不恢复」两个真实缺陷一直只能靠上电视手动验。抽成纯函数后在这里钉住。
+ */
+class PlaybackRulesTest {
+
+    private fun ep(id: String, season: Int, episode: Int) = MediaFile(
+        id = id,
+        serverId = "s1",
+        share = "media",
+        path = "/show/S$season/E$episode.mkv",
+        fileName = "S${season}E$episode.mkv",
+        seasonNumber = season,
+        episodeNumber = episode,
+    )
+
+    // ---------------- nextEpisode ----------------
+
+    @Test
+    fun `按季集号顺序返回下一集`() {
+        // 故意乱序传入：排序是规则的一部分，不能依赖调用方
+        val files = listOf(ep("e2", 1, 2), ep("e1", 1, 1), ep("e3", 1, 3))
+        assertEquals("e2", PlaybackRules.nextEpisode(files, "e1")?.id)
+        assertEquals("e3", PlaybackRules.nextEpisode(files, "e2")?.id)
+    }
+
+    @Test
+    fun `跨季时从上一季最后一集接到下一季第一集`() {
+        val files = listOf(ep("s1e2", 1, 2), ep("s2e1", 2, 1))
+        assertEquals("s2e1", PlaybackRules.nextEpisode(files, "s1e2")?.id)
+    }
+
+    @Test
+    fun `最后一集没有下一集`() {
+        val files = listOf(ep("e1", 1, 1), ep("e2", 1, 2))
+        assertNull(PlaybackRules.nextEpisode(files, "e2"))
+    }
+
+    @Test
+    fun `当前文件不在条目里时返回 null 而不是第 1 集`() {
+        // 回归点：原实现是 `getOrNull(index + 1)`，index == -1 时命中 getOrNull(0)，
+        // 于是「重扫后 id 变了」的片源播完自动连播会莫名其妙跳回片头。
+        val files = listOf(ep("e1", 1, 1), ep("e2", 1, 2))
+        assertNull(PlaybackRules.nextEpisode(files, "已不存在的 id"))
+    }
+
+    @Test
+    fun `空文件列表不崩`() {
+        assertNull(PlaybackRules.nextEpisode(emptyList(), "any"))
+    }
+
+    // ---------------- uniqueFiles ----------------
+
+    @Test
+    fun `同一集的两份文件只留一份`() {
+        // 同一台 NAS 的 SMB 与 WebDAV 条目都启用时，扫描会各收一遍
+        val smb = ep("smb_e1", 1, 1)
+        val dav = smb.copy(id = "dav_e1", serverId = "s2", path = "/show/S1/E1.mkv")
+        val files = listOf(smb, dav, ep("e2", 1, 2))
+
+        val unique = PlaybackRules.uniqueFiles(files, "smb_e1")
+        assertEquals(2, unique.size)
+        assertEquals(listOf("smb_e1", "e2"), unique.map { it.id })
+    }
+
+    @Test
+    fun `正在播的那份优先保留——否则自动连播会找不到自己`() {
+        val smb = ep("smb_e1", 1, 1)
+        val dav = smb.copy(id = "dav_e1", serverId = "s2")
+
+        // 当前播的是第二份（WebDAV），去重后必须还是它
+        val unique = PlaybackRules.uniqueFiles(listOf(smb, dav), "dav_e1")
+        assertEquals(listOf("dav_e1"), unique.map { it.id })
+        // 而且 nextEpisode 能正常推进到下一集，不是 null
+        val withSecond = listOf(smb, dav, ep("e2", 1, 2))
+        assertEquals("e2", PlaybackRules.nextEpisode(PlaybackRules.uniqueFiles(withSecond, "dav_e1"), "dav_e1")?.id)
+    }
+
+    @Test
+    fun `不同季的同一集号不会被误判为重复`() {
+        val s1e1 = ep("s1e1", 1, 1)
+        val s2e1 = ep("s2e1", 2, 1)
+        assertEquals(2, PlaybackRules.uniqueFiles(listOf(s1e1, s2e1), "s1e1").size)
+    }
+
+    @Test
+    fun `去重保持原有顺序`() {
+        val files = listOf(ep("a", 1, 3), ep("b", 1, 1), ep("c", 1, 2))
+        assertEquals(listOf("a", "b", "c"), PlaybackRules.uniqueFiles(files, "a").map { it.id })
+    }
+
+    @Test
+    fun `空列表与单份文件原样返回`() {
+        assertTrue(PlaybackRules.uniqueFiles(emptyList(), "any").isEmpty())
+        assertEquals(1, PlaybackRules.uniqueFiles(listOf(ep("x", 1, 1)), "x").size)
+    }
+
+    // ---------------- shouldRestoreAudio ----------------
+
+    @Test
+    fun `轨道就绪且记住了标签就应恢复`() {
+        assertTrue(PlaybackRules.shouldRestoreAudio("国配", alreadyRestored = false, audioTrackCount = 2))
+    }
+
+    @Test
+    fun `音轨尚未解析出来时不恢复 也不该烧掉已恢复标志`() {
+        // 回归点：原实现先把 audioRestored 置 true 再查轨道，轨道为空就直接 return，
+        // 标志已经被烧掉，真正就绪的下一次回调永远不再恢复。
+        assertFalse(PlaybackRules.shouldRestoreAudio("国配", alreadyRestored = false, audioTrackCount = 0))
+    }
+
+    @Test
+    fun `已经恢复过就不再重复设置`() {
+        assertFalse(PlaybackRules.shouldRestoreAudio("国配", alreadyRestored = true, audioTrackCount = 2))
+    }
+
+    @Test
+    fun `没有记住的标签时不动作`() {
+        assertFalse(PlaybackRules.shouldRestoreAudio(null, alreadyRestored = false, audioTrackCount = 2))
+        assertFalse(PlaybackRules.shouldRestoreAudio("", alreadyRestored = false, audioTrackCount = 2))
+    }
+}

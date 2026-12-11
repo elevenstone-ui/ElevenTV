@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 自适应图标背景层：线性渐变 #7C5BFE(左上) → #FF4E9B(右下)
+     替代原先 5 个 dpi 的 PNG 位图（共 249KB，压缩后几乎不可再减）。
+     VectorDrawable 自 API 24 起支持 <gradient>，minSdk 26 完全覆盖。
+     端点色从 mipmap-xxxhdpi 原图 4 角采样取得。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M0,0 h108 v108 h-108 z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108">
+                <item android:offset="0.0" android:color="#7C5BFE" />
+                <item android:offset="1.0" android:color="#FF4E9B" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

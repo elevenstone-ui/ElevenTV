@@ -1,0 +1,262 @@
+package com.eleventv.tv.data.iptv
+
+import android.util.Log
+import com.eleventv.tv.data.store.JsonStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+
+/**
+ * 直播频道「有没有信号」的轻量探测。
+ *
+ * ## 为什么不能只发 HEAD
+ *
+ * 大量 HLS CDN（尤其国内台）对 `HEAD` 返回 405 或干脆不应答，但对 `GET` 正常。
+ * 所以这里发 `GET` 并带 `Range: bytes=0-2047` —— 只要服务端支持断点（多数 HLS/HTTP
+ * 源都支持），就只回前 2KB 的播放列表头，拿完立刻关连接，不会把整个 m3u8 甚至分片拉下来。
+ * 不支持 Range 的源最多多读一点，也被 [READ_TIMEOUT_MS] 兜住。
+ *
+ * ## 判定口径
+ *
+ * 跟随重定向后的最终状态码落在 2xx 即视为「有信号」。刻意**不**校验响应体是不是
+ * `#EXTM3U`：有的源直连 `.ts` 分片、有的是 `text/plain`、有的只在 302 跳转后才是 m3u8，
+ * 校验内容会误杀大量可用台。宁可放过一个半死的源，也不要砍掉能播的台。
+ *
+ * ## 超时
+ *
+ * 探测与起播是两件事：起播可以慢慢缓冲（15s/30s），探测只需要判断「通不通」，
+ * 因此用独立的短超时客户端（5s/5s），把上千台的探测总耗时压下来。
+ */
+object LiveProbe {
+
+    /** 与 [com.eleventv.tv.ui.player.LivePlayerState] 一致的浏览器 UA：很多 CDN 拒裸 UA */
+    private const val UA =
+        "Mozilla/5.0 (Linux; Android 10; TV) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+    private const val CONNECT_TIMEOUT_S = 5L
+    private const val READ_TIMEOUT_S = 5L
+
+    /**
+     * 整通请求的总超时。
+     *
+     * readTimeout 是「两次读之间」的间隙上限，不是总时长：服务端每隔几秒才吐一个字节，
+     * 单看 readTimeout 永远不会触发，一个毛病源就能把并发位占几分钟。加一条硬总时限兜住。
+     */
+    private const val CALL_TIMEOUT_S = 10L
+
+    /** 专门给探测用的短超时客户端，不复用业务 [com.eleventv.tv.data.scrape.Http.client]（15s/20s 太慢） */
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
+            .readTimeout(READ_TIMEOUT_S, TimeUnit.SECONDS)
+            .callTimeout(CALL_TIMEOUT_S, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
+    /**
+     * 探测单个频道。返回 true = 有信号（最终 2xx），false = 连不上 / 非 2xx / 超时。
+     *
+     * 不抛异常：任何网络故障都归为 false（「没信号」正是调用方要的结论）。
+     *
+     * 用 `enqueue` + [suspendCancellableCoroutine] 而不是阻塞的 `execute()`：离开直播页时
+     * repo 会 cancel 探测 Job，若这里阻塞住，协程只能等这通请求自己结束（最多 10s）
+     * 才响应取消，期间连接与并发许可都白占着。挂上取消回调直接 `call.cancel()`，
+     * socket 立刻释放，取消是真正的取消。
+     */
+    suspend fun isAlive(url: String): Boolean {
+        if (url.isBlank()) return false
+        val req = runCatching {
+            Request.Builder()
+                .url(url)
+                .header("User-Agent", UA)
+                .header("Range", "bytes=0-2047")
+                .get()
+                .build()
+        }.getOrElse { e ->
+            // url 非法（缺 scheme、非法字符）也当「没信号」，不往上抛
+            Log.d(TAG, "探测地址非法 ${url.take(60)}：${e.javaClass.simpleName}")
+            return false
+        }
+        val call = client.newCall(req)
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                // 请求已发出：主动断开，释放 socket，不等它自己超时
+                runCatching { call.cancel() }
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(c: Call, e: IOException) {
+                    if (cont.isActive) cont.resume(false)
+                }
+
+                override fun onResponse(c: Call, resp: Response) {
+                    // 只读状态码，不消费 body（可能是分片流）；2xx 即有信号
+                    val alive = resp.code in 200..299
+                    resp.close()
+                    if (cont.isActive) cont.resume(alive)
+                }
+            })
+        }
+    }
+
+    private const val TAG = "ElevenTV"
+}
+
+/**
+ * 一条探测结果的缓存记录。
+ *
+ * [at] 是探测时间；缓存超过 TTL 后重探（源可能恢复 / 又挂掉），
+ * 但 TTL 内不重复探测——否则每次进直播页都对上千台重发请求。
+ */
+@kotlinx.serialization.Serializable
+data class ProbeEntry(
+    val alive: Boolean,
+    val at: Long,
+)
+
+/**
+ * 批量信号探测编排：限并发 + 缓存 TTL + 增量回调。
+ *
+ * 探测函数 [probe] 注入（与 [IptvService] 注入 fetch 同一套路），
+ * JVM 单测可以喂假探测函数，把「缓存命中不重探 / 过期重探 / 并发上限」整条逻辑钉住。
+ *
+ * [onResult] 会在**结果产生的那一刻**回调（不是全部跑完才回调），
+ * 这样 UI 能「渐进」地把没信号的台从列表里移除，而不是干等几分钟后一次性消失。
+ */
+class LiveProbeService(
+    private val store: JsonStore,
+    /** 一次探测：返回 true = 有信号 */
+    private val probe: suspend (url: String) -> Boolean,
+    /** 缓存有效期：默认 6 小时 */
+    private val ttlMs: Long = DEFAULT_TTL_MS,
+) {
+    private val serializer = MapSerializer(String.serializer(), ProbeEntry.serializer())
+
+    /**
+     * 磁盘缓存的进程内副本。
+     *
+     * 探测表可能上万条，每次进页面 / 切栏目都从磁盘反序列化一遍是纯浪费；
+     * 单实例、单写者，内存副本与磁盘内容保持一致（每次写完同步更新）。
+     */
+    @Volatile
+    private var memo: Map<String, ProbeEntry>? = null
+
+    /** 读出全部缓存（不过期判断，调用方按需用 [freshCache]） */
+    fun cached(): Map<String, ProbeEntry> =
+        memo ?: store.read(serializer, emptyMap()).also { memo = it }
+
+    /** 只返回 TTL 内的缓存 */
+    fun freshCache(now: Long = System.currentTimeMillis()): Map<String, ProbeEntry> =
+        cached().filterValues { now - it.at in 0..ttlMs }
+
+    /**
+     * 对 [channels] 中缓存过期/缺失的频道做探测，边探边通过 [onResult] 回调。
+     *
+     * - 缓存新鲜的结果**立即**回调（不重探），让 UI 马上拿到已知的「有/无信号」；
+     * - 其余按 [concurrency] 限并发探测，每出一个结果回调一次；
+     * - 探测结果累计后定期落盘（每 [FLUSH_EVERY] 条一次），结束再兜底写一次。
+     *
+     * 本函数**不**保证不重复：同一频道并发进来两条会各探一次。调用方（repo）用
+     * 单飞 Job 保证同一时刻只有一批在跑。
+     */
+    suspend fun run(
+        channels: List<LiveChannel>,
+        concurrency: Int = DEFAULT_CONCURRENCY,
+        onResult: (id: String, alive: Boolean) -> Unit,
+    ) {
+        if (channels.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val cache = cached()
+
+        // 1) 新鲜的缓存直接回调，并挑出需要实际探测的
+        val fresh = cache.filterValues { now - it.at in 0..ttlMs }
+        val toProbe = ArrayList<LiveChannel>(channels.size)
+        for (c in channels) {
+            val hit = fresh[c.id]
+            if (hit != null) {
+                onResult(c.id, hit.alive)
+            } else {
+                toProbe += c
+            }
+        }
+        if (toProbe.isEmpty()) return
+
+        // 2) 并发探测，结果边出边存
+        val updated = java.util.concurrent.ConcurrentHashMap<String, ProbeEntry>(cache)
+        val pending = java.util.concurrent.atomic.AtomicInteger(0)
+        try {
+            coroutineScope {
+                val sem = Semaphore(concurrency.coerceAtLeast(1))
+                toProbe.map { channel ->
+                    launch(Dispatchers.IO) {
+                        sem.withPermit {
+                            val alive = probe(channel.url)
+                            updated[channel.id] = ProbeEntry(alive, System.currentTimeMillis())
+                            onResult(channel.id, alive)
+                        }
+                        // 落盘放**许可位之外**：序列化上万条要 O(n)，占着许可位会拖慢探测速率。
+                        // 多个协程同时到这里，JsonStore.write 内部已加锁，不会写坏文件。
+                        // 中途被取消也不至于把已探的全丢。
+                        if (pending.incrementAndGet() % FLUSH_EVERY == 0) {
+                            persist(updated)
+                        }
+                    }
+                }.joinAll()
+            }
+        } finally {
+            // 3) 收尾兜底写：正常结束写一次；被取消（离开直播页 / 切栏目）也写一次，
+            //    否则「每 100 条才落盘」意味着最近不到 100 条已探结果会一起丢掉，
+            //    下次进页面又对这批重发请求。
+            persist(updated)
+        }
+    }
+
+    /** 落盘并同步内存副本；顺手裁掉超长过期项，缓存别随源更新无限膨胀 */
+    private fun persist(updated: Map<String, ProbeEntry>) {
+        val pruned = prune(updated, System.currentTimeMillis())
+        memo = pruned
+        store.write(serializer, pruned)
+    }
+
+    /** 丢掉超过 3×TTL 都没再被探到的老记录，避免缓存文件随源更新无限变大 */
+    private fun prune(map: Map<String, ProbeEntry>, now: Long): Map<String, ProbeEntry> =
+        map.filterValues { now - it.at <= ttlMs * 3 }
+
+    companion object {
+        /** 默认缓存有效期 6 小时 */
+        const val DEFAULT_TTL_MS = 6 * 60 * 60 * 1000L
+
+        /**
+         * 默认并发 8。
+         *
+         * 太高会把家用带宽打满、也容易触发源站限流；太低则上千台要探很久。
+         * 8 路 × 5s 超时，最坏 1000 台 ~10 分钟探完，探测期间列表照常可用。
+         */
+        const val DEFAULT_CONCURRENCY = 8
+
+        /**
+         * 每探出多少条落盘一次。
+         *
+         * 整张表（可能上万条）每次序列化都要 O(n)，写太勤会明显拖慢探测协程；
+         * 每 100 条一次，即使中途被杀也只丢最近不到 100 条结果。
+         */
+        private const val FLUSH_EVERY = 100
+    }
+}

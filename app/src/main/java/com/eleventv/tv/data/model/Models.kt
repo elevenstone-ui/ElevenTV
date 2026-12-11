@@ -1,0 +1,754 @@
+package com.eleventv.tv.data.model
+
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder as JsonDecoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
+/**
+ * 数据模型。
+ *
+ * 前半部分按 `spec/api-contract.yaml` 的结构建立（字段名与契约一致，客户端可忽略未知字段）；
+ * 后半部分是本地 SMB 媒体库的实体——本应用没有服务端，这些实体是契约结构在客户端的落地形态。
+ */
+
+// ==================== 契约结构 ====================
+
+@Serializable
+data class RemoteImage(
+    val url: String,
+    val width: Int = 0,
+    val height: Int = 0,
+    val blurhash: String? = null,
+    @SerialName("dominantColor") val dominantColor: String? = null,
+)
+
+@Serializable
+data class ImageSet(
+    val poster: RemoteImage? = null,
+    val backdrop: RemoteImage? = null,
+    val thumbnail: RemoteImage? = null,
+)
+
+@Serializable
+data class PlaybackHint(
+    val episodeId: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+)
+
+/**
+ * 海报角标。
+ *
+ * [HDR] / [DOLBY_VISION] 在卡片上画成图形标识（矢量字标），
+ * [UHD] / [ANIME] 仍然用文字——「4K」两个字本身就是行业通用写法，做成图标反而认不出。
+ */
+@Serializable
+enum class PosterBadge {
+    /** 4K / UHD */
+    UHD,
+
+    /** 任意 HDR 规格（HDR / HDR10 / HDR10+ / HLG） */
+    HDR,
+
+    /** 杜比视界 */
+    DOLBY_VISION,
+
+    /** 动漫（没有技术角标时才显示） */
+    ANIME,
+}
+
+/** 行/网格里的条目。 */
+@Serializable
+data class TitleSummary(
+    val id: String,
+    val title: String,
+    val subtitle: String? = null,
+    val images: ImageSet = ImageSet(),
+    val rating: Double? = null,
+    /**
+     * 海报左上角角标，按显示顺序给出。
+     *
+     * 分辨率与动态范围是两条独立信息，二选一必然丢掉用户想看的那条；
+     * 具体画文字还是画图标由 UI 决定，模型只表达「是什么」。
+     */
+    val badges: List<PosterBadge> = emptyList(),
+    /** 0..1 */
+    val progress: Float? = null,
+    val playback: PlaybackHint? = null,
+    /** 本地扩展：媒体类型，客户端据此决定进哪一屏 */
+    val kind: MediaKind = MediaKind.MOVIE,
+)
+
+/** 首页一行。 */
+@Serializable
+data class Row(
+    val id: String,
+    val title: String,
+    val cardType: CardType = CardType.Poster,
+    val items: List<TitleSummary> = emptyList(),
+)
+
+/**
+ * 卡片形态。
+ *
+ * 只有两种：竖版海报（网格/海报墙）与横版（「继续播放」）。曾经的 `Text` 分支
+ * 在渲染层从来没有实现过，留着只会让人以为「有个纯文字行的功能」。
+ */
+@Serializable
+enum class CardType { Poster, Wide }
+
+@Serializable
+data class HomeResponse(val rows: List<Row> = emptyList())
+
+@Serializable
+data class PageInfo(val cursor: String? = null, val hasMore: Boolean = false)
+
+@Serializable
+data class PagedTitles(val items: List<TitleSummary> = emptyList(), val page: PageInfo = PageInfo())
+
+/** 错误结构：code 决定展示哪个错误态，retryable 决定是否给「重试」。 */
+@Serializable
+data class Problem(
+    val code: String,
+    val message: String,
+    val retryable: Boolean = true,
+    val retryAfterMs: Long? = null,
+    val traceId: String? = null,
+)
+
+// ==================== 本地媒体库实体 ====================
+
+/** 媒体类型。首页与分类页一一对应。 */
+@Serializable
+enum class MediaKind {
+    MOVIE, SERIES, ANIME, VARIETY, DOCUMENTARY;
+
+    val label: String
+        get() = when (this) {
+            MOVIE -> "电影"
+            SERIES -> "剧集"
+            ANIME -> "动漫"
+            VARIETY -> "综艺"
+            DOCUMENTARY -> "纪录片"
+        }
+
+    companion object {
+        /**
+         * 按刮削到的类型标签判定归类，命中不了返回 null（沿用扫描阶段的判断）。
+         *
+         * 扫描只能看文件名和目录名，`/剧集/进击的巨人/` 这种命名注定被猜成剧集；
+         * TMDB 的类型是这部片**实际是什么**，所以刮完以它为准。
+         * 顺序即优先级：动画 > 综艺。「动画纪录片」这种极少，动画标签更具体。
+         *
+         * 注意：**只对「剧集形态」生效**（见 [LibraryEntry.effectiveKind]）。
+         * 电影类内容（kind == MOVIE）永远留在「电影」：《灌篮高手》是动画，但它是
+         * 剧场版电影，按用户的归类习惯它属于「电影」，不被 genres 拉进「动漫」。
+         * 纪录片分类已移除：命中纪录片标签的剧集形态条目归入「剧集」。
+         */
+        fun fromGenres(genres: List<String>): MediaKind? = when {
+            genres.matchesAny("动画", "动漫", "animation", "anime") -> ANIME
+            genres.matchesAny("真人秀", "脱口秀", "综艺", "reality", "talk", "variety") -> VARIETY
+
+            genres.matchesAny("纪录片", "记录片", "纪实", "documentary") -> SERIES
+            else -> null
+        }
+
+        private fun List<String>.matchesAny(vararg keys: String): Boolean =
+            any { genre -> keys.any { genre.contains(it, ignoreCase = true) } }
+    }
+}
+
+/**
+ * 一个媒体库根目录：共享内相对路径 + 用户指定的类型。
+ *
+ * [kind] 为 null 表示「自动」——由文件名/目录名解析推断；
+ * 用户明确指定（如 Movie → 电影、Tv → 剧集）时扫描器直接采用，不再猜。
+ */
+@Serializable(with = MediaRootSerializer::class)
+data class MediaRoot(
+    val path: String,
+    val kind: MediaKind? = null,
+)
+
+/**
+ * [MediaRoot] 的兼容序列化。
+ *
+ * 旧版本把根目录存成纯字符串列表，升级后不能让用户的配置变成 `.corrupt`：
+ * 反序列化时字符串与对象两种形态都接受；序列化恒写对象。
+ */
+object MediaRootSerializer : KSerializer<MediaRoot> {
+
+    private val delegate = JsonElement.serializer()
+
+    override val descriptor: SerialDescriptor = delegate.descriptor
+
+    override fun deserialize(decoder: JsonDecoder): MediaRoot {
+        val elem = decoder.decodeSerializableValue(delegate)
+        return when (elem) {
+            is JsonPrimitive -> MediaRoot(path = elem.jsonPrimitive.content.trim('/'), kind = null)
+            is JsonObject -> MediaRoot(
+                path = elem["path"]?.jsonPrimitive?.content?.trim('/') ?: "",
+                kind = elem["kind"]?.jsonPrimitive?.content?.let { name ->
+                    MediaKind.entries.firstOrNull { it.name == name }
+                },
+            )
+            else -> MediaRoot("", null)
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: MediaRoot) {
+        encoder.encodeSerializableValue(
+            delegate,
+            buildJsonObject {
+                put("path", value.path)
+                value.kind?.let { put("kind", it.name) }
+            },
+        )
+    }
+}
+
+/**
+ * 连接协议。
+ *
+ * [SMB] 走 smbj 私有栈；[WEBDAV] 走标准 HTTP，取流交给 Media3 自带的 `HttpDataSource`。
+ * 后者的价值不在「功能更多」，而在**连接管理是别人写的**：重连、退避、Range 断点续传
+ * 都不需要自己维护——SMB 那边每一条都要手写，且每次 NAS 抖动都要重新调参。
+ */
+@Serializable
+enum class StorageProtocol {
+    SMB,
+    WEBDAV;
+
+    val label: String
+        get() = when (this) {
+            SMB -> "SMB"
+            WEBDAV -> "WebDAV"
+        }
+
+    /** 该协议的默认端口 */
+    val defaultPort: Int
+        get() = when (this) {
+            SMB -> 445
+            WEBDAV -> 5005
+        }
+}
+
+/** 网络存储服务器配置（SMB 或 WebDAV）。 */
+@Serializable
+data class SmbServer(
+    val id: String,
+    val name: String,
+    val host: String,
+    val port: Int = 445,
+    /** 共享名，如 `media`、`video`；WebDAV 下不使用（恒为空） */
+    val share: String,
+    val username: String = "",
+    val password: String = "",
+    /** 共享内的起始路径，空 = 根（旧字段，保留兼容；新配置请用 [mediaRoots]） */
+    val rootPath: String = "",
+    /** 旧版多目录字段：纯路径字符串，无类型信息。保留兼容旧数据 */
+    val rootPaths: List<String> = emptyList(),
+    /**
+     * 媒体库根目录列表：路径 + 类型映射（Movie → 电影、Tv → 剧集）。
+     * 一个 NAS 上多类内容分目录存放时逐个选，扫描器逐根遍历、按指定类型归类。
+     * 空表示沿用 [rootPaths] / [rootPath]。
+     */
+    val mediaRoots: List<MediaRoot> = emptyList(),
+    val enabled: Boolean = true,
+    // ---- 以下仅 WebDAV 使用 ----
+    /** 连接协议。默认 SMB：旧配置反序列化后行为完全不变 */
+    val protocol: StorageProtocol = StorageProtocol.SMB,
+    /** 走 HTTPS。仅 WebDAV 有效；局域网自签证书无法验证，通常直接用 HTTP */
+    val tls: Boolean = false,
+    /** WebDAV 路径前缀（如 `/media`），空 = 服务器根 */
+    val basePath: String = "",
+) {
+    val display: String get() = if (port == 445) host else "$host:$port"
+
+    /**
+     * WebDAV 根 URL。
+     *
+     * 端口按协议补默认值：从 SMB 切到 WebDAV 却没改端口时，`port` 还停在 445，
+     * 直接拼进 URL 就是个必然连不上的地址——所以协议与端口不匹配时按标准端口算。
+     */
+    val baseUrl: String
+        get() {
+            val scheme = if (tls) "https" else "http"
+            val standard = if (tls) 443 else 80
+            val p = if (port == 445) standard else port
+            val root = encodeUrlPath(basePath.trim('/'))
+            return buildString {
+                append(scheme).append("://").append(host.trim())
+                if (p != standard) append(':').append(p)
+                if (root.isNotEmpty()) append('/').append(root)
+            }
+        }
+
+    /** 共享内相对路径 → 完整的 WebDAV 文件 URL */
+    fun davUrl(relPath: String): String {
+        val clean = encodeUrlPath(relPath.trim('/'))
+        return if (clean.isEmpty()) "$baseUrl/" else "$baseUrl/$clean"
+    }
+
+    /** 实际生效的扫描根：mediaRoots 优先，依次回落到旧字段 */
+    val roots: List<MediaRoot>
+        get() = mediaRoots.map { it.copy(path = it.path.trim('/')) }
+            .filter { it.path.isNotBlank() }
+            .ifEmpty {
+                rootPaths.map { MediaRoot(it.trim('/')) }.filter { it.path.isNotBlank() }
+            }
+            .ifEmpty { listOf(MediaRoot(rootPath.trim('/'))) }
+
+    companion object {
+        /**
+         * 逐段百分号编码。
+         *
+         * 不能整串 `URLEncoder.encode`：那会把 `/` 也编成 `%2F`，所有多级目录全部 404。
+         * 也不能完全不编：中文剧名、空格、`#`、`?` 在文件名里都很常见，不编就是 400 或串味。
+         */
+        internal fun encodeUrlPath(path: String): String =
+            path.split('/').joinToString("/") { seg ->
+                java.net.URLEncoder.encode(seg, "UTF-8")
+                    .replace("+", "%20")
+                    .replace("%2F", "/")
+            }
+    }
+}
+
+/** 服务器测速结果：连通性测试顺带下载一段真实文件算出的吞吐。 */
+data class ThroughputSample(
+    /** 实测下载速度，MB/s（十进制，1 MB = 1_000_000 字节，与网速习惯一致） */
+    val mbPerSec: Double,
+    /** 实际读取的字节数 */
+    val bytesRead: Long,
+    /** 耗时毫秒 */
+    val elapsedMs: Long,
+    /** 参与测速的文件名（让用户知道量的是哪段） */
+    val samplePath: String,
+)
+
+/** 单个媒体文件（一集或一部电影）。 */
+@Serializable
+data class MediaFile(
+    /** 形如 `serverId|share|path`，全局唯一 */
+    val id: String,
+    val serverId: String,
+    val share: String,
+    val path: String,
+    val fileName: String,
+    val sizeBytes: Long = 0L,
+    val modifiedAt: Long = 0L,
+    val seasonNumber: Int = 1,
+    val episodeNumber: Int = 1,
+    /** 所在媒体根目录的类型覆写（用户在引导/设置里指定的），null = 按文件名自动推断 */
+    val kindOverride: MediaKind? = null,
+    val durationMs: Long = 0L,
+    /** 单集标题（刮削后） */
+    val episodeTitle: String? = null,
+    /** 单集简介 */
+    val episodeOverview: String? = null,
+    /** 单集剧照 */
+    val stillUrl: String? = null,
+    /** 单集评分 */
+    val rating: Double? = null,
+    val quality: String? = null,
+)
+
+/**
+ * 参演艺人。
+ *
+ * 只存展示与筛选需要的三个字段：名字（同时是筛选键）、角色名、头像。
+ * 不存 TMDB 人物 id 之外的扩展信息——本地库没有人物详情页，
+ * 点进去是「这个人在我库里还有哪些片」。
+ */
+@Serializable
+data class CastMember(
+    val name: String,
+    /** 角色名，剧集可能为空（客串、配音） */
+    val character: String? = null,
+    val profileUrl: String? = null,
+    val personId: Int? = null,
+)
+
+/** 媒体库条目：一部电影，或一部剧（含全部季与集）。 */
+@Serializable
+data class LibraryEntry(
+    val id: String,
+    val kind: MediaKind,
+    /** 原始标题（来自文件名/文件夹名），刮削前显示它 */
+    val rawTitle: String,
+    val year: Int? = null,
+    val files: List<MediaFile> = emptyList(),
+    /** 最近添加时间（取文件修改时间最大值），用于「最近添加」排序 */
+    val addedAt: Long = 0L,
+    // ---- 以下由刮削填充 ----
+    val title: String? = null,
+    val originalTitle: String? = null,
+    val overview: String? = null,
+    val rating: Double? = null,
+    val posterUrl: String? = null,
+    val backdropUrl: String? = null,
+    val genres: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
+    /**
+     * 参演艺人，按演职员表（billing）顺序。
+     *
+     * 刮削填充；老库没有这个字段，反序列化时按空表处理（`ignoreUnknownKeys` + 默认值），
+     * 重新刮一次就会出现。
+     */
+    val cast: List<CastMember> = emptyList(),
+    val runtimeMin: Int? = null,
+    val tmdbId: Int? = null,
+    val imdbId: String? = null,
+    val doubanId: String? = null,
+    /** 季简介：seasonNumber → overview */
+    val seasonOverviews: Map<Int, String> = emptyMap(),
+    val seasonPosters: Map<Int, String> = emptyMap(),
+    val scrapedAt: Long = 0L,
+    val scrapeSource: String? = null,
+    /**
+     * 全剧总集数（TMDB 的 number_of_episodes / 豆瓣的 episodes_count），剧集才有。
+     * null 表示尚未刮削到或该数据源不提供；详情页据此显示「共 N 集 · 库里 M 集」。
+     * 带默认值：旧版 library.json 反序列化时自动取 null，不影响 stableId / 播放记录。
+     */
+    val totalEpisodes: Int? = null,
+    /**
+     * 每季总集数（seasonNumber → 该季集数），来自 TMDB 季详情的 episodes 数组长度。
+     * 多季剧集详情页按季显示「第 N 季 · 共 X 集 · 库里 Y 集」用。
+     * 豆瓣源不提供；拿不到的季不出现在表里，UI 侧对该季只显示库里集数。
+     * 带默认值：旧库反序列化取空表，不影响 stableId / 播放记录。
+     */
+    val seasonEpisodeCounts: Map<Int, Int> = emptyMap(),
+    /**
+     * 所属系列名（如「哈利·波特」「复仇者联盟」），来自 TMDB 的
+     * `belongs_to_collection.name`，「系列」分类页按它分组。
+     *
+     * 只有电影会填：TMDB 的 collection 是电影系列的组织方式，剧集没有。
+     * 带默认值 null：老库反序列化自动取 null，重新刮削后才出现。
+     */
+    val franchise: String? = null,
+    /**
+     * 手动纠正匹配后锁定。
+     *
+     * 刮削是「尽力而为」的自动匹配：同名不同的片/剧会被选错（错配），而自动重刮
+     * 只会**再选一次同样的错**。用户在详情页从候选里手动挑了正确条目后，该字段
+     * 置 true，后续的全量/单条自动刮削一律跳过这条，防止刚纠正的匹配被冲掉。
+     * 想恢复自动刮削：详情页「解除锁定」。
+     * 带默认值 false：老库反序列化自动补 false，行为不变。
+     */
+    val matchLocked: Boolean = false,
+) {
+    val displayTitle: String get() = title ?: rawTitle
+
+    /**
+     * 菜单归类用的类型：**刮削到的标签优先**，没标签才用扫描阶段按文件名/目录猜的 [kind]。
+     *
+     * 只影响「归到哪个顶部菜单」，不影响播放形态——详情页仍按 [kind] 渲染
+     * （电影是单文件、剧集按季按集），所以归类判断是派生属性，不写回 [kind]。
+     * 用派生属性而不是在刮削时改写 [kind]：老库已经存了 genres，改完立即生效，
+     * 不需要全库重新扫描或重新刮削。
+     *
+     * ## 两条硬规则（2.1.47 起）
+     *
+     * 1. **电影类内容恒归「电影」**：`kind == MOVIE` 时 genres 不参与。
+     *    「动画」标签不再把剧场版电影（《灌篮高手》《哪吒》）拉进「动漫」，
+     *    只有剧集类动漫才归「动漫」。
+     * 2. **纪录片分类已移除**：扫描形态是 DOCUMENTARY 的条目归入「剧集」
+     *    （纪录片大多是单季或多集的系列化内容，放在剧集里按季浏览反而顺）。
+     *    [MediaKind.DOCUMENTARY] 枚举值保留——老库 JSON 里存过它，删枚举会
+     *    让旧配置反序列化报错；只是不再出现在任何菜单与归类里。
+     */
+    val effectiveKind: MediaKind
+        get() {
+            if (kind == MediaKind.MOVIE) return MediaKind.MOVIE
+            val fromGenres = MediaKind.fromGenres(genres)
+            if (fromGenres != null) return fromGenres
+            return when (kind) {
+                MediaKind.DOCUMENTARY -> MediaKind.SERIES
+                else -> kind
+            }
+        }
+
+    /** 是否已刮削（有海报或简介即算） */
+    val scraped: Boolean get() = scrapedAt > 0L
+
+    /**
+     * 剧情故事线序号（1-based），用于「系列」内按故事线排序。
+     *
+     * 星球大战的中文副标题（幽灵的威胁 / 帝国反击战）不带数字，按上映年或字典序都
+     * 排不出 I→IX 的剧情线，只能读**英文原名**里的集序（`Episode I`…`Episode IX`，
+     * 罗马数字 1~9）。普通系列（异形 / 哈利波特 / 复联）没有 Episode 编号，返回 null，
+     * 排序时退化到上映年 + 片名编号，现状不变。
+     *
+     * 取 `originalTitle`（TMDB 的 original_title / original_name）而非 `title`：
+     * 中文库的 title 往往是本地化译名，集序编号只在英文原名里稳定出现。
+     */
+    val storyLineNumber: Int?
+        get() {
+            // 只认 "Episode N"（阿拉伯或罗马数字 1~9）：星战正传/前传的集序只在
+            // "Episode I…IX" 里稳定出现。刻意**不**匹配 Part / Chapter——
+            // 「哈利波特与死亡圣器 第1/2部分」(Deathly Hallows Part 1/2) 的
+            // "Part 1/2" 不是剧情线序号，把它当故事线会把 7 部前 6 部（null）顶到
+            // 后面、2 个 Part 顶到最前，整列乱掉。
+            //
+            // 两个字段都查：英文原名（originalTitle）通常带 "Episode N"，但部分老数据
+            // 的 originalTitle 没刮到、只刮了本地化 title；任一命中即可提取，避免漏判。
+            for (source in listOfNotNull(originalTitle?.trim(), title?.trim())) {
+                if (source.isBlank()) continue
+                val m = STORY_LINE_NUMBER_REGEX.find(source) ?: continue
+                val raw = m.groupValues[1].uppercase()
+                val n = raw.toIntOrNull() ?: romanToInt(raw)
+                if (n != null) return n
+            }
+            return null
+        }
+
+    val seasons: List<Int> get() = files.map { it.seasonNumber }.distinct().sorted()
+
+    val episodeCount: Int get() = files.size
+
+    /** 主文件：电影用第一个，剧集用第一集 */
+    val primaryFile: MediaFile? get() = files.minByOrNull { it.seasonNumber * 1000 + it.episodeNumber }
+
+    fun filesOfSeason(season: Int): List<MediaFile> =
+        files.filter { it.seasonNumber == season }.sortedBy { it.episodeNumber }
+
+    companion object {
+        /**
+         * 抓英文原名里的剧情集序：`Episode I` / `Episode IV` / `Part II` / `Chapter 3` 等。
+         * 数字部分允许阿拉伯或罗马数字（I~IX 足够，星战正传 9 部）；`-?\d*` 兜底纯数字。
+         * 取的是**第一个**命中的编号——"Star Wars: Episode V - The Empire" 里的 V 就是 5。
+         */
+        // 只匹配 "Episode <编号>"：编号为阿拉伯或罗马数字（1~9）。
+        // 刻意不含 part/chapter —— 哈利波特的 "Deathly Hallows Part 1/2" 不是剧情线。
+        private val STORY_LINE_NUMBER_REGEX =
+            Regex("(?i)\\bepisode\\s*(-?\\d+|IX|IV|VI|VIII|VII|II|III|V|I)\\b")
+
+        /** 罗马数字 → int。只认 1~9（星战正传 + 前传集序够用），直接查表最稳 */
+        private fun romanToInt(s: String): Int? = ROMAN_TO_INT[s.uppercase()]
+
+        private val ROMAN_TO_INT = mapOf(
+            "I" to 1, "II" to 2, "III" to 3, "IV" to 4, "V" to 5,
+            "VI" to 6, "VII" to 7, "VIII" to 8, "IX" to 9,
+        )
+    }
+}
+
+/** 播放记录：续播与「继续播放」行的数据来源。 */
+@Serializable
+data class PlaybackRecord(
+    val entryId: String,
+    val fileId: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    /** 0..1 */
+    val progress: Float
+        get() = if (durationMs <= 0L) 0f else (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+
+    /** 看到 95% 以上算看完，「继续播放」行不再显示 */
+    val finished: Boolean get() = progress >= 0.95f
+}
+
+/**
+ * 每个视频文件记住的音轨 / 字幕选择，下次打开同一个文件时恢复。
+ *
+ * 标签（language / label / "off"）是匹配键：同片重新扫描后轨道还在，但
+ * `MediaTrackGroup` 是新对象，不能用组引用跨会话匹配，只能靠人可读的标签。
+ * `subtitleOff = true` 表示用户主动关了字幕（区别于「没记住过」）。
+ */
+@Serializable
+data class TrackPref(
+    val fileId: String,
+    val audioLabel: String? = null,
+    val subtitleLabel: String? = null,
+    val subtitleOff: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+/** 扫描 / 刮削任务状态。 */
+enum class JobStatus { Idle, Running, Done, Failed }
+
+data class JobState(
+    val status: JobStatus = JobStatus.Idle,
+    val message: String = "",
+    val current: Int = 0,
+    val total: Int = 0,
+    val error: String? = null,
+) {
+    val fraction: Float
+        get() = if (total <= 0) 0f else (current.toFloat() / total).coerceIn(0f, 1f)
+}
+
+/** 应用设置。 */
+@Serializable
+data class AppSettings(
+    // 刮削
+    val scrapeEnabled: Boolean = true,
+    val tmdbApiKey: String = "",
+    val tmdbReadToken: String = "",
+    val fanartApiKey: String = "",
+    /**
+     * 图片 CDN 反代前缀。空 = 直连官方 `https://image.tmdb.org/t/p`。
+     *
+     * 国内部分网络对 image.tmdb.org 做 SNI 阻断（DNS 解析正常但 TLS 握手被掐），
+     * 海报/背景图/演员头像/剧照会整片加载不出来。填一个可达的反代前缀即可全局替换，
+     * 已入库的旧 URL 也在网络层被重写，不需要重刮。
+     * 例如自建反代 `https://tmdb.example.com/t/p`，
+     * 或公共图片服务 `https://wsrv.nl/?url=image.tmdb.org/t/p`。
+     */
+    val imageBaseUrl: String = "",
+    /**
+     * 豆瓣海报优先。豆瓣图片 CDN（img*.doubanio.com）在国内可达，
+     * 能在 TMDB 海报 CDN 被阻断时让中文片立刻出图；关掉则用回 TMDB 高清海报。
+     */
+    val preferDoubanPoster: Boolean = true,
+    val scrapePoster: Boolean = true,
+    val scrapeBackdrop: Boolean = true,
+    val scrapeSeasonOverview: Boolean = true,
+    val scrapeEpisodeOverview: Boolean = true,
+    val preferChineseTitle: Boolean = true,
+    val autoScrapeAfterScan: Boolean = true,
+    // 扫描
+    val autoScanOnStart: Boolean = true,
+    val minFileSizeMb: Int = 50,
+    val videoExtensions: List<String> = listOf("mkv", "mp4", "avi", "ts", "m2ts", "mov", "wmv", "flv", "rmvb", "iso"),
+    // 播放
+    val decoder: Decoder = Decoder.Auto,
+    val resumePlayback: Boolean = true,
+    val subtitleSizeScale: Float = 1f,
+    val subtitleBgAlpha: Float = 0.6f,
+    /** 自动下一集 */
+    val autoNextEpisode: Boolean = true,
+    /**
+     * 启动音效。冷启动时播放一条与启动动画对齐的提示音
+     *（逐字母「叮」+ 落位音），与 [M.SPLASH_ANIM] 同步。
+     * 默认开；关掉后不再打扰。老设置向后兼容（旧 json 没此字段时走默认值 true）。
+     */
+    val splashSound: Boolean = true,
+    // 外观
+    /**
+     * 浅色主题。默认关（深色）。
+     *
+     * 只影响首页/浏览/搜索/直播/系列/设置；**播放器与详情页固定深色**，不受此项影响。
+     * 老设置没此字段时走默认值 false，不崩（`JsonStore` 设了 `ignoreUnknownKeys`）。
+     */
+    val lightTheme: Boolean = false,
+    /**
+     * 界面音效。焦点移动到新元素时一声轻点、点击时一声确认。
+     *
+     * 默认开。播放器页不响（音效只在 MainActivity 的内容树里提供，见 [LocalUiSound]）。
+     * 老设置没此字段时走默认值 true，不崩。
+     */
+    val uiSound: Boolean = true,
+    // 直播
+    /**
+     * 国内直播源 M3U 地址。默认用 iptv-org 的中国分片，进「直播」页拉取并自动刷新。
+     * 老设置没此字段时（`JsonStore` 设了 `ignoreUnknownKeys`）走默认值，不崩。
+     */
+    val liveDomesticUrl: String = "https://iptv-org.github.io/iptv/countries/cn.m3u",
+    /** 全球直播源 M3U 地址。默认用 iptv-org 全量清单；台太多时可换成更小的聚合源 */
+    val liveWorldUrl: String = "https://iptv-org.github.io/iptv/index.m3u",
+    /**
+     * 用户自定义的直播源（国内/全球各可加若干条）。
+     *
+     * 刷新某栏目时，内置源 + 该栏目的自定义源一起拉取、按频道 id 合并去重。
+     * 老设置没此字段时走空列表默认值（`JsonStore` 的 `ignoreUnknownKeys` 兜底），不崩。
+     */
+    val liveCustomSources: List<LiveSource> = emptyList(),
+)
+
+/**
+ * 一条自定义直播源。
+ *
+ * [domestic] 决定它归「国内」还是「全球」栏目（不看 URL 内容——很多源混装各国台，
+ * 让用户显式选归属比按 group-title 猜稳）。[name] 仅用于设置页展示，可留空。
+ */
+@Serializable
+data class LiveSource(
+    /** 稳定 id：新增时用 `System.currentTimeMillis()` 生成 */
+    val id: String,
+    /** 展示名，可空 */
+    val name: String = "",
+    /** M3U 地址 */
+    val url: String,
+    /** true = 国内栏目，false = 全球栏目 */
+    val domestic: Boolean = true,
+)
+
+@Serializable
+enum class Decoder {
+    /** ExoPlayer 默认：能硬解就硬解，失败自动回落软解 */
+    Auto,
+    /** 强制硬解（MediaCodec） */
+    Hardware,
+    /** 强制软解（FFmpeg 扩展未打包时等价于 Audio/Video 软解不可用，仅降级首选） */
+    Software;
+
+    val label: String
+        get() = when (this) {
+            Auto -> "自动"
+            Hardware -> "硬件解码"
+            Software -> "软件解码"
+        }
+}
+
+/**
+ * 媒体库快照。
+ *
+ * 只装条目本身：`entries` 是唯一真相，UI 通过 StateFlow 感知变化。
+ * 曾经还有一个 `scannedAt` 字段，但从来没有被读过（init 里就被重置成 0），
+ * 留着只会让人以为「界面能显示上次扫描时间」。
+ */
+data class LibrarySnapshot(
+    val entries: List<LibraryEntry> = emptyList(),
+) {
+    val isEmpty: Boolean get() = entries.isEmpty()
+}
+
+/**
+ * `id → 条目` 索引。
+ *
+ * 媒体库是整表替换的快照：扫描、合并、清除都会换一份新的 entries，所以索引不适合
+ * 挂在 [LibrarySnapshot] 上做懒加载字段（`by lazy` 会给数据类塞一个 `Lazy` 字段，
+ * Compose 编译器据此把整个类型判成不稳定，反而破坏重组跳过）。改为由
+ * [com.eleventv.tv.data.repo.LocalRepository] 在**发布新快照时顺手建一次**，
+ * 点查（`entry(id)`、续播、详情页）从 O(n) 线性扫降到 O(1)。
+ *
+ * 容量按 `entries.size * 2` 预分配：HashMap 默认 0.75 装载因子下这张表刚好免扩容。
+ * 重复 id 保留**先出现的**那个，与旧实现 `entries.firstOrNull { it.id == id }` 语义一致。
+ */
+fun indexEntriesById(entries: List<LibraryEntry>): Map<String, LibraryEntry> {
+    val map = HashMap<String, LibraryEntry>(entries.size * 2)
+    for (e in entries) {
+        if (!map.containsKey(e.id)) map[e.id] = e
+    }
+    return map
+}
+
+/**
+ * 「系列」分类页的一个系列入口：名称 + 该系列在库里的电影数 + 代表海报。
+ *
+ * 非序列化实体：只在内存里算给 UI 用，不落盘。
+ * 只有电影会带 [LibraryEntry.franchise]（TMDB 的 `belongs_to_collection`），
+ * 所以「系列」天然就是电影系列（哈利波特、异形、复仇者联盟…）。
+ */
+data class Franchise(
+    val name: String,
+    val count: Int = 0,
+    val posterUrl: String? = null,
+)

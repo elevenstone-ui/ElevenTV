@@ -1,0 +1,63 @@
+package com.eleventv.tv
+
+import android.app.Application
+import android.util.Log
+import coil.Coil
+import com.eleventv.tv.data.repo.LocalRepository
+import com.eleventv.tv.data.scrape.Http
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * 应用容器。
+ *
+ * 全局只在这里创建一次 [LocalRepository]：扫描、刮削、播放记录必须共享同一份状态，
+ * 否则一边扫描一边播放时，两处看到的媒体库会对不上。
+ */
+class ElevenApp : Application() {
+
+    lateinit var repository: LocalRepository
+        private set
+
+    /** 应用级作用域：跟随进程存活，不随 Activity 销毁而取消 */
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onCreate() {
+        super.onCreate()
+
+        repository = LocalRepository(filesDir, appScope)
+        appScope.launch { repository.init() }
+
+        // 图片反代前缀跟着设置走：改完设置页立刻生效，不用重启、不用重刮。
+        // collect 会先发一次当前值（含刚从 settings.json 读出的旧配置），
+        // 所以冷启动首屏也用得上。
+        appScope.launch {
+            repository.settings.collect { Http.imageBaseUrl = it.imageBaseUrl }
+        }
+
+        // 海报域名与刮削必须共用同一个客户端（共用 DoH 解析缓存），
+        // 否则刮削拿到了海报地址、列表却一片灰。
+        // 缓存配置（磁盘 256MB / 内存 20%）见 [ImageCache]：Coil 默认没有磁盘缓存，
+        // 冷启动每张海报都要重新下载 + 解码，滚动卡顿主要来源就在这。
+        Coil.setImageLoader(ImageCache.newImageLoader(this))
+
+        // SMB 空闲连接回收：原来只在「下一次访问 NAS」时才顺带清理，看完片不再用
+        // 就一直挂到进程结束（NAS 侧会看到一条常驻会话，部分机型还会在长时间空闲后
+        // 单方面踢掉，下次起播多一次握手）。这里按分钟级定时清理，与用前清理并存。
+        appScope.launch {
+            while (true) {
+                delay(SMB_SWEEP_INTERVAL_MS)
+                runCatching { repository.smb.sweepIdle() }
+                    .onFailure { Log.w("ElevenTV", "SMB 空闲连接回收失败：${it.message}") }
+            }
+        }
+    }
+
+    private companion object {
+        /** 1 分钟扫一次：IDLE_MS（3 分钟）本身已经限定了不会误伤在用连接 */
+        const val SMB_SWEEP_INTERVAL_MS = 60_000L
+    }
+}

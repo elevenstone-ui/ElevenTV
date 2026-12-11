@@ -1,0 +1,1387 @@
+package com.eleventv.tv.data.repo
+
+import android.util.Log
+import com.eleventv.tv.BuildConfig
+import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.CardType
+import com.eleventv.tv.data.model.JobState
+import com.eleventv.tv.data.model.Franchise
+import com.eleventv.tv.data.model.JobStatus
+import com.eleventv.tv.data.model.LibraryEntry
+import com.eleventv.tv.data.model.LibrarySnapshot
+import com.eleventv.tv.data.model.indexEntriesById
+import com.eleventv.tv.data.model.MediaFile
+import com.eleventv.tv.data.model.MediaKind
+import com.eleventv.tv.data.model.PlaybackRecord
+import com.eleventv.tv.data.model.Row
+import com.eleventv.tv.data.model.TrackPref
+import com.eleventv.tv.data.model.ThroughputSample
+import com.eleventv.tv.data.model.SmbServer
+import com.eleventv.tv.data.model.StorageProtocol
+import com.eleventv.tv.data.scan.Scanner
+import com.eleventv.tv.data.scan.FilenameParser
+import com.eleventv.tv.data.scan.mergeEntries
+import com.eleventv.tv.data.iptv.IptvResult
+import com.eleventv.tv.data.iptv.IptvService
+import com.eleventv.tv.data.iptv.IptvTab
+import com.eleventv.tv.data.iptv.LiveChannel
+import com.eleventv.tv.data.iptv.LiveProbe
+import com.eleventv.tv.data.iptv.LiveProbeService
+import com.eleventv.tv.data.scrape.Http
+import com.eleventv.tv.data.scrape.ScrapeHit
+import com.eleventv.tv.data.scrape.Scraper
+import com.eleventv.tv.data.scrape.TmdbSource
+import com.eleventv.tv.data.util.runCatchingCancellable
+import com.eleventv.tv.data.smb.SmbEntry
+import com.eleventv.tv.data.smb.SmbFile
+import com.eleventv.tv.data.smb.SmbPool
+import com.eleventv.tv.data.webdav.DavHttp
+import com.eleventv.tv.data.webdav.DavResponse
+import com.eleventv.tv.data.webdav.davRequestHeaders
+import com.eleventv.tv.data.store.JsonStore
+import com.eleventv.tv.data.store.SaveGate
+import com.eleventv.tv.data.store.SecretBox
+import com.eleventv.tv.data.webdav.DavException
+import com.eleventv.tv.data.webdav.davNotFoundHint
+import com.eleventv.tv.data.webdav.davRepairCase
+import com.eleventv.tv.data.webdav.WebDavStorage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 本地实现：SMB 扫描 + 四源刮削 + 本地 JSON 持久化。
+ *
+ * 没有服务端，所有数据都在本机 `filesDir/eleventv/` 下，不上传任何内容
+ * （刮削时只把片名发给数据源）。
+ */
+class LocalRepository(
+    filesDir: File,
+    private val scope: CoroutineScope,
+) : ElevenRepository {
+
+    private val dir = File(filesDir, "eleventv").apply { mkdirs() }
+    private val serverStore = JsonStore(File(dir, "servers.json"))
+    private val settingsStore = JsonStore(File(dir, "settings.json"))
+    private val libraryStore = JsonStore(File(dir, "library.json"))
+    private val playbackStore = JsonStore(File(dir, "playback.json"))
+    private val trackPrefStore = JsonStore(File(dir, "track_prefs.json"))
+    private val iptvCacheStore = JsonStore(File(dir, "iptv_cache.json"))
+    private val liveFavoritesStore = JsonStore(File(dir, "live_favorites.json"))
+    private val liveProbeStore = JsonStore(File(dir, "live_probe.json"))
+
+    private val serversSerializer = ListSerializer(SmbServer.serializer())
+    private val entriesSerializer = ListSerializer(LibraryEntry.serializer())
+    private val playbackSerializer = ListSerializer(PlaybackRecord.serializer())
+    private val trackPrefSerializer = ListSerializer(TrackPref.serializer())
+    private val liveFavoritesSerializer = ListSerializer(LiveChannel.serializer())
+
+    private val pool = SmbPool()
+
+    private val _servers = MutableStateFlow<List<SmbServer>>(emptyList())
+    private val _settings = MutableStateFlow(AppSettings())
+    private val _library = MutableStateFlow(LibrarySnapshot())
+
+    /**
+     * 媒体库 id 索引，与 [_library] 同步换。
+     *
+     * 只在 [publishLibrary] 里更新，保证「UI 看到的新快照」和「点查用的索引」同源。
+     * `@Volatile`：发布发生在 IO 协程，点查可能来自主线程。
+     */
+    @Volatile
+    private var libraryIndex: Map<String, LibraryEntry> = emptyMap()
+    private val _playback = MutableStateFlow<List<PlaybackRecord>>(emptyList())
+    private val _trackPrefs = MutableStateFlow<List<TrackPref>>(emptyList())
+    private val _scanJob = MutableStateFlow(JobState())
+    private val _scrapeJob = MutableStateFlow(JobState())
+    private val _scrapeFailures = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val _ready = MutableStateFlow(false)
+    private val _iptvDomestic = MutableStateFlow<List<LiveChannel>>(emptyList())
+    private val _iptvWorld = MutableStateFlow<List<LiveChannel>>(emptyList())
+    private val _liveFavorites = MutableStateFlow<List<LiveChannel>>(emptyList())
+    /** 频道 id → 是否有信号；只在探测出结果后才有 key，未探到的 id 不出现（UI 视为「暂按可用显示」） */
+    private val _liveProbe = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+
+    /**
+     * 直播源抓取服务。缓存文件 [iptvCacheStore] 按源 URL 存「M3U 原文 + ETag/Last-Modified」，
+     * 抓取走 [Http.getWithMeta]（带条件请求），服务端没变就 304 复用缓存文本。
+     */
+    private val iptvService = IptvService(iptvCacheStore) { url, headers ->
+        Http.getWithMeta(url, headers)
+    }
+
+    /**
+     * 直播信号探测编排。探测函数注入 [LiveProbe.isAlive]，缓存按频道 id 存 [liveProbeStore]。
+     * 缓存 6 小时：进直播页不会每次对上千台重发请求。
+     */
+    private val liveProbeService = LiveProbeService(
+        store = liveProbeStore,
+        probe = { url -> LiveProbe.isAlive(url) },
+    )
+
+    /** 当前在跑的探测 Job；重开页面/切栏目时先取消旧的，保证同一时刻只有一批在探 */
+    private var probeJob: kotlinx.coroutines.Job? = null
+
+    override val servers: StateFlow<List<SmbServer>> = _servers.asStateFlow()
+    override val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+    override val library: StateFlow<LibrarySnapshot> = _library.asStateFlow()
+    override val playback: StateFlow<List<PlaybackRecord>> = _playback.asStateFlow()
+    override val scanJob: StateFlow<JobState> = _scanJob.asStateFlow()
+    override val scrapeJob: StateFlow<JobState> = _scrapeJob.asStateFlow()
+    override val scrapeFailures: StateFlow<Map<String, String>> = _scrapeFailures.asStateFlow()
+    override val ready: StateFlow<Boolean> = _ready.asStateFlow()
+    override val iptvDomestic: StateFlow<List<LiveChannel>> = _iptvDomestic.asStateFlow()
+    override val iptvWorld: StateFlow<List<LiveChannel>> = _iptvWorld.asStateFlow()
+    override val liveFavorites: StateFlow<List<LiveChannel>> = _liveFavorites.asStateFlow()
+    override val liveProbe: StateFlow<Map<String, Boolean>> = _liveProbe.asStateFlow()
+
+    private val scanMutex = Mutex()
+    private val scrapeMutex = Mutex()
+    private val settingsMutex = Mutex()
+
+    /** 两个文件的落盘闸门：同一份文件永远只有一个协程在写，旧快照不会覆盖新快照 */
+    private val libraryGate = SaveGate()
+    private val playbackGate = SaveGate()
+    private val trackPrefGate = SaveGate()
+
+    /**
+     * Keystore 被重置、密文解不开的服务器 id。
+     *
+     * 这些条目在内存里保留原始密文，落盘时也原样写回，直到用户重新填写密码。
+     * 否则「解密失败 → 空串 → seal 跳过空串 → 明文落盘」会把原密文永久覆盖。
+     */
+    private val passwordNeedsRefill =
+        java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    /** 只保护「取快照 + 领版本号」这一步，不参与 IO */
+    private val saveLock = Any()
+
+    override suspend fun init() {
+        withContext(Dispatchers.IO) {
+            // 落盘时加密了 SMB 密码（见 SecretBox）；内存里保持明文，连接时要用。
+            // 解不开的条目保留原始密文并登记，避免被空串回写覆盖（见 BUG-07）。
+            _servers.value = serverStore.read(serversSerializer, emptyList()).map { stored ->
+                val plain = SecretBox.tryOpen(stored.password)
+                if (plain == null) {
+                    passwordNeedsRefill += stored.id
+                    Log.w(TAG, "服务器「${stored.name}」的密码解不开（Keystore 可能被重置），保留原密文待重填")
+                    stored
+                } else {
+                    stored.copy(password = plain)
+                }
+            }
+            _settings.value = settingsStore.read(AppSettings.serializer(), defaultSettings())
+            publishLibrary(libraryStore.read(entriesSerializer, emptyList()))
+            _playback.value = playbackStore.read(playbackSerializer, emptyList())
+            _trackPrefs.value = trackPrefStore.read(trackPrefSerializer, emptyList())
+            _liveFavorites.value = liveFavoritesStore.read(liveFavoritesSerializer, emptyList())
+            _ready.value = true
+            Log.i(TAG, "已载入 ${_servers.value.size} 个服务器、${_library.value.entries.size} 个条目")
+        }
+    }
+
+    /**
+     * 播放器数据源用的连接池。
+     *
+     * 必须与扫描共用同一个池：播放中的连接带着活动句柄，池会跳过回收；
+     * 另起一个池等于让 ExoPlayer 独占一条连接，扫描时又要重建一次握手。
+     */
+    val smb: SmbPool get() = pool
+
+    /** 播放器按 serverId 找回配置，拿到 host/端口/凭证 */
+    fun serverOf(serverId: String): SmbServer? =
+        _servers.value.firstOrNull { it.id == serverId }
+
+    /** 构造期凭证来自 BuildConfig，用户填过则以用户为准 */
+    private fun defaultSettings() = AppSettings(
+        tmdbApiKey = BuildConfig.TMDB_API_KEY,
+        tmdbReadToken = BuildConfig.TMDB_READ_TOKEN,
+        fanartApiKey = BuildConfig.FANART_API_KEY,
+    )
+
+    /** 落盘前把密码加密：`servers.json` 被 root 或备份工具读走时拿不到明文 */
+    private fun persistServers() {
+        serverStore.write(
+            serversSerializer,
+            _servers.value.map { srv ->
+                // 待重填的条目内存里仍是原始密文，原样写回，不做二次 seal、也不写空串
+                if (srv.id in passwordNeedsRefill) srv else srv.copy(password = SecretBox.seal(srv.password))
+            },
+        )
+    }
+
+    // ---------------- 服务器 ----------------
+
+    /**
+     * 测试连接。
+     *
+     * 返回的**不一定是传进来的那台服务器**：WebDAV 的路径区分大小写，404 时会自动
+     * 换大小写再试，试通了就把修好的那份返回给调用方保存。调用方要保存返回值，
+     * 而不是自己手里那份原始参数，否则「测试通过」与「实际存下的配置」会不一致。
+     */
+    override suspend fun testServer(server: SmbServer): Result<SmbServer> = withContext(Dispatchers.IO) {
+        runCatching {
+            when (server.protocol) {
+                // 每个媒体库根目录都要实际列一次：某个根填错了当场暴露，不留到扫描时才发现
+                StorageProtocol.SMB -> {
+                    server.roots.forEach { root ->
+                        pool.with(server) { conn ->
+                            val items = conn.list(root.path)
+                            Log.i(TAG, "连接成功：${server.display}/${server.share} 根「${root.path}」${items.size} 项")
+                        }
+                    }
+                    server
+                }
+
+                StorageProtocol.WEBDAV -> {
+                    try {
+                        listDavRoots(server)
+                        server
+                    } catch (e: DavException) {
+                        if (!e.notFound) throw e
+                        // 从 SMB 切过来最常见的坑：SMB 不区分大小写，WebDAV 区分
+                        val fixed = server.davRepairCase()
+                        if (fixed == null) {
+                            throw DavException(e.message.orEmpty() + server.davNotFoundHint(), e)
+                        }
+                        // 修完必须整根再验一遍：只是「某一段碰巧能列」不算通
+                        try {
+                            listDavRoots(fixed)
+                        } catch (again: DavException) {
+                            if (!again.notFound) throw again
+                            throw DavException(
+                                again.message.orEmpty() + fixed.davNotFoundHint(),
+                                again,
+                            )
+                        }
+                        Log.i(TAG, "已按服务器实际写法修正路径：${server.basePath} → ${fixed.basePath}")
+                        fixed
+                    }
+                }
+            }
+        }
+    }
+
+    private fun listDavRoots(server: SmbServer) = WebDavStorage(server).use { dav ->
+        server.roots.forEach { root ->
+            val items = dav.list(root.path)
+            Log.i(TAG, "连接成功：${server.baseUrl} 根「${root.path}」${items.size} 项")
+        }
+    }
+
+    // 测速时挑的文件下限与读取量。8MB 足够摊平首包抖动；太大会让用户干等好几秒，
+    // 设置页点一下「测试」不该变成跑一次完整带宽测试。常量在类尾的 companion 里。
+
+    override suspend fun measureThroughput(server: SmbServer): ThroughputSample? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                when (server.protocol) {
+                    StorageProtocol.SMB -> measureSmbThroughput(server)
+                    StorageProtocol.WEBDAV -> measureDavThroughput(server)
+                }
+            }.onFailure { Log.w(TAG, "测速失败（不影响连通性结论）：${it.message}") }
+                .getOrNull()
+        }
+
+    /** 挑一个够大的视频文件，从 0 顺序读 [SPEED_SAMPLE_BYTES]，按耗时算 MB/s。 */
+    private fun measureSmbThroughput(server: SmbServer): ThroughputSample? {
+        val target = pickSpeedFileSmb(server) ?: return null
+        val bytes = ByteArray(SPEED_SAMPLE_BYTES.toInt())
+        return pool.with(server) { conn ->
+            conn.open(target.first).use { file ->
+                val start = System.nanoTime()
+                var read = 0L
+                var got = 0L
+                while (read < SPEED_SAMPLE_BYTES) {
+                    val n = file.read(read, bytes, 0, bytes.size)
+                    if (n <= 0) break
+                    read += n
+                    got += n
+                }
+                val elapsedMs = (System.nanoTime() - start) / 1_000_000L
+                if (got <= 0 || elapsedMs <= 0) return@use null
+                ThroughputSample(
+                    mbPerSec = got / 1_000_000.0 / (elapsedMs / 1000.0),
+                    bytesRead = got,
+                    elapsedMs = elapsedMs,
+                    samplePath = target.first,
+                )
+            }
+        }
+    }
+
+    private fun measureDavThroughput(server: SmbServer): ThroughputSample? {
+        val target = pickSpeedFileDav(server) ?: return null
+        val url = server.davUrl(target.first)
+        val range = "0-${SPEED_SAMPLE_BYTES - 1}"
+        val headers = buildMap {
+            putAll(server.davRequestHeaders())
+            put("Range", "bytes=$range")
+            put("User-Agent", "ElevenTV/2.0")
+        }
+        val start = System.nanoTime()
+        val resp = DavHttp.exchange(url, "GET", null, headers, 15_000, 30_000)
+        val elapsedMs = (System.nanoTime() - start) / 1_000_000L
+        if (resp.body.isEmpty() || elapsedMs <= 0) return null
+        return ThroughputSample(
+            mbPerSec = resp.body.size / 1_000_000.0 / (elapsedMs / 1000.0),
+            bytesRead = resp.body.size.toLong(),
+            elapsedMs = elapsedMs,
+            samplePath = target.first,
+        )
+    }
+
+    /**
+     * 找一个 ≥ 测速量的视频文件，返回（共享内相对路径, 大小）。
+     *
+     * 根目录经常是分类目录（`/影视`、`/media`），一层 list 到的全是文件夹、没有
+     * 视频文件。所以 BFS 向下探最多 [SPEED_MAX_DEPTH] 层，每层限 [SPEED_MAX_LISTED]
+     * 个目录项（防止某个巨型目录把测试拖成几十秒）；每层就挑到够大的立刻返回，
+     * 不必遍历全库——测速只取一段样本，不用找到"最大"的那个。
+     */
+    private fun pickSpeedFileSmb(server: SmbServer): Pair<String, Long>? {
+        return pool.with(server) { conn ->
+            bfsSpeedFile(server.roots.map { it.path }) { dir ->
+                conn.list(dir).map { SpeedItem(it.name, it.isDirectory, it.sizeBytes) }
+            }
+        }
+    }
+
+    private fun pickSpeedFileDav(server: SmbServer): Pair<String, Long>? {
+        return WebDavStorage(server).use { dav ->
+            bfsSpeedFile(server.roots.map { it.path }) { dir ->
+                dav.list(dir).map { SpeedItem(it.name, it.isDirectory, it.sizeBytes) }
+            }
+        }
+    }
+
+    /**
+     * 泛型 BFS：[listDir] 把某目录列成 [SpeedItem]，向下探找第一个够大的视频文件。
+     * 用 [kotlin.collections.ArrayDeque] 当队列；每层只处理前 [SPEED_MAX_LISTED] 项，
+     * 保证"点一下测试"不会跑成全库扫描。
+     */
+    private fun bfsSpeedFile(
+        rootPaths: List<String>,
+        listDir: (String) -> List<SpeedItem>,
+    ): Pair<String, Long>? {
+        // 队列元素：(当前目录, 深度)；0 = 根
+        val queue = ArrayDeque<Pair<String, Int>>()
+        rootPaths.forEach { queue.addLast(it to 0) }
+        while (queue.isNotEmpty()) {
+            val (dir, depth) = queue.removeFirst()
+            val items = runCatching { listDir(dir) }.getOrNull() ?: continue
+            // 本层里的视频文件。
+            // 门槛故意放得很松：很多 WebDAV 服务器（QNAP / Synology）的 PROPFIND
+            // 不返回 getcontentlength，列目录拿到的 sizeBytes 全是 0。若按 8MB 硬门槛，
+            // 这些共享会「一个都选不出」→ 测速永远显示「没有足够大的文件」。
+            // 所以 size==0（未知）的文件照样放行；已知 < 1MB 的残片才排除。
+            // 真正"够不够长"交给读取端：读不到 8MB 就按实际读到的算，够用即可。
+            val candidates = items.filter {
+                !it.isDirectory &&
+                    it.name.substringAfterLast('.', "").lowercase() in FilenameParser.VIDEO_EXTENSIONS &&
+                    (it.sizeBytes == 0L || it.sizeBytes >= SPEED_MIN_FILE_BYTES)
+            }
+            if (candidates.isNotEmpty()) {
+                // size 未知的（全 0）时 maxBy 无所谓，取任意一条能读的路径即可
+                val top = candidates.maxBy { it.sizeBytes }
+                return joinPath(dir, top.name) to top.sizeBytes
+            }
+            // 没有合适文件且还能再下探：把子目录入队（每层只取前 N 个，控制请求数）
+            if (depth < SPEED_MAX_DEPTH - 1) {
+                items.filter { it.isDirectory }.take(SPEED_MAX_LISTED)
+                    .forEach { queue.addLast(joinPath(dir, it.name) to (depth + 1)) }
+            }
+        }
+        return null
+    }
+
+    /** 列目录用的最小公共结构：BFS 只需要这三个字段，SMB 与 WebDAV 的列目录结果都映射到它 */
+    private data class SpeedItem(
+        val name: String,
+        val isDirectory: Boolean,
+        val sizeBytes: Long,
+    )
+
+    /** 拼接共享内相对路径：根路径可能为空（共享根直接放文件），避免多出一个斜杠 */
+    private fun joinPath(dir: String, name: String): String {
+        val base = dir.trim('/')
+        return if (base.isEmpty()) name else "$base/$name"
+    }
+
+    override suspend fun browse(server: SmbServer, path: String): Result<List<SmbEntry>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                when (server.protocol) {
+                    StorageProtocol.SMB -> pool.with(server) { conn -> conn.list(path) }
+                    // 引导页的目录选择对两种协议共用：统一成 SmbEntry（只是字段容器）
+                    StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
+                        dav.list(path).map {
+                            SmbEntry(
+                                name = it.name,
+                                isDirectory = it.isDirectory,
+                                sizeBytes = it.sizeBytes,
+                                modifiedAt = it.modifiedAt,
+                                createdAt = it.createdAt,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+    override suspend fun saveServer(server: SmbServer) = withContext(Dispatchers.IO) {
+        val list = _servers.value.filterNot { it.id == server.id } + server
+        _servers.value = list.sortedBy { it.name }
+        // 用户重新保存过该服务器（通常就是来重填密码的），原密文可以安全替换
+        passwordNeedsRefill -= server.id
+        persistServers()
+        // 连接参数可能变了，旧连接作废
+        pool.invalidate(server.id)
+    }
+
+    override suspend fun deleteServer(id: String) = withContext(Dispatchers.IO) {
+        // 下面会不可逆地裁剪媒体库与播放记录，先各留一份备份（与 scan() 一致）
+        libraryStore.backup()
+        playbackStore.backup()
+        trackPrefStore.backup()
+        passwordNeedsRefill -= id
+        _servers.value = _servers.value.filterNot { it.id == id }
+        persistServers()
+
+        // 该服务器的条目一并下架，否则首页会出现点不开的幽灵卡片。
+        //
+        // 注意是「裁剪文件」而不是「整条过滤」：同一个条目可能同时有 A、B 两台服务器的
+        // 文件（同一部剧分两次下载/两台 NAS 各放几季）。以前只要有一个文件在别的服务器上
+        // 就整条保留，于是那些指向已删服务器的集还留在详情页里，点播放必然「找不到文件」。
+        val remaining = _library.value.entries.mapNotNull { entry ->
+            val kept = entry.files.filterNot { it.serverId == id }
+            when {
+                kept.isEmpty() -> null                       // 整条都属于这台服务器
+                kept.size == entry.files.size -> entry        // 与这台服务器无关
+                else -> entry.copy(files = kept)
+            }
+        }
+
+        // 被裁掉的文件对应的播放记录也要清：entryId 还在，但 fileId 已经不存在了，
+        // 详情页会显示「继续观看」却找不到那一集
+        val aliveEntryIds = remaining.mapTo(HashSet()) { it.id }
+        val aliveFileIds = remaining.flatMapTo(HashSet()) { e -> e.files.map { it.id } }
+        val prunedPlayback = _playback.value.filter { rec ->
+            rec.entryId in aliveEntryIds && rec.fileId in aliveFileIds
+        }
+
+        publishLibrary(remaining)
+        _playback.value = prunedPlayback
+        _trackPrefs.value = _trackPrefs.value.filter { it.fileId in aliveFileIds }
+        saveLibrary()
+        savePlayback()
+        saveTrackPrefs()
+        pool.invalidate(id)
+    }
+
+    // ---------------- 设置 ----------------
+
+    /**
+     * 改设置。
+     *
+     * 整段（读 → 变换 → 写盘）必须串行：设置页和播放器都会改设置（切换解码器、字幕样式），
+     * 并发时「读-改-写」会丢更新，还会出现「旧快照后写盘」把新值盖回去。
+     * 设置改动频率极低，用互斥锁的代价可以忽略。
+     */
+    override suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        withContext(Dispatchers.IO) {
+            settingsMutex.withLock {
+                val next = transform(_settings.value)
+                _settings.value = next
+                settingsStore.write(AppSettings.serializer(), next)
+            }
+        }
+    }
+
+    // ---------------- 扫描 ----------------
+
+    override suspend fun scan() {
+        if (!scanMutex.tryLock()) return
+        try {
+            val servers = _servers.value
+            if (servers.isEmpty()) {
+                _scanJob.value = JobState(JobStatus.Failed, error = "尚未添加 NAS 服务器")
+                return
+            }
+            // 2.1.89 起服务器可以单独停用（同一台 NAS 只留 SMB 或只留 WebDAV）。
+            // 扫描是「整表重建」：全部停用时 Scanner 一个目录都不遍历，结果就是空库，
+            // 写盘会把媒体库和刮削结果一起抹掉。这里必须中止，而不是让它「成功」清空。
+            if (servers.none { it.enabled }) {
+                _scanJob.value = JobState(
+                    JobStatus.Failed,
+                    error = "所有服务器都已停用，扫描会清空媒体库，已中止。请先启用至少一个服务器。",
+                )
+                return
+            }
+
+            _scanJob.value = JobState(JobStatus.Running, "正在连接服务器…")
+            val previous = _library.value.entries
+            // 用「共享文件」而不是 id 来认领上一轮的刮削结果：文件路径是稳定的，
+            // 而 id 依赖归并结果（季数、命名写法一变，历史实现算出的 id 就会漂移）
+            val previousByFile = HashMap<String, LibraryEntry>()
+            for (old in previous) for (f in old.files) previousByFile[f.id] = old
+            // 按 id 建索引：下面每个新条目都要回查旧条目，线性扫整库是 O(F×P)
+            val previousById = previous.associateBy { it.id }
+
+            val result = Scanner(pool).scan(servers, _settings.value) { p ->
+                _scanJob.value = JobState(
+                    status = JobStatus.Running,
+                    message = "扫描中：${p.currentPath.takeLast(48)}",
+                    current = p.scanned,
+                    total = 0,
+                )
+            }
+            // 扫描是整表重建；刮削结果必须继承下来，否则每扫一次海报就全掉，
+            // 又得重刮——网络不稳时就会永远停在「只刮到一部分」的状态
+            val fresh = result.entries.map { entry ->
+                // 一个 bucket 可能同时与多条旧条目有交集（归并规则变了），取交集最多的那条
+                val oldId = entry.files.mapNotNull { previousByFile[it.id] }
+                    .groupingBy { it.id }.eachCount()
+                    .maxByOrNull { it.value }?.key
+                entry.inheritScrape(oldId?.let { previousById[it] })
+            }
+
+            // 到这里为止，「整库重建」还是不可逆的：下面一写盘，上一份媒体库（含全部
+            // 刮削结果）就没了。所以先做两件事。
+            //
+            // 1) 整库清零时不动旧库。启动时会自动扫一次（autoScanOnStart），
+            //    NAS 没连上 / 共享名填错 / 权限变了的时候，扫描会「成功」地返回 0 条，
+            //    于是在启动瞬间把用户攒了几百部的库覆盖成空——重启一次库就空了，
+            //    正是这个原因。读不到东西该报错，不该当成「用户把片子删光了」。
+            // 首次扫描（previous 为空）时也必须拦住：NAS 临时不可达会把库写成空的，
+            // 界面却显示「扫描完成：0 部」，用户分不清是失败还是真的没片子。
+            if (fresh.isEmpty()) {
+                _scanJob.value = JobState(
+                    status = JobStatus.Failed,
+                    error = buildString {
+                        append("这次扫描一个视频都没读到")
+                        if (result.failedDirs > 0) append("（${result.failedDirs} 个目录读取失败）")
+                        if (previous.isNotEmpty()) {
+                            append("，已保留上一次的媒体库")
+                        } else {
+                            append("，媒体库保持为空（暂无可保留的旧数据）")
+                        }
+                        append("。请确认 NAS 在线、共享名与媒体库根目录是否正确。")
+                    },
+                )
+                return
+            }
+
+            // 2) 有目录读失败时做增量合并：这次没见到的旧条目原样留着。
+            //    「网络抖一下，库里少一半」和「真的删了几部片」在扫描结果里长得一模一样，
+            //    而前者是可恢复的、后者下次干净扫描就能收敛——所以宁可多留一次。
+            val entries = if (result.failedDirs > 0) {
+                val seen = fresh.flatMapTo(HashSet()) { e -> e.files.map { it.id } }
+                // fresh.none { it.id == old.id } 是 O(F×P)，换成一次建索引的 O(1) 查找
+                val freshIds = fresh.mapTo(HashSet()) { it.id }
+                val kept = previous.filter { old ->
+                    old.id !in freshIds && old.files.none { it.id in seen }
+                }
+                if (kept.isNotEmpty()) {
+                    Log.w(TAG, "${result.failedDirs} 个目录读取失败，保留 ${kept.size} 条上次扫描的条目")
+                }
+                (fresh + kept).sortedByDescending { it.addedAt }
+            } else {
+                fresh
+            }
+
+            // 强制合并：扫描阶段按文件名归一化分桶，同名不同写法（蓝色星球 vs 蓝色星球2、
+            // 前缀带不带季号）会被拆成多条。这里按「同 TMDB id 优先、归一化剧名兜底」
+            // 把同一部剧收拢回一条，再走 remapPlayback 把播放记录按文件路径挂回。
+            val mergedEntries = mergeEntries(entries)
+
+            libraryStore.backup()
+            publishLibrary(mergedEntries)
+            saveLibrary()
+            remapPlayback(mergedEntries)
+            remapTrackPrefs(mergedEntries)
+
+            val scraped = mergedEntries.count { it.scraped }
+            _scanJob.value = JobState(
+                status = JobStatus.Done,
+                message = buildString {
+                    append("扫描完成：${entries.size} 部（已刮削 $scraped）")
+                    // 目录读失败必须说出来：以前静默跳过，用户只看到「片子少了」
+                    if (result.failedDirs > 0) {
+                        append("；${result.failedDirs} 个目录读取失败，结果可能不完整（已保留上次的结果）")
+                    }
+                },
+            )
+
+            if (_settings.value.autoScrapeAfterScan && entries.isNotEmpty()) {
+                scrapeAll(force = false)
+            }
+        } catch (e: CancellationException) {
+            // 用户点「停止扫描」触发的取消不是失败：置 Idle 而不是 Failed，
+            // 否则首页空库分支会把「扫描失败」四个字甩给用户，像出了故障。
+            // 这里也不写盘（取消发生在 backup/saveLibrary 之前），媒体库保持不变。
+            _scanJob.value = JobState(JobStatus.Idle, message = "扫描已停止")
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "扫描失败", e)
+            _scanJob.value = JobState(JobStatus.Failed, error = e.message ?: "扫描失败")
+        } finally {
+            scanMutex.unlock()
+        }
+    }
+
+    // ---------------- 刮削 ----------------
+
+    override suspend fun scrapeAll(force: Boolean) {
+        if (!scrapeMutex.tryLock()) return
+        try {
+            // 每轮开始先清掉上一轮的原因，避免清单里混着已经刮成功的旧条目
+            _scrapeFailures.value = emptyMap()
+            // 前置自检：源码包不再内置 TMDB 凭证，没填 Key 时 tmdbGet 连请求都不发，
+            // 整库空跑一遍只会报「检查网络」。这里直接给出可行动的提示。
+            if (!TmdbSource.hasCredentials(_settings.value)) {
+                _scrapeJob.value = JobState(
+                    JobStatus.Failed,
+                    error = "未配置 TMDB API Key：请到「设置 → 刮削」填写 TMDB API Key 或读访问令牌",
+                )
+                return
+            }
+
+            // 手动锁定匹配的条目跳过：它们的元数据由用户决定，force 也不该覆盖
+            val targets = _library.value.entries.filter { (force || !it.scraped) && !it.matchLocked }
+            if (targets.isEmpty()) {
+                _scrapeJob.value = JobState(JobStatus.Done, "全部条目已刮削")
+                return
+            }
+
+            _scrapeJob.value = JobState(JobStatus.Running, "准备刮削…", 0, targets.size)
+            val scraper = Scraper(_settings.value)
+            val done = AtomicInteger(0)
+            val merged = ConcurrentHashMap<String, LibraryEntry>()
+            // 成功判据用「时间戳是否被本次刷新」。不能看 `it.scraped`（= scrapedAt > 0）：
+            // force 刮削的目标本来就全都刮过一遍，于是成功数恒等于总数——断网时界面也报
+            // 「成功 200/200」，401/429 的失败原因分支永远进不去。
+            val startedAt = System.currentTimeMillis()
+
+            coroutineScope {
+                val semaphore = Semaphore(MAX_SCRAPE_CONCURRENCY)
+                targets.map { entry ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            // 取消后别再领新条目：scraper.scrape 里每条都会在最外层重新抛取消，
+                            // 但「已刮过 / 未启用刮削」的条目会直通返回，如果不在这里拦一下，
+                            // 它们仍会被计数、刷新进度，取消看起来要等整库跑完才生效。
+                            ensureActive()
+                            val result = runCatchingCancellable { scraper.scrape(entry) }
+                                .getOrElse { entry }
+                            merged[entry.id] = result
+                            val n = done.incrementAndGet()
+                            _scrapeJob.value = JobState(
+                                status = JobStatus.Running,
+                                message = "刮削中：${result.displayTitle}",
+                                current = n,
+                                total = targets.size,
+                            )
+                            // 批量落盘：整库 JSON 序列化 + fsync 很贵，5 条一次过密。
+                            // 结束时还有一次 mergeAndSave 兜底，不会丢最后不足一批的结果。
+                            if (n % SAVE_BATCH == 0) mergeAndSave(merged)
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            mergeAndSave(merged)
+            // 强制合并：刮削刚写回的 TMDB id 让「已识别为同一部作品」的条目可以按 id 收拢
+            // （前缀不一致的蓝色星球 / 蓝色星球2 此时已各有 tmdbId，id 相同则并、不同则靠剧名兜底）。
+            // 全库过一遍再落盘，并把播放记录按文件路径重新挂回（合并后条目 id 会变）。
+            val fullMerged = mergeEntries(_library.value.entries)
+            publishLibrary(fullMerged)
+            saveLibrary()
+            remapPlayback(fullMerged)
+            remapTrackPrefs(fullMerged)
+            // 只有 applyResult 会刷新 scrapedAt，而它只在「真的拿到了元数据」时被调用；
+            // 所有失败路径都原样返回 entry，时间戳保持上一轮的值
+            val success = merged.values.count { it.scrapedAt >= startedAt }
+            // 失败原因一律从「每条自己的 failures」聚合，不再读 TmdbSource.lastError()。
+            // 后者是 3 个并发协程共享的字段，任意一次 2xx 都会把它清成 null，
+            // 于是全军覆没时只剩「检查网络」这种没有指向的兜底话术。
+            val reasons = targets.mapNotNull { scraper.failures[it.id] }
+            // 逐条原因留给「未命中清单」显示：汇总只报 top 类别，看不出 429 /
+            // 详情失败 / 搜不到 各自占多少，排障时一直靠猜
+            _scrapeFailures.value = scraper.failures.toMap()
+            // 真实失败数 = 目标数 − 成功数。不能用 top.value 当失败数：
+            // reason 里带着片名（「TMDB 搜不到「xxx」」），每部片自成一组，
+            // top.value 恒为 1 —— 209 条失败会被显示成「未命中 1 条」。
+            val failed = (targets.size - success).coerceAtLeast(0)
+            // 按「原因类别」分组，把片名等动态部分抹掉，才能统计出最主要的那类问题
+            val top = reasons.groupingBy { reasonCategory(it) }.eachCount()
+                .maxByOrNull { it.value }
+            _scrapeJob.value = if (success == 0) {
+                JobState(
+                    JobStatus.Failed,
+                    error = "没有条目刮削成功" + when {
+                        top != null -> "：$failed 条失败，主要因为「${top.key}」（可到设置 → 刮削 → 网络诊断进一步确认）"
+                        else -> "：$failed 条失败（可到设置 → 刮削 → 网络诊断进一步确认）"
+                    },
+                )
+            } else {
+                JobState(
+                    JobStatus.Done,
+                    message = buildString {
+                        append("刮削完成：成功 $success / ${targets.size}")
+                        if (failed > 0) {
+                            append("；失败 $failed 条")
+                            if (top != null) append("，主要因为「${top.key}」")
+                        }
+                    },
+                )
+            }
+        } catch (e: CancellationException) {
+            _scrapeJob.value = JobState(JobStatus.Failed, error = "刮削已取消")
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "刮削失败", e)
+            _scrapeJob.value = JobState(JobStatus.Failed, error = e.message ?: "刮削失败")
+        } finally {
+            scrapeMutex.unlock()
+        }
+    }
+
+    override suspend fun scrapeOne(entryId: String) = withContext(Dispatchers.IO) {
+        val entry = entry(entryId) ?: return@withContext
+        val scraper = Scraper(_settings.value)
+        val result = runCatchingCancellable { scraper.scrape(entry) }.getOrElse { entry }
+        // 单条重刮也要同步清单里的原因：成功了就抹掉，失败了换成新的
+        _scrapeFailures.update { old ->
+            val next = old.toMutableMap()
+            val reason = scraper.failures[entryId]
+            if (reason == null) next.remove(entryId) else next[entryId] = reason
+            next
+        }
+        val merged = ConcurrentHashMap<String, LibraryEntry>().apply { put(entryId, result) }
+        mergeAndSave(merged)
+    }
+
+    override suspend fun clearScraped() = withContext(Dispatchers.IO) {
+        val cleared = _library.value.entries.map { entry ->
+            // 手动锁定过匹配的条目是用户亲手纠正的结果，不清：一旦清空，重新刮削
+            // 只会又刮回那个错配，用户白纠正一次
+            if (entry.matchLocked) entry else entry.copy(
+                title = null, originalTitle = null, overview = null, rating = null,
+                posterUrl = null, backdropUrl = null, genres = emptyList(), tags = emptyList(),
+                cast = emptyList(),
+                seasonOverviews = emptyMap(), seasonPosters = emptyMap(),
+                files = entry.files.map {
+                    it.copy(episodeTitle = null, episodeOverview = null, stillUrl = null, rating = null)
+                },
+                scrapedAt = 0L, scrapeSource = null,
+            )
+        }
+        publishLibrary(cleared)
+        saveLibrary()
+        _scrapeFailures.value = emptyMap()
+        _scrapeJob.value = JobState(JobStatus.Idle, "已清除刮削结果")
+    }
+
+    override suspend fun lockMatch(entryId: String, hit: ScrapeHit?): LibraryEntry? =
+        withContext(Dispatchers.IO) {
+            val entry = entry(entryId) ?: return@withContext null
+            if (hit == null) {
+                // 没有候选可选（比如网络诊断全挂）：只解除旧的锁定，回到自动刮削
+                val unlocked = entry.copy(matchLocked = false)
+                mergeAndSave(mapOf(unlocked.id to unlocked))
+                return@withContext unlocked
+            }
+            val scraper = Scraper(_settings.value)
+            val result = runCatchingCancellable { scraper.lockTo(entry, hit) }.getOrElse {
+                // 详情拉不下来也保留锁定意图，不让自动刮削再把它冲掉
+                entry.copy(matchLocked = true)
+            }
+            mergeAndSave(mapOf(result.id to result))
+            result
+        }
+
+    override suspend fun unlockMatch(entryId: String) = withContext(Dispatchers.IO) {
+        val entry = entry(entryId) ?: return@withContext
+        mergeAndSave(mapOf(entry.id to entry.copy(matchLocked = false)))
+    }
+
+    override suspend fun matchCandidates(entryId: String): List<ScrapeHit> = withContext(Dispatchers.IO) {
+        val entry = entry(entryId) ?: return@withContext emptyList()
+        Scraper(_settings.value).searchCandidates(entry)
+    }
+
+    override suspend fun searchHits(entryId: String, keyword: String): List<ScrapeHit> =
+        withContext(Dispatchers.IO) {
+            val entry = entry(entryId)
+                ?: return@withContext emptyList()
+            Scraper(_settings.value).searchHits(entry, keyword)
+        }
+
+    private fun mergeAndSave(merged: Map<String, LibraryEntry>) {
+        if (merged.isEmpty()) return
+        _library.update { snapshot ->
+            snapshot.copy(
+                entries = snapshot.entries.map { merged[it.id] ?: it }
+                    .sortedByDescending { it.addedAt },
+            )
+        }
+        saveLibrary()
+    }
+
+    /**
+     * 把带片名的失败原因归成类别，供任务栏聚合。
+     *
+     * 「TMDB 搜不到「Resident Evil 2026 AMZN KyoGo」」每部片都不一样，
+     * 直接按整串分组，209 条失败会散成 209 组、top.value=1，
+     * 用户看到「未命中 1 条」根本不知道有 208 条也挂了。
+     */
+    private fun reasonCategory(reason: String): String = when {
+        reason.startsWith("网络/凭证问题") -> "网络/凭证问题"
+        reason.startsWith("TMDB 搜不到") -> "TMDB 搜不到（片名/命名问题）"
+        reason.startsWith("详情拉取失败") -> "TMDB 详情拉取失败"
+        reason.startsWith("TMDB 命中") -> "TMDB 命中但无海报或评分"
+        else -> reason.substringBefore('（').substringBefore('「').trim()
+    }
+
+    /**
+     * 把播放记录挂回「当前这条 id」上。
+     *
+     * 条目 id 由归一化剧名算出，正常情况下扫一百次都不变；但归并规则收敛（同名不同剧被拆开）
+     * 或用户改了目录名时确实会变。文件路径是稳定的，所以按 fileId 找归属最可靠——
+     * 找不到归属且条目也没了，说明文件真的不在库里了，这条记录才作废。
+     */
+    private fun remapPlayback(entries: List<LibraryEntry>) {
+        val owner = HashMap<String, String>()
+        for (e in entries) for (f in e.files) owner[f.id] = e.id
+        val entryIds = entries.mapTo(HashSet()) { it.id }
+        val current = _playback.value
+        val next = current.mapNotNull { rec ->
+            val newEntryId = owner[rec.fileId]
+            when {
+                newEntryId != null && newEntryId != rec.entryId -> rec.copy(entryId = newEntryId)
+                newEntryId != null -> rec
+                // 文件这次没读到（目录临时不可用），条目还在：先留着，下次扫描再对
+                rec.entryId in entryIds -> rec
+                else -> null
+            }
+        }
+        if (next != current) {
+            _playback.value = next
+            savePlayback()
+        }
+    }
+
+    /** 轨道偏好只按 fileId 存：文件没了偏好跟着作废，条目 id 变化不影响它。 */
+    private fun remapTrackPrefs(entries: List<LibraryEntry>) {
+        val aliveFileIds = entries.flatMapTo(HashSet()) { e -> e.files.map { it.id } }
+        val current = _trackPrefs.value
+        val next = current.filter { it.fileId in aliveFileIds }
+        if (next != current) {
+            _trackPrefs.value = next
+            saveTrackPrefs()
+        }
+    }
+
+    /**
+     * 把上一轮同一 id 条目的刮削结果继承到新条目上。
+     *
+     * 扫描只回答「有哪些文件」，标题/海报/评分来自网络。不继承的话每次扫描都会把
+     * 已刮削的结果清空再重刮——网络抖动或有几条搜不到时，用户看到的就是
+     * 「一部分有海报、一部分没有」反复横跳。
+     */
+    private fun LibraryEntry.inheritScrape(old: LibraryEntry?): LibraryEntry {
+        if (old == null || !old.scraped) return this
+        val oldFiles = old.files.associateBy { it.id }
+        return copy(
+            title = old.title,
+            originalTitle = old.originalTitle,
+            overview = old.overview,
+            rating = old.rating,
+            posterUrl = old.posterUrl,
+            backdropUrl = old.backdropUrl,
+            genres = old.genres,
+            tags = old.tags,
+            cast = old.cast,
+            runtimeMin = old.runtimeMin,
+            tmdbId = old.tmdbId,
+            imdbId = old.imdbId,
+            doubanId = old.doubanId,
+            seasonOverviews = old.seasonOverviews,
+            seasonPosters = old.seasonPosters,
+            scrapedAt = old.scrapedAt,
+            scrapeSource = old.scrapeSource,
+            // 系列名/总集数/每季集数也是刮削产物，必须一并继承。
+            // 之前漏了这四项：autoScanOnStart 每次启动都重扫一遍，扫描只重建文件列表，
+            // 于是 franchise 被清成 null（「系列」页整页空）、totalEpisodes/每季集数退化，
+            // 手动匹配的 matchLocked 也被清掉 → 下次自动刮削又把错配刮回来。
+            franchise = old.franchise,
+            totalEpisodes = old.totalEpisodes,
+            seasonEpisodeCounts = old.seasonEpisodeCounts,
+            matchLocked = old.matchLocked,
+            // 文件列表是这次重新枚举的，只把文件级的刮削信息按 id 贴回去
+            files = files.map { f ->
+                val o = oldFiles[f.id] ?: return@map f
+                f.copy(
+                    episodeTitle = o.episodeTitle,
+                    episodeOverview = o.episodeOverview,
+                    stillUrl = o.stillUrl,
+                    rating = o.rating,
+                )
+            },
+        )
+    }
+
+    /**
+     * 落库。
+     *
+     * 必须经 [SaveGate]：`scrapeAll` 有 3 个并发协程、每 5 条调一次 `mergeAndSave`，
+     * 每次都会起一个独立的写盘任务。若它们各自 `write`，后拿到锁的那个未必是更新的快照
+     * ——协程 A 取到 30 条的旧快照、B 取到 55 条的新快照，B 先写、A 后写，磁盘上就只剩
+     * 30 条。用户看到的现象是「刮了一晚上，重启少一半海报」。
+     */
+    private fun saveLibrary() {
+        // 取快照和领版本号必须在同一个临界区里：先取快照、后领号的话，
+        // 中间可能插进另一份更新的快照并拿到更小的号，于是「旧数据带着更大的版本号」
+        // 写进去，把新的覆盖掉
+        val (entries, version) = synchronized(saveLock) {
+            _library.value.entries to libraryGate.next()
+        }
+        scope.launch(Dispatchers.IO) {
+            // 返回 false 只代表「这次真的写失败了」，磁盘上仍是旧内容；版本号没推进，
+            // 下一次任意保存都会把最新整份快照补上。这里留痕，便于从日志看出重启回退的根因。
+            val ok = libraryGate.write(version) { libraryStore.write(entriesSerializer, entries) }
+            if (!ok) Log.w(TAG, "媒体库落盘失败（版本 $version），下次保存会重试")
+        }
+    }
+
+    private fun savePlayback() {
+        val (list, version) = synchronized(saveLock) {
+            _playback.value to playbackGate.next()
+        }
+        scope.launch(Dispatchers.IO) {
+            val ok = playbackGate.write(version) { playbackStore.write(playbackSerializer, list) }
+            if (!ok) Log.w(TAG, "播放记录落盘失败（版本 $version），下次保存会重试")
+        }
+    }
+
+    private fun saveTrackPrefs() {
+        val (list, version) = synchronized(saveLock) {
+            _trackPrefs.value to trackPrefGate.next()
+        }
+        scope.launch(Dispatchers.IO) {
+            val ok = trackPrefGate.write(version) { trackPrefStore.write(trackPrefSerializer, list) }
+            if (!ok) Log.w(TAG, "音轨偏好落盘失败（版本 $version），下次保存会重试")
+        }
+    }
+
+    // ---------------- 查询 ----------------
+
+    override fun homeRows(): List<Row> {
+        val entries = _library.value.entries
+        val records = _playback.value.associateBy { it.entryId }
+
+        val rows = ArrayList<Row>()
+
+        // 继续播放：只看「看了但没看完」的，无记录则整行隐藏
+        val continueItems = entries.mapNotNull { entry ->
+            val record = records[entry.id] ?: return@mapNotNull null
+            if (record.finished || record.positionMs < 10_000L) return@mapNotNull null
+            entry to record
+        }.sortedByDescending { it.second.updatedAt }
+            .take(12)
+            .map { (entry, record) -> entry.toSummary(record) }
+
+        if (continueItems.isNotEmpty()) {
+            rows += Row(
+                id = ROW_CONTINUE,
+                title = "继续播放",
+                cardType = CardType.Wide,
+                items = continueItems,
+            )
+        }
+
+        // 五个类型行，空则隐藏。
+        // 归类用 effectiveKind：刮削到的类型标签（动漫/纪录片/综艺）优先于扫描时按目录猜的类型。
+        // 原本每个类型各跑一次「全表 filter + 全表排序」，共 5 次 O(n log n)；
+        // 改为一次遍历分桶，再只对各桶排序。结果顺序、截取条数与原来完全一致。
+        val byKind = HashMap<MediaKind, MutableList<LibraryEntry>>()
+        for (e in entries) {
+            if (e.effectiveKind !in HOME_KINDS) continue
+            byKind.getOrPut(e.effectiveKind) { ArrayList() } += e
+        }
+        for (kind in HOME_KINDS) {
+            val items = byKind[kind]
+                ?.sortedByDescending { it.addedAt }
+                ?.take(16)
+                ?.map { it.toSummary(records[it.id]) }
+                .orEmpty()
+            if (items.isNotEmpty()) {
+                rows += Row(
+                    id = kind.name.lowercase(),
+                    title = kind.label,
+                    cardType = CardType.Poster,
+                    items = items,
+                )
+            }
+        }
+
+        return rows
+    }
+
+    override fun titlesOf(kind: MediaKind): List<LibraryEntry> =
+        _library.value.entries
+            .filter { it.effectiveKind == kind }
+            .sortedByDescending { it.addedAt }
+
+    override fun titlesOfGenre(genre: String, moviesOnly: Boolean): List<LibraryEntry> {
+        val key = genre.trim()
+        if (key.isEmpty()) return emptyList()
+        return _library.value.entries
+            .filter { groupOf(it) == moviesOnly }
+            .filter { entry -> entry.genres.any { it.equals(key, ignoreCase = true) } }
+            .sortedByDescending { it.addedAt }
+    }
+
+    override fun titlesOfCast(name: String, moviesOnly: Boolean): List<LibraryEntry> {
+        val key = name.trim()
+        if (key.isEmpty()) return emptyList()
+        return _library.value.entries
+            .filter { groupOf(it) == moviesOnly }
+            .filter { entry -> entry.cast.any { it.name.equals(key, ignoreCase = true) } }
+            .sortedByDescending { it.addedAt }
+    }
+
+    /** 电影 / 剧集两个互不相通的分组；[moviesOnly] 语义的单参数版本 */
+    private fun groupOf(entry: LibraryEntry): Boolean = entry.kind == MediaKind.MOVIE
+
+    override fun franchises(): List<Franchise> =
+        _library.value.entries
+            .filter { it.kind == MediaKind.MOVIE }
+            .filter { it.franchise?.trim()?.isNotEmpty() == true }
+            .groupBy { it.franchise!!.trim() }
+            .map { (name, entries) ->
+                Franchise(
+                    name = name,
+                    count = entries.size,
+                    // 代表海报：该系列里最近添加、且有海报的那一部
+                    posterUrl = entries.sortedByDescending { it.addedAt }
+                        .firstOrNull { it.posterUrl != null }?.posterUrl,
+                )
+            }
+            .sortedBy { it.name }
+
+    override fun titlesOfFranchise(name: String): List<LibraryEntry> {
+        val key = name.trim()
+        if (key.isEmpty()) return emptyList()
+        // 排序键优先级：故事线序号 > 上映年 > 片名尾编号 > 片名字典序。
+        //
+        // ① 故事线序号（最高）：星球大战这种按「Episode I…IX」排剧情线的系列，中文副标题
+        //    （幽灵的威胁 / 帝国反击战）不带数字、按上映年或字典序都排不对，只能读英文原名
+        //    里的集序（I~IX）。普通系列（异形 / 哈利波特 / 复联）没有 Episode 编号，
+        //    全部取 null，自然退化到下面几条，现状不变。
+        // ② 上映年：主流系列跨上映年，年升序天然给对。没刮到（null）排最后。
+        // ③ 片名尾编号的**数值**（2 < 10，不是字典序）。
+        // ④ 片名字典序兜底。
+        val nullsLast = Comparator<LibraryEntry> { a, b ->
+            val sa = a.storyLineNumber
+            val sb = b.storyLineNumber
+            when {
+                sa == sb -> 0
+                sa == null -> 1
+                sb == null -> -1
+                else -> sa.compareTo(sb)
+            }
+        }
+        val yearLast = Comparator<LibraryEntry> { a, b ->
+            when {
+                a.year == b.year -> 0
+                a.year == null -> 1
+                b.year == null -> -1
+                else -> a.year.compareTo(b.year)
+            }
+        }
+        return _library.value.entries
+            .filter { it.kind == MediaKind.MOVIE }
+            .filter { it.franchise?.equals(key, ignoreCase = true) == true }
+            .sortedWith(
+                nullsLast
+                    .thenComparing(yearLast)
+                    .thenComparing { a, b -> a.displayTitle.trailingNumber().compareTo(b.displayTitle.trailingNumber()) }
+                    .thenComparing(Comparator.comparing { e: LibraryEntry -> e.displayTitle })
+            )
+    }
+
+    /**
+     * 发布一份新的媒体库快照。
+     *
+     * 索引**先**于 StateFlow 更新：UI 收到通知后立刻点查（详情页、续播）时，
+     * 索引已经是新的，不会出现「列表里有、点进去找不到」的一瞬。
+     */
+    private fun publishLibrary(entries: List<LibraryEntry>) {
+        libraryIndex = indexEntriesById(entries)
+        _library.value = LibrarySnapshot(entries)
+    }
+
+    override fun entry(id: String): LibraryEntry? = libraryIndex[id]
+
+    override fun recordOf(entryId: String): PlaybackRecord? =
+        _playback.value.firstOrNull { it.entryId == entryId }
+
+    override fun resumeFile(entryId: String): MediaFile? {
+        val entry = entry(entryId) ?: return null
+        val record = recordOf(entryId) ?: return entry.primaryFile
+        return entry.files.firstOrNull { it.id == record.fileId } ?: entry.primaryFile
+    }
+
+    override fun saveProgress(entryId: String, file: MediaFile, positionMs: Long, durationMs: Long) {
+        // durationMs 允许为 0：TS / m2ts / 部分 ISO 没有容器时长，此时仍要保存位置，
+        // 否则续播与「继续播放」行对这类片源完全失效。
+        // PlaybackRecord.progress / finished 已按 duration<=0 兜底为 0 / false。
+        if (positionMs <= 0L) return
+        val record = PlaybackRecord(
+            entryId = entryId,
+            fileId = file.id,
+            // 时长为 0 时不能 coerceAtMost(0)，那会把位置压成 0
+            positionMs = if (durationMs > 0L) positionMs.coerceAtMost(durationMs) else positionMs,
+            durationMs = durationMs,
+            updatedAt = System.currentTimeMillis(),
+        )
+        val next = _playback.value.filterNot { it.entryId == entryId } + record
+        _playback.value = next
+        savePlayback()
+    }
+
+    override fun trackPrefOf(fileId: String): TrackPref? =
+        _trackPrefs.value.lastOrNull { it.fileId == fileId }
+
+    override fun saveTrackPref(fileId: String, audioLabel: String?, subtitleLabel: String?, subtitleOff: Boolean) {
+        // 同一文件只留一条：新的选择直接覆盖旧的
+        val pref = TrackPref(
+            fileId = fileId,
+            audioLabel = audioLabel,
+            subtitleLabel = subtitleLabel,
+            subtitleOff = subtitleOff,
+            updatedAt = System.currentTimeMillis(),
+        )
+        _trackPrefs.value = _trackPrefs.value.filterNot { it.fileId == fileId } + pref
+        saveTrackPrefs()
+    }
+
+    // ---- 直播（IPTV） ----
+
+    override suspend fun refreshIptv(tab: IptvTab): IptvResult {
+        // 收藏是纯本地栏目：不拉远端源，直接返回当前收藏列表。UI 切到收藏栏时
+        // 仍走 refreshIptv，这里短路掉，避免把收藏当 M3U 源去抓。
+        if (tab == IptvTab.FAVORITES) {
+            return IptvResult(channels = _liveFavorites.value)
+        }
+        val settings = _settings.value
+        // 内置源 + 该栏目的自定义源，一起拉、按频道 id 合并去重。
+        // 空 URL 过滤掉（设置里清空过源的情况）：IptvService 对空串直接返回 ERR_BAD_URL，
+        // 但仍会占一个并发位、白跑一次，这里干脆不发。
+        val urls = buildList {
+            val builtin = when (tab) {
+                IptvTab.DOMESTIC -> settings.liveDomesticUrl
+                IptvTab.WORLD -> settings.liveWorldUrl
+                IptvTab.FAVORITES -> ""
+            }
+            if (builtin.isNotBlank()) add(builtin)
+            settings.liveCustomSources
+                .asSequence()
+                .filter { it.domestic == (tab == IptvTab.DOMESTIC) }
+                .map { it.url.trim() }
+                .filter { it.isNotBlank() }
+                .forEach { add(it) }
+            // 内置源与自定义源地址相同时只拉一次：否则同一份 M3U 会被下载两遍、
+            // 解析两遍，频道还会在合并时被同一 id 去重，纯属白烧流量。
+        }.distinct()
+
+        if (urls.isEmpty()) {
+            // 没有可用源：清空对应栏目并如实报错，UI 显示「源拉取失败 / 换源」
+            when (tab) {
+                IptvTab.DOMESTIC -> _iptvDomestic.value = emptyList()
+                IptvTab.WORLD -> _iptvWorld.value = emptyList()
+                IptvTab.FAVORITES -> {}
+            }
+            return IptvResult(channels = emptyList(), error = IptvService.ERR_BAD_URL)
+        }
+
+        // 多源并发拉取：各源彼此独立，串行拉会让「内置 + 3 个自定义源」白等 4 倍时间。
+        // 单源失败不影响其它源——能拉到一个源就有内容可看。
+        val results: List<IptvResult> = coroutineScope {
+            urls.map { url -> async { iptvService.refresh(url) } }.awaitAll()
+        }
+
+        val merged = LinkedHashMap<String, LiveChannel>()
+        var anyStale = false
+        var lastOkFetchedAt = 0L
+        var anyOk = false
+        for (r in results) {
+            if (r.error == 0) anyOk = true
+            if (r.stale) anyStale = true
+            if (r.fetchedAt > lastOkFetchedAt) lastOkFetchedAt = r.fetchedAt
+            for (c in r.channels) merged.putIfAbsent(c.id, c)
+        }
+        val channels = merged.values.toList()
+
+        when (tab) {
+            IptvTab.DOMESTIC -> _iptvDomestic.value = channels
+            IptvTab.WORLD -> _iptvWorld.value = channels
+            IptvTab.FAVORITES -> {}
+        }
+
+        // 全部源都失败且一个频道都没拉到，才算「拉取失败」；只要有一个源成功就照常展示
+        val error = if (!anyOk && channels.isEmpty()) IptvService.ERR_NETWORK else 0
+        return IptvResult(
+            channels = channels,
+            stale = anyStale,
+            fetchedAt = lastOkFetchedAt,
+            error = error,
+        )
+    }
+
+    /**
+     * 切换某频道的收藏状态：已收藏则移除，未收藏则追加到末尾。
+     *
+     * 收藏存的是 [LiveChannel] 快照（自带 name/logo/url），按 [LiveChannel.id] 去重。
+     * 这样即便 M3U 源里某个台被下架，收藏的频道仍能靠快照直接起播。
+     */
+    override suspend fun toggleLiveFavorite(channel: LiveChannel): Boolean {
+        // 用 compareAndSet 循环做原子 CAS：「读 value → 算新值 → 写回」不是原子的，
+        // 快速连点时两次调用若都基于同一旧值会互相覆盖（一次加、一次删各算各的，
+        // 最终态取决于谁后写）。CAS 失败（期间有别的写入）就重读重试，保证不丢操作。
+        var current = _liveFavorites.value
+        var next: List<LiveChannel>
+        do {
+            next = if (current.any { it.id == channel.id }) {
+                current.filter { it.id != channel.id }
+            } else {
+                current + channel
+            }
+            if (_liveFavorites.compareAndSet(current, next)) break
+            current = _liveFavorites.value
+        } while (true)
+
+        val nowFavorite = next.any { it.id == channel.id }
+        // 落盘失败不影响内存态（下次启动会丢这一个收藏，但 App 不崩）
+        withContext(Dispatchers.IO) {
+            liveFavoritesStore.write(liveFavoritesSerializer, next)
+        }
+        return nowFavorite
+    }
+
+    override fun isLiveFavorite(id: String): Boolean = _liveFavorites.value.any { it.id == id }
+
+    /**
+     * 后台对这批频道做信号探测，结果渐进写进 [liveProbe]。
+     *
+     * 单飞：先取消上一批（重开页面 / 切栏目都会调），避免两批探测同时改同一张表、
+     * 也避免用户离开直播页后旧任务还在后台空转。
+     * 探测本身有 6 小时缓存，重复进入页面不会重探新鲜结果。
+     */
+    override fun startProbe(channels: List<LiveChannel>) {
+        probeJob?.cancel()
+        if (channels.isEmpty()) return
+        // 丢掉不属于当前栏目的历史结果：这张表整场会话只增不减，world 源上万台、
+        // 反复切源后会一直膨胀（每次 flush 还要整表复制），而旧栏目的结果再也用不上。
+        // 收藏栏不探测，那一栏的 id 自然不在 channels 里，会被一并裁掉——收藏栏本来
+        // 也不过按信号过滤。
+        val ids = channels.mapTo(HashSet(channels.size.coerceAtMost(16_384))) { it.id }
+        _liveProbe.update { old -> old.filterKeys { it in ids } }
+
+        probeJob = scope.launch {
+            // 探测结果动辄上千条：逐条 update 会让直播页对全表重过滤 + 整页重组上千次，
+            // 上千台的栏目在探测期间会明显卡顿。这里攒成小批（最长 ~250ms 刷一次）再推给 UI，
+            // 观感上仍是「随探随从列表消失」，但重组次数从「上千次」降到「几十次」。
+            val pendingProbe = HashMap<String, Boolean>()
+            val lastEmit = java.util.concurrent.atomic.AtomicLong(0L)
+            fun flush() {
+                val delta = synchronized(pendingProbe) {
+                    if (pendingProbe.isEmpty()) return
+                    pendingProbe.toMap().also { pendingProbe.clear() }
+                }
+                _liveProbe.update { it + delta }
+            }
+            try {
+                liveProbeService.run(channels) { id, alive ->
+                    // 多协程并发回调：pending/emit 都要同步；update 本身是原子 CAS
+                    synchronized(pendingProbe) { pendingProbe[id] = alive }
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmit.get() >= PROBE_UI_THROTTLE_MS) {
+                        lastEmit.set(now)
+                        flush()
+                    }
+                }
+            } finally {
+                // 正常结束 / 被取消都补一次，别把最后一批结果留在内存里
+                flush()
+            }
+        }
+    }
+
+    /** 停掉正在跑的探测（离开直播页时调，别再后台空转烧流量） */
+    override fun stopProbe() {
+        probeJob?.cancel()
+        probeJob = null
+    }
+
+    private companion object {
+        const val TAG = "ElevenTV"
+        /** 探测结果推给 UI 的最小间隔：攒批减少重组，又不至于让失效台「半天不消失」 */
+        const val PROBE_UI_THROTTLE_MS = 250L
+        const val MAX_SCRAPE_CONCURRENCY = 3
+        /** 刮削期间批量落盘间隔（条）；结束时另有一次无条件兜底写 */
+        const val SAVE_BATCH = 20
+        const val ROW_CONTINUE = "continue"
+
+        /** 测速读取量：8MB 够摊平首包抖动；太大会让用户干等好几秒 */
+        const val SPEED_SAMPLE_BYTES = 8L * 1024 * 1024
+        /** 参与测速的文件下限，低于这个量的文件读不出稳定带宽 */
+        const val SPEED_MIN_FILE_BYTES = SPEED_SAMPLE_BYTES
+        /** BFS 向下探的最深层数（0=根，1=根下子目录…）：够深但不至于跑成全库扫描 */
+        const val SPEED_MAX_DEPTH = 4
+        /** 每层最多处理的目录项：防巨型目录把「点一下测试」拖成几十秒 */
+        const val SPEED_MAX_LISTED = 50
+
+        // 纪录片分类已移除：扫描仍可能标 DOCUMENTARY，但 effectiveKind 把它们归入
+        // 「剧集」，首页与导航不再给「纪录片」留行/入口。
+        val HOME_KINDS = listOf(
+            MediaKind.MOVIE,
+            MediaKind.SERIES,
+            MediaKind.ANIME,
+            MediaKind.VARIETY,
+        )
+    }
+}
+
+/**
+ * 取片名尾部编号的数值，供「系列」内排序用（异形→异形2→异形3→异形4）。
+ *
+ * 末尾无数字（就是系列第一部，如「异形」「哈利波特」）返回 0，天然排在任何
+ * 带编号的续作前面。按**数值**比而非字典序，避免「10」排在「2」前面。
+ */
+private fun String.trailingNumber(): Int {
+    val m = TRAILING_NUMBER_REGEX.find(this) ?: return 0
+    return m.value.toIntOrNull() ?: 0
+}
+
+private val TRAILING_NUMBER_REGEX = Regex("\\d+$")

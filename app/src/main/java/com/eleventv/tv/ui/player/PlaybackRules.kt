@@ -1,0 +1,69 @@
+package com.eleventv.tv.ui.player
+
+import com.eleventv.tv.data.model.MediaFile
+
+/**
+ * 播放器的**纯判断**逻辑，不碰 ExoPlayer / Context / 仓库。
+ *
+ * ## 为什么单独抽出来
+ *
+ * 全项目单测覆盖了 data 层的纯逻辑，但播放器层是 0 条——因为 `PlayerState` 的构造
+ * 需要 `Context` + `ExoPlayer` + 具体仓库类，JVM 里起不来。于是「音轨偏好不恢复」
+ * 这类问题只能靠打包上电视试，改一次验一次，回退一次。
+ *
+ * 把「怎么判」从「怎么执行」里拆出来：这里只做纯函数判断，[PlayerState] 负责
+ * 把结果施加到播放器上。判断规则因此能被单测直接钉住，回归时立刻红灯。
+ *
+ * 真正彻底的做法是把播放器依赖收成窄接口（`PlayerDeps`），这里先做性价比最高的
+ * 那一步：本轮两条与「判断」相关的缺陷（音轨恢复时机、自动连播边界）都可测了。
+ */
+object PlaybackRules {
+
+    /**
+     * 自动连播的「下一集」。
+     *
+     * 当前文件不属于这个条目（重新扫描后 id 变了）时返回 `null`——**绝不能**退回
+     * 第 1 集：一次播放正常结束却跳回片头，用户会以为进度全丢了。
+     */
+    fun nextEpisode(files: List<MediaFile>, currentId: String): MediaFile? {
+        val ordered = files.sortedBy { it.seasonNumber * 1000 + it.episodeNumber }
+        val index = ordered.indexOfFirst { it.id == currentId }
+        if (index < 0) return null
+        return ordered.getOrNull(index + 1)
+    }
+
+    /**
+     * 同一集可能有两份文件，按「季 × 1000 + 集」去重，**当前正在播的那份优先**。
+     *
+     * 起因：同一台 NAS 可以同时配 SMB 与 WebDAV 两个条目。两个都启用时扫描各收一遍，
+     * 媒体库按标题合并（合并键里没有 serverId）后，一个条目里同一集就有两份。
+     * 不去重的后果：选集列表每集出现两次、`nextEpisode` 可能原地跳到同集的另一份
+     * （自动连播「卡住不前进」）。
+     *
+     * 当前 id 优先是为了让 nextEpisode 还能找到自己：若把正在播的第二份剔掉，
+     * `nextEpisode` 会因 `indexOfFirst` 落空而返回 null，变成静默不连播。
+     */
+    fun uniqueFiles(files: List<MediaFile>, currentId: String): List<MediaFile> {
+        val byEpisode = LinkedHashMap<Int, MediaFile>()
+        for (f in files) {
+            val key = f.seasonNumber * 1000 + f.episodeNumber
+            if (byEpisode[key] == null || f.id == currentId) byEpisode[key] = f
+        }
+        return byEpisode.values.toList()
+    }
+
+    /**
+     * 这一轮 `onTracksChanged` 是否该尝试恢复记住的音轨。
+     *
+     * 三个条件缺一不可：
+     * - 还没恢复过（否则每次轨道变化都重设一遍选择）；
+     * - 记住了某个音轨标签（空串视为没记住）；
+     * - **音轨真的已经解析出来了**。这一条最关键：轨道未就绪时若把「已恢复」标志
+     *   置上，真正带齐轨道的下一次回调反而会被标志挡住，偏好就永久不生效。
+     */
+    fun shouldRestoreAudio(
+        rememberedLabel: String?,
+        alreadyRestored: Boolean,
+        audioTrackCount: Int,
+    ): Boolean = !alreadyRestored && !rememberedLabel.isNullOrEmpty() && audioTrackCount > 0
+}

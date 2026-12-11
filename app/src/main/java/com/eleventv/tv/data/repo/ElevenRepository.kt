@@ -1,0 +1,203 @@
+package com.eleventv.tv.data.repo
+
+import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.JobState
+import com.eleventv.tv.data.model.Franchise
+import com.eleventv.tv.data.model.LibraryEntry
+import com.eleventv.tv.data.model.LibrarySnapshot
+import com.eleventv.tv.data.model.MediaFile
+import com.eleventv.tv.data.model.MediaKind
+import com.eleventv.tv.data.model.PlaybackRecord
+import com.eleventv.tv.data.model.ThroughputSample
+import com.eleventv.tv.data.model.TrackPref
+import com.eleventv.tv.data.model.Row
+import com.eleventv.tv.data.model.SmbServer
+import com.eleventv.tv.data.iptv.IptvResult
+import com.eleventv.tv.data.iptv.LiveChannel
+import com.eleventv.tv.data.iptv.IptvTab
+import com.eleventv.tv.data.scrape.ScrapeHit
+import com.eleventv.tv.data.smb.SmbEntry
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * 数据层接口。
+ *
+ * 页面只依赖这个接口，不认识 SMB、TMDB 或 JSON 文件——换成别的数据源只需要换实现。
+ */
+interface ElevenRepository {
+
+    // ---- 状态 ----
+
+    val servers: StateFlow<List<SmbServer>>
+    val settings: StateFlow<AppSettings>
+    val library: StateFlow<LibrarySnapshot>
+    val playback: StateFlow<List<PlaybackRecord>>
+    val scanJob: StateFlow<JobState>
+    val scrapeJob: StateFlow<JobState>
+
+    /**
+     * 上一轮刮削里每条失败的「人话原因」（entryId → 原因），成功条目不在表里。
+     * 只存在内存、不落盘：给设置页「未命中清单」逐条显示，避免只报一个 top 原因
+     * 时把 429、详情失败、搜不到混在一起看不出分布。
+     */
+    val scrapeFailures: StateFlow<Map<String, String>>
+
+    /**
+     * 本地配置是否已载入完成。
+     *
+     * 启动时 servers 一开始是空列表，如果不区分「尚未载入」与「确实没服务器」，
+     * 界面会先闪一下「添加服务器」引导再跳回首页。
+     */
+    val ready: StateFlow<Boolean>
+
+    /** 启动时载入本地配置与上次的媒体库快照 */
+    suspend fun init()
+
+    // ---- 服务器 ----
+
+    suspend fun testServer(server: SmbServer): Result<SmbServer>
+
+    /**
+     * 测速：挑一个足够大的真实文件下载一段（默认 ~16MB），算出吞吐量。
+     *
+     * 放在 [testServer] 后面独立暴露而不是塞进它的返回值里：测速要额外读 16MB 数据，
+     * 失败（没有够大的文件 / 读到一半断流）不该把本来就成功的连通性测试拖成失败。
+     * 测不出时返回 [ThroughputSample?] null，调用方显示「未能测出速度」。
+     */
+    suspend fun measureThroughput(server: SmbServer): ThroughputSample?
+
+    /** 浏览目录，用于添加服务器时选择根路径 */
+    suspend fun browse(server: SmbServer, path: String): Result<List<SmbEntry>>
+
+    suspend fun saveServer(server: SmbServer)
+    suspend fun deleteServer(id: String)
+
+    // ---- 设置 ----
+
+    suspend fun updateSettings(transform: (AppSettings) -> AppSettings)
+
+    // ---- 扫描 / 刮削 ----
+
+    suspend fun scan()
+    suspend fun scrapeAll(force: Boolean = false)
+    suspend fun scrapeOne(entryId: String)
+    suspend fun clearScraped()
+
+    /**
+     * 手动纠正匹配：把某条目锁定到指定候选（[hit]）上。
+     *
+     * 自动刮削选错同名片/剧时，重刮只会再选一遍同样的错。用户从候选里挑了
+     * 正确那条，就写回条目并置 [LibraryEntry.matchLocked] = true，后续全量/单条
+     * 自动刮削跳过此条，纠正不会被冲掉。
+     * 返回更新后的条目；条目不存在或 [hit] 为 null 时原样返回 null。
+     */
+    suspend fun lockMatch(entryId: String, hit: ScrapeHit?): LibraryEntry?
+
+    /** 拉取某条目当前可用的匹配候选（已按相关性排序），供详情页「重新匹配」弹窗挑选。 */
+    suspend fun matchCandidates(entryId: String): List<ScrapeHit>
+
+    /**
+     * 自由关键词搜索候选：搜索词阶梯是文件名现算的，覆盖不了中英跨语言
+     * （「三体」搜不到 "Three-Body"），手输关键词是唯一兜底通道。
+     */
+    suspend fun searchHits(entryId: String, keyword: String): List<ScrapeHit>
+
+    /** 解除手动匹配锁定：[entryId] 重新回到自动刮削的管辖。 */
+    suspend fun unlockMatch(entryId: String)
+
+    // ---- 查询 ----
+
+    /** 首页行：继续播放 + 五个类型行，空行自动隐藏 */
+    fun homeRows(): List<Row>
+
+    /** 分类页：某类型的全部条目 */
+    fun titlesOf(kind: MediaKind): List<LibraryEntry>
+
+    /**
+     * 同一类型标签的全部条目。
+     *
+     * [moviesOnly] 把电影与剧集分开：用户点详情页里的「科幻」想看的是「还有哪些科幻**片**」，
+     * 把 5 部电影和 30 部剧混在一个海报墙里，等于把筛选当成了噪音。
+     */
+    fun titlesOfGenre(genre: String, moviesOnly: Boolean): List<LibraryEntry>
+
+    /** 同一艺人参演的全部条目，同样按电影 / 剧集分组 */
+    fun titlesOfCast(name: String, moviesOnly: Boolean): List<LibraryEntry>
+
+    /**
+     * 库里所有电影系列（按 [LibraryEntry.franchise] 分组），供「系列」分类页展示入口。
+     *
+     * 只有带 franchise 的条目会出现（即 TMDB 刮削到 belongs_to_collection 的电影）；
+     * 没有系列时返回空列表，分类页显示空态。按系列名不区分大小写去重，再按名称排序。
+     */
+    fun franchises(): List<Franchise>
+
+    /** 某系列（[name]）下的全部电影，按最近添加排序 */
+    fun titlesOfFranchise(name: String): List<LibraryEntry>
+
+    fun entry(id: String): LibraryEntry?
+
+    fun recordOf(entryId: String): PlaybackRecord?
+
+    /** 该条目上次看到哪一集 */
+    fun resumeFile(entryId: String): MediaFile?
+
+    // ---- 播放记录 ----
+
+    fun saveProgress(entryId: String, file: MediaFile, positionMs: Long, durationMs: Long)
+
+    /** 该文件上次记住的音轨 / 字幕选择（没有则 null） */
+    fun trackPrefOf(fileId: String): TrackPref?
+
+    /**
+     * 记住该文件的音轨 / 字幕选择，下次打开同一文件时恢复。
+     *
+     * 标签为 null 表示「没记住过这一项」；[subtitleOff] 是用户主动关字幕的显式标记
+     * （区别于「没记住过」——后者下次还要走自动选轨）。
+     */
+    fun saveTrackPref(fileId: String, audioLabel: String?, subtitleLabel: String?, subtitleOff: Boolean)
+
+    // ---- 直播（IPTV） ----
+
+    /**
+     * 某直播栏目的频道列表，随 [refreshIptv] 刷新。
+     *
+     * 两个栏目（[IptvTab.DOMESTIC] / [IptvTab.WORLD]）各用独立源，状态流分开存。
+     * 直播流没有「进度」「下一集」，频道是临时拉取的，不参与媒体库持久化。
+     */
+    val iptvDomestic: StateFlow<List<LiveChannel>>
+    val iptvWorld: StateFlow<List<LiveChannel>>
+
+    /**
+     * 用户收藏的直播频道（本地持久化，不依赖远端 M3U 源）。
+     * 收藏的是 [LiveChannel] 快照，源里对应台被下架后仍可起播。
+     */
+    val liveFavorites: StateFlow<List<LiveChannel>>
+
+    /** 拉取并解析某栏目源的最新频道列表，刷新对应状态流。 */
+    suspend fun refreshIptv(tab: IptvTab): IptvResult
+
+    /**
+     * 切换某频道的收藏状态，返回切换后是否处于「已收藏」。
+     * 已收藏则移除，未收藏则追加。
+     */
+    suspend fun toggleLiveFavorite(channel: LiveChannel): Boolean
+
+    /** 某频道是否已收藏。 */
+    fun isLiveFavorite(id: String): Boolean
+
+    /**
+     * 频道 id → 是否有信号（true 有 / false 无）。
+     *
+     * 只有**探测出结果**的频道才有 key；未探到的 id 不在表里，UI 视为「暂按可用显示」。
+     * 探测是后台渐进进行的，所以这张表会随时间不断补齐——
+     * 列表因此表现为「先全显示，探到失效的逐个消失」。
+     */
+    val liveProbe: StateFlow<Map<String, Boolean>>
+
+    /** 启动一批后台信号探测（单飞：会取消上一批）。频道列表刷新后调用。 */
+    fun startProbe(channels: List<LiveChannel>)
+
+    /** 停掉正在跑的探测（离开直播页时调用，避免后台空转）。 */
+    fun stopProbe()
+}

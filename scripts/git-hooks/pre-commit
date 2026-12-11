@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# 提交前强制过 G0 门禁（编译 + 反模式棘轮 + 凭证扫描 + 版本号一致）。
+#
+# 为什么要版本化钩子：钩子本身放在 .git/hooks 里是不进版本库的，换台机器就丢。
+# 这里把钩子放进 scripts/git-hooks/ 并让仓库指向它：
+#     git config core.hooksPath scripts/git-hooks
+# 新克隆的仓库执行一次上面这行即可生效（README 的「版本管理」一节有说明）。
+#
+# 跳过：`git commit --no-verify`（仅在明确知道自己在做什么时用）。
+set -u
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root" || exit 1
+
+# 只跑快速档：完整档要跑单测 + 校验 APK，留给交付前手动执行
+if ! ./scripts/pre_review.sh --fast; then
+    echo ""
+    echo "❌ G0 门禁未通过，提交被拦下。"
+    echo "   修完再提交；确需跳过用：git commit --no-verify（请说明原因）"
+    exit 1
+fi
+
+echo "✅ G0 门禁通过，允许提交。"

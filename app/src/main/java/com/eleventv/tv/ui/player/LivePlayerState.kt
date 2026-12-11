@@ -1,0 +1,232 @@
+package com.eleventv.tv.ui.player
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.KeyEvent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+
+/**
+ * 直播流播放器状态机。
+ *
+ * 与点播 [PlayerState] 彻底解耦：直播流没有「文件」「进度」「下一集」「外挂字幕」，
+ * 硬塞进那套会让一堆字段悬空、分支错乱。这里只保留直播真正需要的：
+ * 全屏出画面 + 缓冲指示 + 错误态（重试/退出）+ 台名顶栏。
+ *
+ * 数据源固定走 Media3 的 [DefaultHttpDataSource]（直播流几乎都是 HLS），不碰 SMB 分派。
+ * 可选的 [headers] 用来带 `Referer` / `User-Agent`——不少国内台 CDN 会拒 OkHttp 默认 UA。
+ *
+ * 实现 [PlayerHost]，让 [PlayerActivity] 的按键分发对点播 / 直播两条路径都成立。
+ */
+@UnstableApi
+class LivePlayerState(
+    private val context: Context,
+    private val url: String,
+    private val channelName: String,
+    /** 附加请求头（如 Referer / User-Agent）；很多直播源拒裸请求，带上一组才出画面 */
+    private val headers: Map<String, String> = emptyMap(),
+    private val onExit: () -> Unit,
+) : Player.Listener, PlayerHost {
+
+    // ---- 可观察状态（Compose 读这些） ----
+
+    var isBuffering by mutableStateOf(true)
+        private set
+    override var isPlaying by mutableStateOf(false)
+        private set
+    /** 播放失败时的人话原因；null = 正常播放中 */
+    var error by mutableStateOf<String?>(null)
+        private set
+    /** 错误页当前高亮按钮：0=重试 1=退出 */
+    var errorSelected by mutableIntStateOf(0)
+        private set
+    /** 顶栏台名 */
+    val title: String get() = channelName
+
+    /** 屏幕外暴露给 SurfaceView 绑定的 ExoPlayer（与 [PlayerState.surfacePlayer] 同款用法） */
+    internal val surfacePlayer: ExoPlayer = buildPlayer()
+
+    private val handler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var released = false
+
+    init {
+        start()
+    }
+
+    // ---------------- PlayerHost ----------------
+
+    override fun handleKey(event: KeyEvent): Boolean {
+        // 错误态：只剩「重试 / 退出」两个按钮，方向键在这里消化，避免搜到 Compose 焦点
+        if (error != null) {
+            if (event.action != KeyEvent.ACTION_DOWN) return true
+            return when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> onHorizontalError(-1)
+                KeyEvent.KEYCODE_DPAD_RIGHT -> onHorizontalError(1)
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> onCenterError()
+                else -> false
+            }
+        }
+        // 直播无 seek / 轨道 / 字幕，方向键与 OK 都不消费，交给系统（音量等）
+        // 播放/暂停仍接管：媒体键切播放
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                KeyEvent.KEYCODE_HEADSETHOOK -> {
+                    togglePlayPause()
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    override fun handleBack(): Boolean {
+        // 返回键 = 退出播放（交回直播列表）。点播里这一步要先把 OSD / 错误页逐层收起，
+        // 直播没有 OSD，直接 exit() 触发 onExit()（即 Activity.finish()）即可。
+        // 旧实现只 return true 却没调 exit()：返回键被「消费」了但播放器不退，
+        // Activity 也不 finish，表现就是「按返回没反应、遥控器全失灵」。
+        exit()
+        return true
+    }
+
+    override fun onHostPause() {
+        if (released) return
+        runCatching { surfacePlayer.pause() }
+    }
+
+    override fun release() {
+        released = true
+        handler.removeCallbacksAndMessages(null)
+        runCatching { surfacePlayer.release() }
+    }
+
+    // ---------------- 播放控制 ----------------
+
+    private fun start() {
+        // release() 之后 ExoPlayer 的任何操作都会抛 IllegalStateException。
+        // finish() 是异步的，错误页上的「重试」在 onDestroy 之后仍可能被按到一次，兜住。
+        if (released) return
+        error = null
+        errorSelected = 0
+        isBuffering = true
+        val item = MediaItem.fromUri(url)
+        surfacePlayer.setMediaItem(item)
+        surfacePlayer.prepare()
+        surfacePlayer.playWhenReady = true
+    }
+
+    /** 错误态重试：重新起播同一渠道 */
+    fun retry() {
+        error = null
+        start()
+    }
+
+    /** 错误态退出：交回上层 */
+    fun exit() = onExit()
+
+    private fun togglePlayPause() {
+        if (released) return
+        runCatching {
+            if (surfacePlayer.isPlaying) surfacePlayer.pause() else surfacePlayer.play()
+        }
+    }
+
+    private fun onHorizontalError(dir: Int): Boolean {
+        errorSelected = (errorSelected + dir + 2) % 2
+        return true
+    }
+
+    private fun onCenterError(): Boolean {
+        when (errorSelected) {
+            0 -> retry()
+            1 -> exit()
+        }
+        return true
+    }
+
+    private fun buildPlayer(): ExoPlayer {
+        val renderers = DefaultRenderersFactory(context).apply {
+            setEnableDecoderFallback(true)
+            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+        }
+        val factory = DefaultHttpDataSource.Factory()
+            .setDefaultRequestProperties(headers)
+            .setUserAgent(headers["User-Agent"] ?: LIVE_UA)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(HTTP_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(HTTP_READ_TIMEOUT_MS)
+        return ExoPlayer.Builder(context, renderers)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
+            // 直播缓冲浅一些即可：起播要快，min/max 都比点播小
+            .setLoadControl(
+                androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        /* minBufferMs = */ 20_000,
+                        /* maxBufferMs = */ 60_000,
+                        /* bufferForPlaybackMs = */ 1_000,
+                        /* bufferForPlaybackAfterRebufferMs = */ 1_500,
+                    )
+                    .build(),
+            )
+            .build()
+            .also { it.addListener(this) }
+    }
+
+    // ---------------- Player.Listener ----------------
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        isPlaying = surfacePlayer.isPlaying
+        when (playbackState) {
+            Player.STATE_BUFFERING -> {
+                isBuffering = true
+                error = null
+            }
+
+            Player.STATE_READY -> {
+                // 就绪（含暂停：暂停时 isPlaying 为 false，但仍是 READY 态）
+                isBuffering = false
+                error = null
+            }
+
+            else -> Unit
+        }
+    }
+
+    override fun onPlayerError(e: PlaybackException) {
+        // 直播链接随时会挂：给明确错误态，而不是黑屏卡死
+        error = when (e.errorCodeName) {
+            "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED" ->
+                "连不上该频道，源可能失效，稍后重试或换个源"
+            "ERROR_CODE_IO_NON_200_HTTP_STATUS_CODE" ->
+                "服务端拒绝（${e.errorCode}），该台可能需要不同的访问来源"
+            else -> "播放失败（${e.errorCodeName}），该台可能暂时不可用"
+        }
+        errorSelected = 0
+        isBuffering = false
+    }
+
+    companion object {
+        // 直播源大多拒 OkHttp 默认 UA，用一个浏览器样式的 UA 命中率更高
+        private const val LIVE_UA =
+            "Mozilla/5.0 (Linux; Android 10; TV) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        private const val HTTP_CONNECT_TIMEOUT_MS = 15_000
+        private const val HTTP_READ_TIMEOUT_MS = 30_000
+    }
+}
