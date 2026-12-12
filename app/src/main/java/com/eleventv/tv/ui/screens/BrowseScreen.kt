@@ -1,24 +1,42 @@
 package com.eleventv.tv.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.dp
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.TitleSummary
+import com.eleventv.tv.ui.LibraryFilters
+import com.eleventv.tv.ui.LibraryQuery
 import com.eleventv.tv.ui.LocalNavFocus
+import com.eleventv.tv.ui.PosterGrid
+import com.eleventv.tv.ui.SpecFilter
+import com.eleventv.tv.ui.TitleSort
+import com.eleventv.tv.ui.WatchFilter
 import com.eleventv.tv.ui.components.StateView
+import com.eleventv.tv.ui.components.TVChoiceDialog
+import com.eleventv.tv.ui.components.TVFilterChip
 import com.eleventv.tv.ui.components.TvButton
 import com.eleventv.tv.ui.components.TvButtonVariant
 import com.eleventv.tv.ui.components.TvPosterGrid
@@ -28,11 +46,20 @@ import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
 
+/** 分类页上的三个选择弹窗 */
+private enum class BrowsePicker { Year, Genre, Sort }
+
 /**
  * 分类页：某一类型的全部海报。
  *
- * 只做浏览，不做筛选排序——本地库通常几十到几百部，遥控器上多一层筛选
- * 反而比多翻两行更费劲。
+ * ## 筛选与排序
+ *
+ * 2.2.2 起按规范 3.2 补上：状态（全部 / 未观看 / 已观看）、规格（4K / HDR·DV）、
+ * 年份、类型，外加三种排序。规则本身都在 [LibraryFilters] 里，这个页面只负责
+ * 「把 query 交给它、把结果画出来」。
+ *
+ * 年份和类型做成弹窗而不是常驻 chip：一部剧的类型能到七八个、年份横跨几十年，
+ * 全摊在筛选行里会挤掉状态这些高频项，遥控器要横移很多格才够得着。
  *
  * ## 从内容区进来 vs 从顶部菜单进来
  *
@@ -40,9 +67,9 @@ import com.eleventv.tv.ui.design.T
  * 按←→还能换标签）。从首页的「查看全部」进来则没有这个前提：点击时焦点在内容区，
  * 页面一换，原来那个节点没了，Compose 会把焦点落到组合里最靠前的可聚焦元素——
  * 也就是顶部菜单的「首页」，用户得先按↓再往右挪到自己想看的那一类。
- * [requestInitialFocus] 就是这两种来路的区分，进来直接把焦点交给第一张海报。
+ * [requestInitialFocus] 就是这两种来路的区分，进来直接把焦点交给筛选行第一项。
  *
- * @param requestInitialFocus 进入本页时是否主动把焦点交给第一张海报（从内容区进来时置 true）
+ * @param requestInitialFocus 进入本页时是否主动把焦点交给内容区（从内容区进来时置 true）
  */
 @Composable
 fun BrowseScreen(
@@ -58,10 +85,30 @@ fun BrowseScreen(
 ) {
     val navFocus = LocalNavFocus.current
 
+    // 内容区的入口：菜单↓落在筛选行第一项「全部」上。
+    //
+    // 不落在第一张海报上，否则筛选行在视觉上明明在网格上方，却永远按不到——
+    // 用户会以为这一页没有筛选功能。网格那边传 attachContentEntry = false，
+    // 把这个 requester 让给 chip。
+    val localEntryFocus = remember { FocusRequester() }
+    val entryRequester = navFocus?.contentEntry ?: localEntryFocus
+
+    // 筛选状态按类型记：从电影切到剧集再切回来，不该带着上一类的筛选条件。
+    // 排序也一并重置，避免「我明明选过评分排序」和实际不符。
+    var query by remember(kind) { mutableStateOf(LibraryQuery()) }
+    var picker by remember(kind) { mutableStateOf<BrowsePicker?>(null) }
+
+    val filtered = remember(items, query) { LibraryFilters.apply(items, query) }
+    val years = remember(items) { LibraryFilters.years(items) }
+    val genres = remember(items) { LibraryFilters.genres(items) }
+
     // 从详情页退回来（focusId != null）时交给 TvPosterGrid 的恢复逻辑，这里不再抢。
     // 逐帧重试的原因同首页：LaunchedEffect 跑在布局之前，网格子项的 requester 还没挂上。
-    LaunchedEffect(requestInitialFocus, items.size) {
-        if (!requestInitialFocus || focusId != null || items.isEmpty()) return@LaunchedEffect
+    //
+    // 落点是内容入口（contentEntry）：有海报时它挂在第一张卡上，没有海报时挂在
+    // 「清除筛选」按钮上（空结果态）。两处共用同一个 requester，进来总能落上一个。
+    LaunchedEffect(requestInitialFocus, items.size, filtered.size) {
+        if (!requestInitialFocus || focusId != null) return@LaunchedEffect
         repeat(4) {
             withFrameNanos { }
             if (runCatching { navFocus?.contentEntry?.requestFocus() }.isSuccess) {
@@ -72,11 +119,44 @@ fun BrowseScreen(
         onInitialFocusHandled()
     }
 
+    when (picker) {
+        BrowsePicker.Year -> TVChoiceDialog(
+            title = "按年份筛选",
+            options = years.map { "$it 年" },
+            selected = query.year?.let { "$it 年" },
+            allLabel = "全部年份",
+            onSelect = { label -> query = query.copy(year = label?.removeSuffix(" 年")?.toIntOrNull()) },
+            onDismiss = { picker = null },
+        )
+
+        BrowsePicker.Genre -> TVChoiceDialog(
+            title = "按类型筛选",
+            options = genres,
+            selected = query.genre,
+            allLabel = "全部类型",
+            onSelect = { genre -> query = query.copy(genre = genre) },
+            onDismiss = { picker = null },
+        )
+
+        BrowsePicker.Sort -> TVChoiceDialog(
+            title = "排序方式",
+            options = TitleSort.entries.map { it.label },
+            selected = query.sort.label,
+            allLabel = null,
+            onSelect = { label -> query = query.copy(sort = sortOfLabel(label)) },
+            onDismiss = { picker = null },
+            width = 520,
+        )
+
+        null -> Unit
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(C.Ink0),
     ) {
+        // ---- 标题行：页面名 / 数量 / 回首页 ----
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(D.Lg),
@@ -87,7 +167,13 @@ fun BrowseScreen(
             TvText(kind.label, style = T.PageTitle, color = C.Text1)
             Box(Modifier.padding(top = D.Md)) {
                 TvText(
-                    text = "共 ${items.size} 部",
+                    // 有筛选时同时给「筛出来的」和「总共的」：只写一个数字，
+                    // 用户分不清是库变少了还是筛选生效了
+                    text = if (query.hasFilter) {
+                        "${filtered.size} / ${items.size} 部"
+                    } else {
+                        "共 ${items.size} 部"
+                    },
                     style = T.Caption,
                     color = C.Text3,
                 )
@@ -101,8 +187,80 @@ fun BrowseScreen(
             )
         }
 
-        if (items.isEmpty()) {
-            StateView(
+        // ---- 筛选行：常驻的五个条件 + 两个弹窗入口 + 排序 ----
+        //
+        // 用 Row + horizontalScroll 而不是 LazyRow：一共不到十项，全部组合的开销可以忽略，
+        // 而 LazyRow 会回收视口外的 chip，从弹窗回来时焦点可能落在一个还没组合的项上。
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(D.Md),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                // 上下留出焦点环放大与光晕的空间，否则会被下一行内容压住
+                .padding(vertical = 6.dp)
+                .padding(start = D.ScreenPaddingX),
+        ) {
+            TVFilterChip(
+                label = "全部",
+                selected = !query.hasFilter,
+                onClick = { query = LibraryQuery(sort = query.sort) },
+                requester = entryRequester,
+            )
+            TVFilterChip(
+                label = "未观看",
+                selected = query.watch == WatchFilter.Unwatched,
+                onClick = {
+                    query = query.copy(
+                        watch = if (query.watch == WatchFilter.Unwatched) WatchFilter.All else WatchFilter.Unwatched,
+                    )
+                },
+            )
+            TVFilterChip(
+                label = "已观看",
+                selected = query.watch == WatchFilter.Watched,
+                onClick = {
+                    query = query.copy(
+                        watch = if (query.watch == WatchFilter.Watched) WatchFilter.All else WatchFilter.Watched,
+                    )
+                },
+            )
+            TVFilterChip(
+                label = "4K",
+                selected = query.spec == SpecFilter.Uhd,
+                onClick = {
+                    query = query.copy(spec = if (query.spec == SpecFilter.Uhd) SpecFilter.All else SpecFilter.Uhd)
+                },
+            )
+            TVFilterChip(
+                label = "HDR·DV",
+                selected = query.spec == SpecFilter.Hdr,
+                onClick = {
+                    query = query.copy(spec = if (query.spec == SpecFilter.Hdr) SpecFilter.All else SpecFilter.Hdr)
+                },
+            )
+            TVFilterChip(
+                label = query.year?.let { "$it 年" } ?: "年份",
+                selected = query.year != null,
+                onClick = { picker = BrowsePicker.Year },
+            )
+            TVFilterChip(
+                label = query.genre ?: "类型",
+                selected = query.genre != null,
+                onClick = { picker = BrowsePicker.Genre },
+            )
+            TVFilterChip(
+                label = "排序：${query.sort.label}",
+                // 排序不是筛选，不点亮成主色，否则用户会以为有未清除的条件
+                selected = false,
+                onClick = { picker = BrowsePicker.Sort },
+            )
+            // 滚动到末尾时留出右边距，最后一个 chip 的焦点环不会被屏幕边缘切掉
+            Spacer(Modifier.width(D.ScreenPaddingX))
+        }
+
+        when {
+            items.isEmpty() -> StateView(
                 title = "暂无${kind.label}",
                 description = "媒体库里还没有识别为${kind.label}的条目。可以在设置页重新扫描，或调整刮削后的分类。",
                 iconRes = R.drawable.ic_library,
@@ -115,15 +273,56 @@ fun BrowseScreen(
                     )
                 },
             )
-        } else {
-            VSpace(D.Sm)
-            TvPosterGrid(
-                items = items,
-                onItemClick = onOpenTitle,
-                modifier = Modifier.weight(1f),
-                focusId = focusId,
-                onFocusHandled = onFocusHandled,
+
+            // 有内容但被筛空了：必须说清楚是「筛的」，不是「库坏了」，
+            // 并给一个一键清除的出口，否则用户只能一个个把 chip 点回去
+            filtered.isEmpty() -> StateView(
+                title = "没有符合条件的内容",
+                description = "当前筛选下没有${kind.label}。换个条件，或者清除筛选看全部 ${items.size} 部。",
+                iconRes = R.drawable.ic_library,
+                action = {
+                    TvButton(
+                        onClick = { query = LibraryQuery(sort = query.sort) },
+                        label = "清除筛选",
+                        icon = R.drawable.ic_refresh,
+                        variant = TvButtonVariant.Primary,
+                    )
+                },
             )
+
+            else -> {
+                VSpace(D.Sm)
+                BoxWithConstraints(Modifier.weight(1f)) {
+                    // 列数按可用宽度算（扣掉左右页边距），不写死 6 列。
+                    // 算法在 PosterGrid 里，有单测；1080p 下结果仍是 6 列。
+                    val available = maxWidth - D.ScreenPaddingX * 2
+                    TvPosterGrid(
+                        items = filtered,
+                        onItemClick = onOpenTitle,
+                        modifier = Modifier.fillMaxSize(),
+                        columns = PosterGrid.columns(available.value),
+                        focusId = focusId,
+                        onFocusHandled = onFocusHandled,
+                        // 入口已经给了筛选行的「全部」chip，网格不再抢
+                        attachContentEntry = false,
+                        // 第一行按↑回筛选行，而不是直接跳回顶部菜单：
+                        // 筛选行就在上面，跳过它会让用户以为这一页只有海报
+                        onFirstRowUp = { runCatching { entryRequester.requestFocus() }.isSuccess },
+                    )
+                }
+            }
         }
     }
 }
+
+/** 排序的中文名。模型里保持英文枚举，文案只出现在这一层 */
+private val TitleSort.label: String
+    get() = when (this) {
+        TitleSort.AddedDesc -> "添加时间"
+        TitleSort.TitleAsc -> "名称"
+        TitleSort.RatingDesc -> "评分"
+    }
+
+/** 从弹窗回传的文案还原枚举；认不出来就退回默认排序 */
+private fun sortOfLabel(label: String?): TitleSort =
+    TitleSort.entries.firstOrNull { it.label == label } ?: TitleSort.AddedDesc

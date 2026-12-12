@@ -580,9 +580,15 @@ fun AppRoot(
                     // 渐变保证简介可读，浅色主题下白字压不住浅底，反向做一套白渐变会
                     // 把剧照糊成一片。这里直接套一层深色主题，进页面时整棵树重建一次。
                     is Screen.Detail -> ElevenTheme(dark = true) {
+                        // 详情页要用服务器名填「媒体来源」那一行，先把实体取出来算一次
+                        val detailEntry = library.entries.firstOrNull { it.id == current.entryId }
                         DetailScreen(
-                            entry = library.entries.firstOrNull { it.id == current.entryId },
+                            entry = detailEntry,
                             record = playback.firstOrNull { it.entryId == current.entryId },
+                            // 条目里的文件属于哪台服务器：取第一个文件的 serverId 反查名字。
+                            // 找不到就传 null，面板那一行直接不出现，不写「未知来源」
+                            serverName = detailEntry?.files?.firstOrNull()?.serverId
+                                ?.let { id -> servers.firstOrNull { it.id == id }?.name },
                             onBack = { stack = stack.dropLast(1) },
                             onPlay = { entry, file -> onPlayFile(entry, file) },
                             onRematch = {

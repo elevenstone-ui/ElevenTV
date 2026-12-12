@@ -58,6 +58,7 @@ import com.eleventv.tv.data.model.PlaybackRecord
 import com.eleventv.tv.data.repo.continueFileFor
 import com.eleventv.tv.data.repo.episodeLabel
 import com.eleventv.tv.ui.FocusRules
+import com.eleventv.tv.ui.TechFacts
 import com.eleventv.tv.ui.components.CastCard
 import com.eleventv.tv.ui.components.EpisodePosterCard
 import com.eleventv.tv.ui.components.HSpace
@@ -98,6 +99,12 @@ fun DetailScreen(
     onRematch: () -> Unit = {},
     onOpenGenre: (String) -> Unit,
     onOpenCast: (String) -> Unit,
+    /**
+     * 这台条目所在的服务器名，填技术面板的「媒体来源」。
+     *
+     * 拿不到就传 null：面板那一行直接不出现，不写「未知」。
+     */
+    serverName: String? = null,
     modifier: Modifier = Modifier,
 ) {
     if (entry == null) {
@@ -150,6 +157,12 @@ fun DetailScreen(
     // 滚动区里 "episodes" 的固定序号：overview 恒有，seasons 只在多季时出现，seasonOverview 恒有
     // 决策抽到 FocusRules 由单测守住（多季 3 / 单季 2），UI 只负责滚
     val episodesItemIndex = FocusRules.episodesItemIndex(seasons.size)
+
+    // 技术信息面板：只列真实读到的（大小 / 时长 / 容器 / 画质 / 来源）。
+    // 分辨率、编码、HDR 那些扫描阶段没解析，不画「未知」占位——理由见 TechFacts 的注释。
+    val techFacts = remember(entry.files, serverName) {
+        TechFacts.panel(entry.files, serverName = serverName)
+    }
 
     Box(
         modifier = modifier
@@ -437,6 +450,36 @@ fun DetailScreen(
                                     CastCard(
                                         member = member,
                                         onClick = { onOpenCast(member.name) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 技术信息：放在演员之后、文件清单之前，属于「想深入了解才看」的内容，
+                // 不占首屏，也不影响「打开就播」的主路径
+                if (techFacts.isNotEmpty()) {
+                    item("tech") {
+                        Column(modifier = Modifier.padding(top = D.Xl)) {
+                            TvText("技术信息", style = T.Title1, color = C.Text1)
+                            VSpace(D.Md)
+                            techFacts.forEach { fact ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(vertical = 2.dp),
+                                ) {
+                                    // 固定标签列宽，值才不会一列一列地错位
+                                    TvText(
+                                        text = fact.label,
+                                        style = T.Caption,
+                                        color = C.Text3,
+                                        modifier = Modifier.width(96.dp),
+                                    )
+                                    TvText(
+                                        text = fact.value,
+                                        style = T.Caption,
+                                        color = C.Text2,
                                     )
                                 }
                             }

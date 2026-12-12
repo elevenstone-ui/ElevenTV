@@ -90,6 +90,19 @@ data class TitleSummary(
     val playback: PlaybackHint? = null,
     /** 本地扩展：媒体类型，客户端据此决定进哪一屏 */
     val kind: MediaKind = MediaKind.MOVIE,
+    /**
+     * 上映 / 首播年份，播放器与筛选排序共用。刮不到就是 null。
+     *
+     * 2.2.2 起从 [LibraryEntry] 透传下来：海报墙要按年份筛选，而这些判断不能靠
+     * UI 再去反查实体——[TitleSummary] 是页面唯一的数据契约。
+     */
+    val year: Int? = null,
+    /** 入库时间（毫秒），「按添加时间」排序用；老数据没有这个值时是 0 */
+    val addedAt: Long = 0L,
+    /** 类型标签（科幻、剧情…），按类型筛选用 */
+    val genres: List<String> = emptyList(),
+    /** 是否已看过：进度到 90%，或这个文件进过「看过」集合（口径同 [PlaybackRecord.watched]） */
+    val watched: Boolean = false,
 )
 
 /** 首页一行。 */

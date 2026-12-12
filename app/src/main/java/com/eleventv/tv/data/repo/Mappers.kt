@@ -33,6 +33,13 @@ fun LibraryEntry.toSummary(record: PlaybackRecord? = null): TitleSummary {
         badges = badgeList(),
         progress = progressValue,
         kind = kind,
+        // 筛选排序要用的三样，2.2.2 起一并透传：海报墙不该为了「按年份筛」再去反查实体
+        year = year,
+        addedAt = addedAt,
+        genres = genres,
+        // 口径与 PlaybackRecord.watched 一致（进度 ≥90% 或文件进过看过集合），
+        // 不要在这里另写一套阈值，否则海报角标和「继续观看」行会打架
+        watched = record?.watched == true,
         playback = record?.let {
             PlaybackHint(
                 episodeId = it.fileId,

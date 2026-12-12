@@ -224,14 +224,25 @@ fun TvPosterGrid(
     columns: Int = 6,
     focusId: String? = null,
     onFocusHandled: () -> Unit = {},
+    /**
+     * 是否把「内容入口」（菜单↓的落点）挂到第一张海报上。
+     *
+     * 分类页在 2.2.2 起有筛选行，菜单↓应该先落到筛选行而不是跳过它直接进海报，
+     * 所以分类页传 false，由页面自己把入口挂到第一个 chip 上。
+     */
+    attachContentEntry: Boolean = true,
+    /**
+     * 第一行按↑的落点。null 表示交还顶部菜单（分类页等有筛选行的页面会传
+     * 「聚焦筛选行第一个 chip」，否则用户从海报往上找不到筛选）。
+     */
+    onFirstRowUp: (() -> Boolean)? = null,
 ) {
     val gridState = rememberLazyGridState()
     val targetFocus = remember { FocusRequester() }
     val navFocus = LocalNavFocus.current
     // 当前聚焦项的下标：只有第一行的项要把上键交还顶部菜单，靠它判断「在不在第一行」
     var focusedIndex by remember { mutableIntStateOf(-1) }
-    val targetIndex = remember(items, focusId) {
-        focusId?.let { id -> items.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
+    val targetIndex = remember(items, focusId) {        focusId?.let { id -> items.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
     }
 
     LaunchedEffect(targetIndex) {
@@ -247,6 +258,19 @@ fun TvPosterGrid(
         onFocusHandled()
     }
 
+    // 第一行按↑的落点：页面指定优先（分类页回筛选行），否则维持原行为（入口在首卡时交还菜单）
+    val upHandler: (() -> Boolean)? = onFirstRowUp ?: run {
+        val nav = navFocus
+        if (attachContentEntry && nav != null && nav.contentEntryTarget == ContentEntryTarget.POSTER_FIRST) {
+            {
+                nav.focusNavTab()
+                true
+            }
+        } else {
+            null
+        }
+    }
+
     LazyVerticalGrid(
         state = gridState,
         columns = GridCells.Fixed(columns),
@@ -258,17 +282,17 @@ fun TvPosterGrid(
             top = 10.dp,
             bottom = BottomSpace,
         ),
-        // 第一行按上键交还顶部菜单：preview 先于子项收到事件，能盖过空间导航。
+        // 第一行按上键的落点。页面指定了就用页面的（分类页回筛选行）；否则维持原行为：
+        // 入口挂在首卡时交还顶部菜单。preview 先于子项收到事件，能盖过空间导航；
         // 不在第一行时不拦，继续交给 Compose 往上走一行。
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (navFocus != null && navFocus.contentEntryTarget == ContentEntryTarget.POSTER_FIRST) {
+                if (upHandler != null) {
                     Modifier.onPreviewKeyEvent { e ->
                         val firstRow = focusedIndex in 0 until columns
                         if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionUp && firstRow) {
-                            navFocus.focusNavTab()
-                            true
+                            upHandler()
                         } else {
                             false
                         }
@@ -284,7 +308,7 @@ fun TvPosterGrid(
             // 这里再挂就会把菜单↓抢到海报上，搜索框和筛选 chip 全被跳过。
             val focusModifier = when {
                 item.id == focusId -> Modifier.focusRequester(targetFocus)
-                index == 0 && navFocus != null &&
+                index == 0 && attachContentEntry && navFocus != null &&
                     navFocus.contentEntryTarget == ContentEntryTarget.POSTER_FIRST ->
                     Modifier.focusRequester(navFocus.contentEntry)
                 else -> Modifier
