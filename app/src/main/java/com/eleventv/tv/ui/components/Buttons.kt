@@ -91,6 +91,8 @@ fun TvButton(
     contentDescription: String? = null,
     highlighted: Boolean = false,
     focusRequester: FocusRequester? = null,
+    /** 按键接管（如主视觉轮播的左右翻页）；返回 true 表示已消费 */
+    onKeyDown: ((androidx.compose.ui.input.key.Key) -> Boolean)? = null,
 ) {
     val metrics = if (size == TvButtonSize.Large) LargeMetrics else RegularMetrics
     val alpha = if (enabled) 1f else 0.4f
@@ -131,6 +133,7 @@ fun TvButton(
                 glow = D.FocusGlowInverted,
                 ring = if (variant == TvButtonVariant.Primary) fg else null,
                 requester = focusRequester,
+                onKeyDown = onKeyDown,
                 onPressedChange = { if (enabled) pressed = it },
             )
             // 底色与描边必须挂在 focusRing **之后**：scale 是 graphicsLayer，

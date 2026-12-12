@@ -43,6 +43,7 @@ import com.eleventv.tv.ui.screens.FranchiseDetailScreen
 import com.eleventv.tv.ui.screens.FranchiseScreen
 import com.eleventv.tv.ui.screens.HomeScreen
 import com.eleventv.tv.ui.screens.LiveScreen
+import com.eleventv.tv.ui.screens.landHomeEntry
 import com.eleventv.tv.ui.screens.OnboardingScreen
 import com.eleventv.tv.ui.screens.SearchScreen
 import com.eleventv.tv.ui.screens.SettingsScreen
@@ -344,6 +345,10 @@ fun AppRoot(
     // 进入带顶部菜单的页面时清掉上一页残留的菜单焦点态，避免刚进页面就被当成“已在菜单”
     LaunchedEffect(current) { navHasFocus = false }
 
+    // 首页竖向滚动位置。放在这里（BackHandler 之前）是因为：从内容区按返回键把焦点还给
+    // 顶部菜单时，得顺手把首页滚回顶部——否则主视觉还在视口外，再按↓找不到内容入口。
+    val homeScroll = rememberLazyListState()
+
     BackHandler(enabled = backEnabled) {
         // 决策交给纯函数 FocusRules（单测覆盖全部分支），这里只执行副作用
         when (
@@ -359,7 +364,9 @@ fun AppRoot(
             BackAction.CancelExit -> confirmExit = false
             BackAction.Swallow -> Unit
             // 焦点在内容区：先还给顶部菜单当前项，不切页（剧集墙按返回落「剧集」）
-            BackAction.FocusNavTab -> navFocusIntent = navSelected
+            BackAction.FocusNavTab -> {
+                navFocusIntent = navSelected
+            }
             // 焦点已在菜单且非首页：回首页，焦点落「首页」标签。
             // 比直接退应用安全：返回键与方向键挨着，误触不该退到桌面。
             BackAction.GoHome -> {
@@ -369,6 +376,22 @@ fun AppRoot(
             BackAction.ConfirmExit -> confirmExit = true
             BackAction.PopStack -> stack = stack.dropLast(1)
             BackAction.HomeStack -> stack = listOf(Screen.Home)
+        }
+    }
+
+    // 焦点回到顶部菜单、且当前在首页时，把竖向滚动滚回顶部。
+    //
+    // **必须等焦点真的离开内容卡再滚**：曾经在返回键处理里直接 scrollToItem(0)，
+    // 那时焦点还压在卡片上，卡片的 bringIntoView 会把列表又拽回去，两边打架——
+    // 模拟器时序侥幸能过，电视上（API 28）就表现为「按返回什么都不动、还下不去」。
+    // 改成观察 navHasFocus：菜单拿到焦点之后再滚，卡片已经失焦，不会抢。
+    //
+    // 不滚的后果：焦点落到「首页」标签后主视觉还在视口外、没参与组合，
+    // 再按↓请求 contentEntry 会失败，焦点卡在菜单上。
+    LaunchedEffect(navHasFocus, current) {
+        // 规则在 HomeFocusRules.returnScrollsToTop（首页 + 菜单已拿到焦点）
+        if (HomeFocusRules.returnScrollsToTop(current, navHasFocus)) {
+            homeScroll.scrollToItem(0)
         }
     }
 
@@ -382,8 +405,8 @@ fun AppRoot(
      * 且不涉及扫描、播放或落盘。播放记录先建索引，避免每条目录都线性查找一遍。
      */
     val playbackByEntry = remember(playback) { playback.associateBy { it.entryId } }
-    val homeHero = remember(library, playbackByEntry) {
-        HomeFeed.hero(library.entries, playbackByEntry)
+    val homeHeroes = remember(library, playbackByEntry) {
+        HomeFeed.continueHeroes(library.entries, playbackByEntry)
     }
     val homeRecent = remember(library, playbackByEntry) {
         HomeFeed.recentlyAdded(library.entries, playbackByEntry)
@@ -395,7 +418,6 @@ fun AppRoot(
      * 必须放在路由层：页面切换时内容树整体重建，页面内部的 `remember` 全部丢弃；
      * 状态留在这里，用户从设置页或详情页回来时能落回原处（规范 7.3）。
      */
-    val homeScroll = rememberLazyListState()
     val homeRowScroll = remember { RowScrollMemory() }
     val browseItems = remember(library, playback, current) {
         (current as? Screen.Browse)?.let { screen ->
@@ -465,10 +487,28 @@ fun AppRoot(
                         initialFocusId = navFocusIntent,
                         onFocusHandled = { navFocusIntent = null },
                         onNavFocusChanged = { navHasFocus = it },
-                        // 下键固定落到内容区第一张卡；没有内容页（如设置页还没挂入口）时
+                        // 下键固定落到内容区入口；没有内容页（如设置页还没挂入口）时
                         // requestFocus 会失败，返回 false 让按键退回空间导航，不至于卡住
                         onDownFromNav = {
-                            runCatching { navFocus.contentEntry.requestFocus() }.isSuccess
+                            if (current == Screen.Home) {
+                                // 首页的落点由 HomeFocusRules 决策（空态按钮 / 主视觉主按钮 / 首行首卡），
+                                // 执行交给 landHomeEntry：逐帧重试，落主视觉后把滚动拉回顶部。
+                                // 以前这里手写了一份同样的重试+滚顶，和 HomeScreen 里那两份重复。
+                                scope.launch {
+                                    landHomeEntry(
+                                        target = HomeFocusRules.entry(
+                                            emptyActionAvailable = library.entries.isEmpty(),
+                                            heroCount = homeHeroes.size,
+                                        ),
+                                        entryRequester = navFocus.contentEntry,
+                                        pageScroll = homeScroll,
+                                        navFocus = navFocus,
+                                    )
+                                }
+                                true
+                            } else {
+                                runCatching { navFocus.contentEntry.requestFocus() }.isSuccess
+                            }
                         },
                     )
                 }
@@ -483,7 +523,7 @@ fun AppRoot(
 
                     Screen.Home -> HomeScreen(
                         rows = homeRows,
-                        hero = homeHero,
+                        heroes = homeHeroes,
                         recent = homeRecent,
                         libraryEmpty = library.entries.isEmpty(),
                         scanning = scanJob,
@@ -507,7 +547,6 @@ fun AppRoot(
                             val file = entry?.continueFileFor(playbackByEntry[id])
                             if (entry != null && file != null) onPlayFile(entry, file)
                         },
-                        onOpenHeroDetail = { id -> go(Screen.Detail(id)) },
                         onViewAll = { kind ->
                             // 从内容区进分类页：进来直接把焦点交给第一张海报
                             contentFocusIntent = true

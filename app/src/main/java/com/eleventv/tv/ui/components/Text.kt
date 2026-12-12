@@ -27,6 +27,7 @@ fun TvText(
     style: TextStyle = T.Body1,
     color: Color? = null,
     maxLines: Int = Int.MAX_VALUE,
+    minLines: Int = 1,
     textAlign: TextAlign? = null,
     overflow: TextOverflow = TextOverflow.Ellipsis,
 ) {
@@ -36,6 +37,7 @@ fun TvText(
         style = style,
         color = color ?: C.Text1,
         maxLines = maxLines,
+        minLines = minLines,
         textAlign = textAlign,
         overflow = overflow,
     )

@@ -40,7 +40,7 @@ data class HomeHero(
  *
  * ## 主视觉怎么选
  *
- * 规则只有一条：**最近入库、且刮到了背景图的条目**。
+ * 规则只有一条：**最近入库、且刮到了背景图的条目**，取前 [HERO_LIMIT] 名做轮播。
  *
  * - 必须有 `backdropUrl`：2:3 的海报铺不满 16:9 的主视觉，硬拉会把封面裁成一条；
  *   没有背景图时宁可不出主视觉（页面从「继续观看」开始），也不拿海报糊上去。
@@ -52,18 +52,60 @@ object HomeFeed {
     /** 「最近添加」默认取 12 条：横向一行在 960dp 画布上露出约 6.5 张，12 条足够翻一屏 */
     const val RECENT_LIMIT = 12
 
+    /** 主视觉轮播取 6 条：遥控器左右翻页，6 条足够，再多就翻得累 */
+    const val HERO_LIMIT = 6
+
+    /**
+     * 主视觉轮播的数据：**「继续观看」里最近看过的 6 条**（2.2 定版）。
+     *
+     * 与仓储「继续播放」行同一口径：有播放记录、进度 ≥ 10 秒、没看完（< 95%），
+     * 按播放时间 [PlaybackRecord.updatedAt] 倒序取前 [limit] 条。必须有背景图——
+     * 主视觉是满宽横图，2:3 海报铺上去会被裁成一条。
+     *
+     * 主视觉从「最近入库」改成「最近在看」，是因为首页第一屏该回答「我上次看到哪了」，
+     * 而不是「库里新进了什么」。新入库交给下面的「最近添加」行。
+     */
+    fun continueHeroes(
+        entries: List<LibraryEntry>,
+        records: Map<String, PlaybackRecord>,
+        limit: Int = HERO_LIMIT,
+    ): List<HomeHero> = entries
+        .asSequence()
+        .mapNotNull { entry -> records[entry.id]?.let { record -> entry to record } }
+        .filter { (entry, record) ->
+            !record.finished &&
+                record.positionMs >= 10_000L &&
+                !entry.backdropUrl.isNullOrBlank()
+        }
+        .sortedWith(
+            compareByDescending<Pair<LibraryEntry, PlaybackRecord>> { it.second.updatedAt }
+                .thenBy { it.first.id },
+        )
+        .take(limit)
+        .map { (entry, record) -> heroOf(entry, record) }
+        .toList()
+
+    /**
+     * 主视觉轮播的多条候选（按最近入库）。
+     *
+     * 保留给「没有继续观看时」的兜底与单测；首页主入口现在用 [continueHeroes]。
+     */
+    fun heroes(
+        entries: List<LibraryEntry>,
+        records: Map<String, PlaybackRecord>,
+        limit: Int = HERO_LIMIT,
+    ): List<HomeHero> = entries
+        .asSequence()
+        .filter { !it.backdropUrl.isNullOrBlank() }
+        .sortedWith(compareByDescending<LibraryEntry> { it.addedAt }.thenBy { it.id })
+        .take(limit)
+        .map { heroOf(it, records[it.id]) }
+        .toList()
+
     fun hero(
         entries: List<LibraryEntry>,
         records: Map<String, PlaybackRecord>,
-    ): HomeHero? {
-        val entry = entries
-            .asSequence()
-            .filter { !it.backdropUrl.isNullOrBlank() }
-            .sortedWith(compareByDescending<LibraryEntry> { it.addedAt }.thenBy { it.id })
-            .firstOrNull()
-            ?: return null
-        return heroOf(entry, records[entry.id])
-    }
+    ): HomeHero? = heroes(entries, records).firstOrNull()
 
     /**
      * 单条目的主视觉快照。

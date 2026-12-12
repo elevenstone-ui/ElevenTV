@@ -56,17 +56,16 @@ val DefaultNavItems = listOf(
  *
  * 左端是品牌标志（矢量 32dp + 21.3sp 字标，比例 3:2），其后是菜单项。
  *
- * ## 焦点视觉
+ * ## 焦点与选中视觉（2.2 定版：纯色块）
  *
- * 2.2 起导航项也走统一的 [focusRing]：聚焦时出现胶囊底 + 2dp 青绿描边 + 1.06 倍放大，
- * 与卡片、按钮是同一套语言。旧版靠「文字放大 1.5 倍」表达焦点，放大后相邻项会互相挤压，
- * 也和全应用的焦点规则脱节。
+ * 不用焦点环、不用下划线、也不缩放，只用一块 8dp 圆角的纯色底表达状态：
  *
- * 选中态（当前所在页面）与焦点态正交：选中项白字 + 下方 2dp 主色短线，
- * 焦点移到别处后用户依然知道自己在哪一屏。
+ * - 选中：青绿色块 + 深色字（反色，标记「当前在这一屏」）；
+ * - 未选中但聚焦：白色色块 + 深色字（按下时略暗一档）；
+ * - **选中优先于聚焦**：当前页即使被聚焦也保持青绿，不会点完之后变成白的、要移开才回绿。
  *
- * 导航栏叠在内容之上，调用方需要在它下面垫一层渐变遮罩（[com.eleventv.tv.ui.design.G.NavScrim]），
- * 否则浅色海报上的白字读不清。
+ * 因此这里调 [focusRing] 时传 `visuals = false`：点击、焦点、音效、requester 全保留，
+ * 只是不画内环和光晕，色块由组件自己画。
  *
  * ## 宽度
  *
@@ -196,11 +195,17 @@ private fun NavTab(
     var focused by remember { mutableStateOf(false) }
     var pressed by remember { mutableStateOf(false) }
 
+    // 与按钮同一套圆角：胶囊形（CircleShape），不是小圆角矩形。
+    // 顶部菜单和下面的主按钮长得一致，视觉语言才统一。
+    val blockShape = CircleShape
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            // 只跟踪焦点用于画胶囊底；音效由 focusRing 统一播（这里再播一次会响两声）
-            .onFocusChanged { focused = it.isFocused }
+            // 用 hasFocus 而不是 isFocused：真正可聚焦的是 focusRing 内部 clickable 那个**子节点**，
+            // 挂在外层 Column 上的 onFocusChanged 只能看到 hasFocus=true（子树里有焦点），
+            // isFocused 会一直是 false——用它的话色块永远停在「选中态」，聚焦时不变白。
+            .onFocusChanged { focused = it.hasFocus }
             .then(
                 if (onEdgeKey != null) {
                     Modifier.onPreviewKeyEvent { e ->
@@ -213,47 +218,38 @@ private fun NavTab(
             // 焦点请求器必须挂在 focusRing 之前——与 PosterCard 等组件同款顺序。
             // 挂在 focusRing 之后时，requestFocus 落不到这个可点击节点上（焦点没反应）。
             .then(focusModifier)
+            // 2.2 起顶部菜单**不再用统一焦点环**：没有圆圈描边、没有下划线、也不缩放，
+            // 只用一块纯色底表达焦点（visuals = false 关掉 focusRing 的内环/光晕/缩放）。
+            // 点击、焦点、音效仍由 focusRing 提供，别另起一套。
             .focusRing(
                 onClick = onClick,
-                // 导航同样遵守 1.05–1.08 的放大规则，与卡片、按钮一致
-                scale = NAV_FOCUS_SCALE,
-                shape = CircleShape,
+                visuals = false,
                 onPressedChange = { pressed = it },
             )
-            // 底色挂在 focusRing 之后：scale 是 graphicsLayer，只缩放它后面的绘制，
-            // 挂外面会变成「边框和文字变大、胶囊原地不动」
+            // 色块：**选中优先**——当前页永远是青绿块，不管焦点在不在它身上。
+            // 之前是「聚焦优先」，点完标签焦点还留在上面，色块一直是白的，得移开才看见绿色，
+            // 用户会以为没选上。现在非选中的标签聚焦才显示白块，选中项一直青绿。
+            // 白块带透明度（0.85，按下 0.7）：纯白压深色底太惨白、刺眼，半透明后像一层毛玻璃。
             .background(
                 when {
-                    pressed -> C.Pressed
-                    focused -> C.Glass
+                    selected && pressed -> C.BrandMid
+                    selected -> C.Brand
+                    focused && pressed -> C.Text1.copy(alpha = 0.70f)
+                    focused -> C.Text1.copy(alpha = 0.85f)
                     else -> Color.Transparent
                 },
-                CircleShape,
+                blockShape,
             )
             .padding(horizontal = D.Lg, vertical = D.Sm),
     ) {
         TvText(
             text = item.label,
+            // 白块、青绿块上都用深色字（反色）；不在块上时用次要字色
+            color = if (focused || selected) C.Ink0 else C.Text2,
             style = T.Nav.copy(
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             ),
-            color = if (focused || selected) C.Text1 else C.Text2,
             maxLines = 1,
-        )
-        Box(
-            modifier = Modifier
-                .padding(top = 4.dp)
-                .width(18.dp)
-                .height(2.dp)
-                .background(if (selected) C.Brand else Color.Transparent, CircleShape),
         )
     }
 }
-
-/**
- * 导航项的聚焦放大倍数。
- *
- * 1.06 与卡片、按钮同一档（规范 5.2）。旧值 1.5 是「文字行没有描边」时代的替代方案，
- * 放大后相邻项会互相挤压；现在有胶囊底和描边，焦点已经够清楚，不需要靠尺寸硬撑。
- */
-private const val NAV_FOCUS_SCALE = 1.06f

@@ -63,6 +63,44 @@ class HomeFeedTest {
     )
 
     @Test
+    fun `主视觉用继续观看数据 按播放时间取最新6条`() {
+        val entries = (1..8).map { i -> entry("e$i", addedAt = i.toLong(), backdrop = "https://img/e$i.jpg") }
+        val records = (1..8).associate { i ->
+            "e$i" to PlaybackRecord(
+                entryId = "e$i",
+                fileId = "e$i-1",
+                positionMs = 60_000,
+                durationMs = 100_000,
+                updatedAt = i.toLong() * 1000,
+            )
+        }
+
+        val heroes = HomeFeed.continueHeroes(entries, records)
+
+        assertEquals(6, heroes.size)
+        // 按 updatedAt 倒序，取最新 6 条
+        assertEquals(listOf("e8", "e7", "e6", "e5", "e4", "e3"), heroes.map { it.id })
+    }
+
+    @Test
+    fun `继续观看为空 已看完 或没有背景图 都不进主视觉`() {
+        val watched = PlaybackRecord(entryId = "a", fileId = "a-1", positionMs = 60_000, durationMs = 100_000)
+        val a = entry("a", addedAt = 1, backdrop = "https://img/a.jpg")
+
+        // 没有播放记录
+        assertTrue(HomeFeed.continueHeroes(listOf(a), emptyMap()).isEmpty())
+        // 已看完
+        val done = PlaybackRecord(entryId = "a", fileId = "a-1", positionMs = 99_000, durationMs = 100_000)
+        assertTrue(HomeFeed.continueHeroes(listOf(a), mapOf("a" to done)).isEmpty())
+        // 没有背景图
+        val noBg = entry("b", addedAt = 2)
+        val bRecord = PlaybackRecord(entryId = "b", fileId = "b-1", positionMs = 60_000, durationMs = 100_000)
+        assertTrue(HomeFeed.continueHeroes(listOf(noBg), mapOf("b" to bRecord)).isEmpty())
+        // 有记录、有背景图 → 命中
+        assertEquals(listOf("a"), HomeFeed.continueHeroes(listOf(a), mapOf("a" to watched)).map { it.id })
+    }
+
+    @Test
     fun `主视觉挑最近入库且有背景图的条目`() {
         val entries = listOf(
             entry("old", addedAt = 100, backdrop = "https://img/old-b.jpg"),
@@ -80,6 +118,26 @@ class HomeFeedTest {
     fun `没有背景图时不出主视觉而不是拿海报顶替`() {
         val entries = listOf(entry("a", addedAt = 1))
         assertNull(HomeFeed.hero(entries, emptyMap()))
+    }
+
+    @Test
+    fun `主视觉轮播按入库倒序取前 N 条且跳过无背景图`() {
+        val entries = listOf(
+            entry("c", addedAt = 300, backdrop = "https://img/c.jpg"),
+            entry("no-bg", addedAt = 250), // 没背景图，不占名额
+            entry("b", addedAt = 200, backdrop = "https://img/b.jpg"),
+            entry("a", addedAt = 100, backdrop = "https://img/a.jpg"),
+        )
+
+        val heroes = HomeFeed.heroes(entries, emptyMap(), limit = 2)
+
+        assertEquals(listOf("c", "b"), heroes.map { it.id })
+    }
+
+    @Test
+    fun `主视觉轮播为空时首页整块不出`() {
+        assertTrue(HomeFeed.heroes(emptyList(), emptyMap()).isEmpty())
+        assertTrue(HomeFeed.heroes(listOf(entry("a", addedAt = 1)), emptyMap()).isEmpty())
     }
 
     @Test

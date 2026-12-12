@@ -130,6 +130,14 @@ fun Modifier.focusRing(
      * 事件来自内部 clickable 的 interactionSource——调用方不用再挂第二个 clickable。
      */
     onPressedChange: ((Boolean) -> Unit)? = null,
+    /**
+     * 是否绘制统一焦点视觉（内环 + 光晕 + 缩放）。
+     *
+     * 默认 true，全应用都用这套。传 false 只保留**点击、焦点、音效、requester** 这套机制，
+     * 焦点视觉交给调用方自己画——顶部菜单的色块需求：不要圈、不要描边、不要缩放，
+     * 只要一块纯色底。别的地方不要传 false，否则又回到「各组件自己实现焦点」的老路。
+     */
+    visuals: Boolean = true,
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
@@ -226,7 +234,7 @@ fun Modifier.focusRing(
         }
         .drawWithContent {
             drawContent()
-            if (!showFocus) return@drawWithContent
+            if (!visuals || !showFocus) return@drawWithContent
             drawFocusVisuals(shape, ringColor, glowColor, glow ?: D.FocusGlow)
         }
 }

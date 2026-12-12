@@ -21,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -29,16 +30,20 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import com.eleventv.tv.R
+import kotlinx.coroutines.launch
 import com.eleventv.tv.data.model.CardType
 import com.eleventv.tv.data.model.JobState
 import com.eleventv.tv.data.model.JobStatus
 import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.Row
 import com.eleventv.tv.data.model.TitleSummary
+import com.eleventv.tv.ui.HomeEntry
+import com.eleventv.tv.ui.HomeFocusRules
 import com.eleventv.tv.ui.HomeHero
 import com.eleventv.tv.ui.LocalNavFocus
+import com.eleventv.tv.ui.NavFocusState
 import com.eleventv.tv.ui.components.StateView
-import com.eleventv.tv.ui.components.TVHeroBanner
+import com.eleventv.tv.ui.components.TVHeroCarousel
 import com.eleventv.tv.ui.components.TVStatusBadge
 import com.eleventv.tv.ui.components.TvBadgeTone
 import com.eleventv.tv.ui.components.TvButton
@@ -75,14 +80,62 @@ import com.eleventv.tv.ui.design.T
  * 竖向滚动位置由路由层传入的 [pageScroll] 保存，横向位置由
  * [com.eleventv.tv.ui.RowScrollMemory] 记录，两者都不随页面重建丢失。
  *
- * @param hero 主视觉内容；媒体库里没有带背景图的条目时为 null，此时整块不出
+ * @param heroes 主视觉轮播的多条内容；媒体库里没有带背景图的条目时为空，此时整块不出
  * @param recent 「最近添加」条目（跨类型，按入库时间倒序）
  * @param pageScroll 竖向滚动状态，由 AppRoot 持有以跨页面保留
  */
+/** 落点重试的帧数。API 28 的电视组合一屏要好几帧，4 帧不够，10 帧能稳。 */
+private const val HOME_LAND_RETRIES = 10
+
+/**
+ * 执行一次首页落点：按 [HomeFocusRules] 的决策请求焦点，需要时把竖向滚动拉回顶部。
+ *
+ * 这两件事以前在启动、菜单↓、首行↑ 三处各写了一遍、注释也解释了三遍，现在只留这一份。
+ * 所有「该落哪 / 要不要滚顶部」的判断都在 [HomeFocusRules] 里，这里只做副作用。
+ *
+ * 逐帧重试是必须的：LazyColumn 的子项在测量阶段才组合，LaunchedEffect 跑在组合之后、
+ * 布局之前，此时 requester 还没挂到节点上，requestFocus 会直接抛异常。一帧就放弃的话
+ * 焦点会掉到组合里最靠前的可聚焦元素（顶部菜单），表现为「打开应用焦点在首页标签上」。
+ *
+ * @return 是否真的落上了
+ */
+internal suspend fun landHomeEntry(
+    target: HomeEntry,
+    entryRequester: FocusRequester?,
+    pageScroll: LazyListState,
+    navFocus: NavFocusState? = null,
+): Boolean {
+    if (target == HomeEntry.NAV_TAB) {
+        navFocus?.focusNavTab()
+        return true
+    }
+    if (entryRequester == null) return false
+
+    // 往下翻过行再按↑ 时，主视觉早已滚出视口、按钮节点被回收，直接 requestFocus 会失败，
+    // 按键就掉到空间导航上（跑回顶部菜单）。先滚回顶部让主视觉重新组合。
+    if (target == HomeEntry.HERO_ACTION) {
+        runCatching { pageScroll.scrollToItem(0) }
+    }
+
+    repeat(HOME_LAND_RETRIES) {
+        withFrameNanos { }
+        if (runCatching { entryRequester.requestFocus() }.isSuccess) {
+            if (HomeFocusRules.landingScrollsToTop(target)) {
+                // 聚焦后 bringIntoView 会把按钮送到视口中部（1080p 上约 y=823dp），
+                // 主视觉顶部被推出屏幕，2.2 加高的 72dp 等于白加。再拉回顶部。
+                withFrameNanos { }
+                runCatching { pageScroll.scrollToItem(0) }
+            }
+            return true
+        }
+    }
+    return false
+}
+
 @Composable
 fun HomeScreen(
     rows: List<Row>,
-    hero: HomeHero?,
+    heroes: List<HomeHero>,
     recent: List<TitleSummary>,
     libraryEmpty: Boolean,
     scanning: JobState,
@@ -94,8 +147,6 @@ fun HomeScreen(
     onPlayContinue: (TitleSummary) -> Unit,
     /** 主视觉播放：按 entryId 解析续播目标后直接起播 */
     onPlayHero: (String) -> Unit,
-    /** 主视觉「详情」 */
-    onOpenHeroDetail: (String) -> Unit,
     onViewAll: (MediaKind) -> Unit,
     onScan: () -> Unit,
     /** 停止当前扫描；库为空时的整页进度上会显示「停止扫描」 */
@@ -110,34 +161,42 @@ fun HomeScreen(
     onFocusHandled: () -> Unit = {},
 ) {
     val busy = scanning.status == JobStatus.Running || scraping.status == JobStatus.Running
+    val scope = rememberCoroutineScope()
     val navFocus = LocalNavFocus.current
 
-    val firstFocus = remember { FocusRequester() }
-    // 主视觉主按钮的焦点请求器与「内容区入口」是同一个节点：
-    // 菜单↓落这里、首行↑回这里、从详情页返回也回这里——三处指向同一块，不必各挂一个 requester
-    // （同一个节点只能绑一个，绑两次时后绑的生效、前一个 requestFocus 会静默失败）。
+    // 内容区的唯一入口：主视觉主按钮、空态主按钮、没有主视觉时的首行首卡都绑它。
+    //
+    // 四处指向同一块：菜单↓、启动落点、首行↑、从详情页返回。共用是刻意的——
+    // 同一个 requester 同时只能绑一个节点，而首页这几块本来就不会同时出现；
+    // 分开挂反而会出现「后绑的生效、前一个 requestFocus 静默失败」。
+    // 空态也绑它，菜单↓就不用先判断「首页现在是空态还是主视觉」。
     // 预览 / 单测等没有 [LocalNavFocus] 的场景退回本地 requester。
-    val heroPlayFocus = remember { FocusRequester() }
-    val heroRequester = if (navFocus != null) navFocus.contentEntry else heroPlayFocus
+    val localEntryFocus = remember { FocusRequester() }
+    val entryRequester = if (navFocus != null) navFocus.contentEntry else localEntryFocus
     var focusRequested by remember { mutableStateOf(false) }
 
-    // 行序列：继续观看 → 最近添加 → 各类型行。空行不进列表（不显示占位）。
-    // 标题按规范 3.1 叫「继续观看」：仓储里那行 id 是 continue，文案在页面这一层统一——
-    // 仓储只负责「有哪几行、放哪些片」，措辞属于 UI。
-    val continueRow = rows.firstOrNull { it.cardType == CardType.Wide }
-        ?.copy(title = "继续观看")
+    // 行序列：最近添加 → 各类型行。空行不进列表（不显示占位）。
+    //
+    // 「继续观看」不再单独占一行（2.2 定版）：它已经升格成顶部的主视觉轮播，
+    // 页面上再摆一行同样的内容是重复。仓储里那行（CardType.Wide）在这里被过滤掉，
+    // 它的数据由 [com.eleventv.tv.ui.HomeFeed.continueHeroes] 交给主视觉。
     val kindRows = rows.filterNot { it.cardType == CardType.Wide }
     val recentRow = remember(recent) {
         if (recent.isEmpty()) null else Row(id = "recent", title = "最近添加", items = recent)
     }
-    val displayRows = remember(continueRow, recentRow, kindRows) {
-        listOfNotNull(continueRow, recentRow) + kindRows
+    val displayRows = remember(recentRow, kindRows) {
+        listOfNotNull(recentRow) + kindRows
     }
 
     // 从详情页返回时，要恢复的那张卡可能在主视觉上，也可能在某一行里。
     // 打开的就是主视觉那部片时，交给主视觉的恢复逻辑，行内不再抢焦点。
-    val heroFocusId = focusId?.takeIf { it == hero?.id }
-    val rowFocusId = focusId?.takeIf { it != hero?.id }
+    val heroIds = remember(heroes) { heroes.map { it.id } }
+    val heroFocusId = focusId?.takeIf {
+        HomeFocusRules.heroIndexFor(heroIds, it) != HomeFocusRules.NO_PAGE
+    }
+    val rowFocusId = focusId?.takeIf {
+        HomeFocusRules.heroIndexFor(heroIds, it) == HomeFocusRules.NO_PAGE
+    }
     // 有来源行提示时优先它，并校验这行里确实有目标卡；校验不过再退回「第一个含它的行」。
     // 「最近添加」与类型行经常同时含同一部片，没有这层提示就会退到最近添加。
     val focusRow = remember(displayRows, rowFocusId, focusRowId) {
@@ -153,52 +212,40 @@ fun HomeScreen(
 
     LaunchedEffect(heroFocusId, pageScroll) {
         if (heroFocusId == null) return@LaunchedEffect
+        // 只负责把竖向滚回顶部；横向上哪一页、聚焦哪张由 TVHeroCarousel 按 focusHeroId 处理
         runCatching { pageScroll.scrollToItem(0) }
-        repeat(4) {
-            withFrameNanos { }
-            if (runCatching { heroRequester.requestFocus() }.isSuccess) {
-                onFocusHandled()
-                return@LaunchedEffect
-            }
-        }
-        onFocusHandled()
     }
 
-    LaunchedEffect(focusRow, rowFocusId, hero?.id) {
+    LaunchedEffect(focusRow, rowFocusId, heroes) {
         if (rowFocusId == null) return@LaunchedEffect
-        if (focusRow >= 0) {
-            // 主视觉是 LazyColumn 的第 0 项，行下标要整体后移一位，
-            // 否则从详情页退回时会滚到上一行（2.1 时代首页没有主视觉，这里不会撞上）
-            val offset = if (hero != null) 1 else 0
-            runCatching { pageScroll.scrollToItem(focusRow + offset) }
+        // 主视觉是第 0 项，行的 item 序号要整体后移一位。这个偏移 2.1 时代不存在
+        // （首页没有主视觉），所以「行下标直接用」会滚到上一行。规则在纯函数里有单测。
+        val itemIndex = HomeFocusRules.rowItemIndex(focusRow, heroes.size)
+        if (itemIndex != HomeFocusRules.NO_PAGE) {
+            runCatching { pageScroll.scrollToItem(itemIndex) }
         }
     }
 
-    // 首次进入的落点：有主视觉落主按钮；库为空落空态按钮；既没主视觉又没内容落首卡。
+    // 首次进入的落点，决策在 [HomeFocusRules.entry]：空态按钮 > 主视觉主按钮 > 首行首卡。
     // 已经带恢复意图（从详情返回）时让给上面的恢复逻辑，避免两边抢焦点。
     //
-    // **必须逐帧重试**：LazyColumn 的子项是在测量阶段才组合出来的，LaunchedEffect 跑在
-    // 组合之后、布局之前，此时 requester 还没挂到节点上，requestFocus 会直接抛异常——
-    // 一帧就放弃的话焦点会掉到组合里最靠前的可聚焦元素（顶部导航），表现为
-    // 「打开应用焦点在首页标签上，按↓先回菜单」。
-    LaunchedEffect(hero?.id, displayRows.size, libraryEmpty) {
+    // 执行交给 [landHomeEntry]：逐帧重试 + 需要时把竖向滚动拉回顶部。这两件事以前
+    // 在启动、菜单↓、首行↑ 三处各写了一遍、注释也解释了三遍，现在只有一份。
+    LaunchedEffect(heroes, displayRows.size, libraryEmpty) {
         if (focusRequested) return@LaunchedEffect
         if (focusId != null) {
             focusRequested = true
             return@LaunchedEffect
         }
-        repeat(4) {
-            withFrameNanos { }
-            val landed = when {
-                libraryEmpty -> runCatching { firstFocus.requestFocus() }.isSuccess
-                hero != null -> runCatching { heroRequester.requestFocus() }.isSuccess
-                else -> runCatching { navFocus?.contentEntry?.requestFocus() }.isSuccess
-            }
-            if (landed) {
-                focusRequested = true
-                return@LaunchedEffect
-            }
-        }
+        focusRequested = landHomeEntry(
+            target = HomeFocusRules.entry(
+                emptyActionAvailable = libraryEmpty,
+                heroCount = heroes.size,
+            ),
+            entryRequester = entryRequester,
+            pageScroll = pageScroll,
+            navFocus = navFocus,
+        )
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -210,7 +257,7 @@ fun HomeScreen(
                 iconRes = R.drawable.ic_storage,
                 brand = true,
                 action = {
-                    Box(Modifier.focusRequester(firstFocus)) {
+                    Box(Modifier.focusRequester(entryRequester)) {
                         TvButton(
                             onClick = onAddServer,
                             label = "添加媒体来源",
@@ -241,7 +288,7 @@ fun HomeScreen(
                 },
                 iconRes = R.drawable.ic_scan,
                 action = {
-                    Box(Modifier.focusRequester(firstFocus)) {
+                    Box(Modifier.focusRequester(entryRequester)) {
                         TvButton(
                             onClick = onScan,
                             label = if (scanning.status == JobStatus.Failed) "重新扫描" else "扫描媒体库",
@@ -253,11 +300,7 @@ fun HomeScreen(
                 },
             )
 
-            else -> Column(Modifier.fillMaxSize()) {
-                if (busy) {
-                    JobBanner(scanning = scanning, scraping = scraping)
-                }
-
+            else -> Box(Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = pageScroll,
                     verticalArrangement = Arrangement.spacedBy(D.RowSpacing),
@@ -265,25 +308,24 @@ fun HomeScreen(
                     contentPadding = PaddingValues(bottom = 72.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    if (hero != null) {
+                    if (heroes.isNotEmpty()) {
                         item("hero") {
-                            TVHeroBanner(
-                                hero = hero,
-                                onPlay = { onPlayHero(hero.id) },
-                                onDetail = { onOpenHeroDetail(hero.id) },
-                                playRequester = heroRequester,
+                            TVHeroCarousel(
+                                heroes = heroes,
+                                onPlay = { id -> onPlayHero(id) },
+                                playRequester = entryRequester,
                                 onUpToNav = {
                                     navFocus?.focusNavTab()
                                     true
                                 },
+                                focusHeroId = heroFocusId,
+                                onFocusHandled = onFocusHandled,
                             )
                         }
                     }
 
                     itemsIndexed(displayRows, key = { _, row -> row.id }) { index, row ->
                         val isFirst = index == 0
-                        // 「继续播放」行没有对应的分类页，不能给它一个点了没反应的「查看全部」
-                        val kind = MediaKind.entries.firstOrNull { it.name.lowercase() == row.id }
                         // 「继续播放」行（横版卡）点进去按续播口径直接起播，不进详情页；
                         // 其余类型行仍进详情页
                         val isContinueRow = row.cardType == CardType.Wide
@@ -294,27 +336,47 @@ fun HomeScreen(
                             } else {
                                 { summary -> onOpenTitle(row.id, summary) }
                             },
-                            onViewAll = kind?.let { k -> { onViewAll(k) } },
+                            // 2.2 定版取消行标题右侧的「查看全部」：入口交给顶部菜单的分类标签，
+                            // 行上不再多一个焦点位
+                            onViewAll = null,
                             // 只有包含目标卡的那一行才接收恢复意图，否则每行都会去抢焦点
                             focusId = rowFocusId.takeIf { index == focusRow },
                             onFocusHandled = onFocusHandled,
-                            // 首行按上键：有主视觉回主视觉主按钮，否则交还顶部菜单
+                            // 首行按上：有主视觉回主按钮，没有就还给顶部菜单。
+                            // 决策在 HomeFocusRules.upFromFirstRow，执行在 landHomeEntry
+                            // （里面会先把列表滚回顶部，让被回收的主视觉重新组合，再逐帧聚焦）
                             onUpKey = if (isFirst) {
                                 {
-                                    if (hero != null) {
-                                        runCatching { heroRequester.requestFocus() }.isSuccess
-                                    } else {
-                                        navFocus?.focusNavTab()
-                                        true
+                                    scope.launch {
+                                        landHomeEntry(
+                                            target = HomeFocusRules.upFromFirstRow(heroes.size),
+                                            entryRequester = entryRequester,
+                                            pageScroll = pageScroll,
+                                            navFocus = navFocus,
+                                        )
                                     }
+                                    true
                                 }
                             } else {
                                 null
                             },
                             // 主视觉已经占住菜单↓的入口，仅在没有主视觉时由首卡接住
-                            isContentEntry = hero == null && isFirst,
+                            isContentEntry = heroes.isEmpty() && isFirst,
                         )
                     }
+                }
+
+                // 扫描/刮削状态以悬浮胶囊的形式叠在右上角，不挤动主视觉：
+                // 之前是「占位压在列表上方」的一整条，扫描一开始就把主视觉顶下去一截，
+                // 看起来像在遮主视觉画面。改成悬浮后主视觉始终满屏，状态条只占右上角空档。
+                if (busy) {
+                    JobBanner(
+                        scanning = scanning,
+                        scraping = scraping,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = D.Md, end = D.ScreenPaddingX),
+                    )
                 }
             }
         }
@@ -358,51 +420,41 @@ private fun ScanProgressView(job: JobState, onStopScan: () -> Unit) {
  * 扫描 / 刮削进行中的状态条。
  *
  * 不阻塞浏览：用户可以继续在下面翻内容，状态条只提供状态与说明。
- * 它是**常驻在内容之上的一条细带**，不压在主视觉上、也不遮按键提示。
+ * 它是**悬浮在内容右上角的一颗胶囊**，只占主视觉图上的空档，不把主视觉顶下去、
+ * 也不遮底部按键提示。纯信息展示，没有可聚焦元素，不会抢焦点。
  */
 @Composable
 private fun JobBanner(
     scanning: JobState,
     scraping: JobState,
+    modifier: Modifier = Modifier,
 ) {
     val active = if (scanning.status == JobStatus.Running) scanning else scraping
     val isScrape = scanning.status != JobStatus.Running
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(D.Lg),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = D.ScreenPaddingX, end = D.ScreenPaddingX, top = D.Md)
-            .background(C.Ink1, RoundedCornerShape(D.RadiusPoster))
-            .padding(horizontal = D.Xl, vertical = D.Md),
+        horizontalArrangement = Arrangement.spacedBy(D.Md),
+        modifier = modifier
+            .background(C.Ink1.copy(alpha = 0.92f), RoundedCornerShape(D.RadiusPoster))
+            .padding(horizontal = D.Lg, vertical = D.Sm),
     ) {
         CircularProgressIndicator(
             color = if (isScrape) C.Brand else C.Mint,
             strokeWidth = 1.5.dp,
             modifier = Modifier.size(14.dp),
         )
-        Column(Modifier.weight(1f)) {
-            TVStatusBadge(
-                text = if (isScrape) "正在刮削" else "正在扫描",
-                tone = if (isScrape) TvBadgeTone.Primary else TvBadgeTone.Success,
-            )
-            VSpace(D.Xs)
-            TvText(
-                text = buildString {
-                    append(active.message.ifBlank { "准备中…" })
-                    if (active.total > 0) append("　${active.current}/${active.total}")
-                },
-                style = T.Caption,
-                color = C.Text2,
-                maxLines = 1,
-            )
-        }
-
+        TVStatusBadge(
+            text = if (isScrape) "正在刮削" else "正在扫描",
+            tone = if (isScrape) TvBadgeTone.Primary else TvBadgeTone.Success,
+        )
         TvText(
-            text = "设置页可手动触发",
+            text = buildString {
+                append(active.message.ifBlank { "准备中…" })
+                if (active.total > 0) append("　${active.current}/${active.total}")
+            },
             style = T.Caption,
-            color = C.Text3,
+            color = C.Text2,
             maxLines = 1,
         )
     }
