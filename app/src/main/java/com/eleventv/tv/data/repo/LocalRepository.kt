@@ -527,6 +527,7 @@ class LocalRepository(
     override suspend fun scan() {
         if (!scanMutex.tryLock()) return
         try {
+            val startedAt = System.currentTimeMillis()
             val servers = _servers.value
             if (servers.isEmpty()) {
                 _scanJob.value = JobState(JobStatus.Failed, error = "尚未添加 NAS 服务器")
@@ -640,6 +641,7 @@ class LocalRepository(
                     if (result.failedDirs > 0) {
                         append("；${result.failedDirs} 个目录读取失败，结果可能不完整（已保留上次的结果）")
                     }
+                    append("，耗时 ${(System.currentTimeMillis() - startedAt) / 1000} 秒")
                 },
                 details = result.failedDirPaths,
             )
@@ -651,6 +653,11 @@ class LocalRepository(
             if (result.failedDirs == 0) {
                 scanSnapshotStore.write(scanSnapshotSerializer, result.newSnapshot)
             }
+
+            // 扫描成功，给所有启用的服务器打上「最近扫描」时间戳。
+            // 放在 Done 之后：失败分支（fresh 空 / 目录全失败）不会走到这里，
+            // 那些「没真正扫到内容」的轮次不该更新这个时间。
+            markServersScanned()
 
             if (_settings.value.autoScrapeAfterScan && entries.isNotEmpty()) {
                 scrapeAll(force = false)
@@ -666,6 +673,23 @@ class LocalRepository(
             _scanJob.value = JobState(JobStatus.Failed, error = e.message ?: "扫描失败")
         } finally {
             scanMutex.unlock()
+        }
+    }
+
+    /**
+     * 扫描成功后，给所有启用的服务器打上「最近扫描」时间戳。
+     *
+     * 只更新 [SmbServer.lastScanAt]，不动其它字段；停用的服务器不参与扫描，时间戳也不动。
+     * 写盘复用 [persistServers]（含密码 seal 逻辑），保证和手动保存服务器的路径一致。
+     */
+    private suspend fun markServersScanned() = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val marked = _servers.value.map { server ->
+            if (server.enabled && server.lastScanAt != now) server.copy(lastScanAt = now) else server
+        }
+        if (marked != _servers.value) {
+            _servers.value = marked
+            persistServers()
         }
     }
 
@@ -772,6 +796,7 @@ class LocalRepository(
                             append("；失败 $failed 条")
                             if (top != null) append("，主要因为「${top.key}」")
                         }
+                        append("，耗时 ${(System.currentTimeMillis() - startedAt) / 1000} 秒")
                     },
                 )
             }

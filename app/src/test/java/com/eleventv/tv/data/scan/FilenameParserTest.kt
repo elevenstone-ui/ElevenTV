@@ -416,5 +416,24 @@ class FilenameParserTest {
             "Movie/The.Matrix.1999.1080p.BluRay.x265-RARBG/The.Matrix.1999.1080p.BluRay.x265-RARBG.mkv",
         )
         assertEquals("The Matrix", p.title)
+        // 顺手验证编码也从这条文件名里识别出来（x265）
+        assertEquals("H.265", p.codec)
+    }
+
+    // ---------------- 视频编码（从文件名识别，没写就不猜） ----------------
+
+    @Test
+    fun `文件名里的编码标记被识别`() {
+        assertEquals("H.265", parse("a.2160p.HEVC.mkv", "m/a.mkv").codec)
+        assertEquals("H.265", parse("a.2160p.x265.mkv", "m/a.mkv").codec)
+        assertEquals("H.264", parse("a.1080p.x264.mkv", "m/a.mkv").codec)
+        assertEquals("H.264", parse("a.1080p.AVC.mkv", "m/a.mkv").codec)
+        assertEquals("AV1", parse("a.2160p.AV1.mkv", "m/a.mkv").codec)
+        assertEquals("VP9", parse("a.1080p.VP9.mkv", "m/a.mkv").codec)
+    }
+
+    @Test
+    fun `文件名没写编码时返回空而不是拿扩展名猜`() {
+        assertNull(parse("a.2160p.BluRay.mkv", "m/a.mkv").codec)
     }
 }

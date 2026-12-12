@@ -17,12 +17,12 @@ data class TechFact(val label: String, val value: String)
  *
  * ## 为什么只能做到这几项
  *
- * [MediaFile] 里能拿到的只有文件大小、时长、文件名、`quality` 文本和所属共享。
- * 分辨率、视频编码、帧率、码率、HDR 具体格式、音频编码、声道这些字段在扫描阶段
- * 就没有解析过——Media3 只有真正播放时才拿得到 TrackInfo。所以这里不画它们，
- * 而不是画一排「未知」把面板填满。
+ * [MediaFile] 里能拿到的只有文件大小、时长、文件名、`quality`、`codec` 和所属共享。
+ * 其中 `quality`（分辨率标记）与 `codec`（编码标记）都是**从文件名识别**的，
+ * 不是实际媒体流参数。真正的 TrackInfo（精确分辨率、帧率、码率、音频声道）
+ * 只有播放时才拿得到，这里不画、也不写「未知」占位。
  *
- * 以后要补，正确路径是在播放器里采集 TrackInfo 并缓存，不是在这里猜文件名。
+ * 以后要补精确参数，正确路径是在播放器里采集 TrackInfo 并缓存。
  */
 object TechFacts {
 
@@ -52,6 +52,10 @@ object TechFacts {
 
         files.firstNotNullOfOrNull { it.quality?.takeIf { q -> q.isNotBlank() } }
             ?.let { facts += TechFact("画质", it) }
+
+        // 编码同样来自文件名（H.265/HEVC 这类标记），没写就不出现
+        files.firstNotNullOfOrNull { it.codec?.takeIf { c -> c.isNotBlank() } }
+            ?.let { facts += TechFact("编码", it) }
 
         serverName?.takeIf { it.isNotBlank() }?.let { facts += TechFact("媒体来源", it) }
 

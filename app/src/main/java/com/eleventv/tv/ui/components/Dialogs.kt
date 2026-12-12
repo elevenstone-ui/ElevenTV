@@ -66,7 +66,9 @@ fun TvDialog(
                 .padding(D.X2l),
         ) {
             TvText(title, style = T.Title1, color = C.Text1)
-            VSpace(D.Xl)
+            // 标题与内容的间距：16dp 偏大，短说明（如退出确认那一行）离标题太远、看着飘。
+            // 收到 8dp，说明贴着标题，视线更连贯。
+            VSpace(D.Md)
             // 内容区必须可滚动，否则字段一多就顶出屏幕。
             //
             // 之前「服务器编辑」弹窗就是这么坏掉的：协议/地址/端口/路径前缀被挤到屏幕上方
@@ -77,7 +79,11 @@ fun TvDialog(
             Column(
                 modifier = Modifier
                     .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    // 只留上下内边距保护竖向焦点环。横向**不缩进**：原来四边都缩进 9dp，
+                    // 标题在 24dp、内容在 33dp，说明文字比标题右移 9dp，看着没左对齐。
+                    // 横向焦点环本来就落在外层 24dp 内边距里，不会被裁。
+                    .padding(vertical = D.FocusOverflowRoom),
             ) {
                 content()
             }
@@ -116,6 +122,9 @@ fun ConfirmDialog(
 
     TvDialog(title = title, onDismiss = onDismiss, width = 420) {
         TvText(text, style = T.Body2, color = C.Text2)
+
+        // 说明与按钮之间留一档：content 里两者原本紧贴，说明文字几乎压在按钮上
+        VSpace(D.Xl)
 
         Row(
             horizontalArrangement = Arrangement.spacedBy(D.Lg),

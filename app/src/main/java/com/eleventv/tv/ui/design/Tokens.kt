@@ -209,6 +209,15 @@ val LightPalette = AppPalette(
 val LocalPalette = staticCompositionLocalOf { DarkPalette }
 
 /**
+ * 当前是否深色主题。由 [ElevenTheme] 提供。
+ *
+ * 主视觉的遮罩与文字要按深浅色切换两套：深色下深遮罩 + 亮字（影院感），
+ * 浅色下白遮罩 + 深字（浅色感）。Composable 拿不到 ElevenTheme 的入参，
+ * 所以用一个 CompositionLocal 传下去。
+ */
+val LocalDarkTheme = staticCompositionLocalOf { true }
+
+/**
  * 设计令牌 · 颜色（取值入口）。
  *
  * 这里只是 [LocalPalette] 的**转发器**，字段名保持历史写法不变。
@@ -614,6 +623,12 @@ object T {
  * 换主题时不会跟着变。
  */
 object G {
+    /**
+     * 主视觉遮罩的固定底色：不跟主题的深色（#080D15，即深色主题的 ink0）。
+     * 浅色主题下也用这个值，遮罩是「压暗」海报而非「盖白」。
+     */
+    private val HERO_SCRIM = Color(0xFF080D15)
+
     /** 品牌渐变：**只用于 Logo 与焦点光晕**，不做大面积背景 */
     val Brand: Brush @Composable @ReadOnlyComposable
         get() = Brush.linearGradient(listOf(C.Brand, C.BrandMid, C.Brand2))
@@ -622,16 +637,29 @@ object G {
     val Progress: Brush @Composable @ReadOnlyComposable
         get() = Brush.horizontalGradient(listOf(C.Brand, C.Mint))
 
-    /** 首页 Hero 左侧遮罩 */
+    /**
+     * 首页 Hero 左侧遮罩。
+     *
+     * **跟随主题**：深色下用固定深色（影院感、文字恒亮）；浅色下用页底色（白）+
+     * 更低的 alpha —— 白雾压得轻，海报从左侧透出来，文字用深色（见 HeroBanner）。
+     * 之前一律用深色，浅色主题下主视觉整个变成深色卡片，用户反馈「像深色模式」。
+     */
     val EdgeLeft: Brush @Composable @ReadOnlyComposable
-        get() = Brush.horizontalGradient(
-            colorStops = arrayOf(
-                0f to C.Ink0,
-                0.26f to C.Ink0.copy(alpha = 0.94f),
-                0.48f to C.Ink0.copy(alpha = 0.55f),
-                0.72f to Color.Transparent,
-            ),
-        )
+        get() {
+            val dark = LocalDarkTheme.current
+            val base = if (dark) HERO_SCRIM else C.Ink0
+            return Brush.horizontalGradient(
+                colorStops = arrayOf(
+                    // 左边缘两套主题都落成**不透明底色**：浅色下就是纯页底白，和屏幕
+                    // 左边、导航栏无缝（之前浅色左边缘只 82% 白，和页面之间有层灰膜）；
+                    // 深色下就是纯深底。往内再逐级透明，海报主体从左侧露出来。
+                    0f to base,
+                    0.24f to base.copy(alpha = if (dark) 0.94f else 0.72f),
+                    0.46f to base.copy(alpha = if (dark) 0.55f else 0.30f),
+                    0.70f to Color.Transparent,
+                ),
+            )
+        }
 
     /** Hero 底部遮罩 */
     val EdgeBottom: Brush @Composable @ReadOnlyComposable
@@ -646,19 +674,36 @@ object G {
     /**
      * 首页主视觉的底部遮罩：上半透、下半落到页底。
      *
-     * 和 [EdgeLeft] 叠加使用——左遮罩保证标题在左侧的深色底上可读，
-     * 底遮罩让大图自然过渡到下面的内容区，不会出现一条生硬的图片下边缘。
-     * 两个都是「页底色 → 透明」，浅色主题下自动变成白雾，不用另调。
+     * 和 [EdgeLeft] 叠加使用——左遮罩保证标题可读，底遮罩让大图自然过渡到内容区。
+     *
+     * **跟随主题**（同 [EdgeLeft]）：深色下深遮罩压暗海报；浅色下白雾压得更轻、
+     * 且底部不全白（0.72 而非 1.0），海报下沿能透出来——用户反馈「白色渐变盖住海报太多」。
      */
     val HeroBottom: Brush @Composable @ReadOnlyComposable
-        get() = Brush.verticalGradient(
-            colorStops = arrayOf(
-                0f to Color.Transparent,
-                0.38f to C.Ink0.copy(alpha = 0.18f),
-                0.70f to C.Ink0.copy(alpha = 0.82f),
-                1f to C.Ink0,
-            ),
-        )
+        get() {
+            val dark = LocalDarkTheme.current
+            val base = if (dark) HERO_SCRIM else C.Ink0
+            return Brush.verticalGradient(
+                colorStops = if (dark) {
+                    arrayOf(
+                        0f to Color.Transparent,
+                        0.38f to base.copy(alpha = 0.18f),
+                        0.70f to base.copy(alpha = 0.82f),
+                        1f to base,
+                    )
+                } else {
+                    // 浅色：上半完全透明，海报尽量露出来；白色只集中在底部一小条。
+                    // 但**底边必须落成不透明的页底色**——主视觉底边若半透明，和下面白色
+                    // 内容区之间会有一条割裂的接缝。缩小的是「盖住海报的区域」，不是底边。
+                    arrayOf(
+                        0f to Color.Transparent,
+                        0.60f to Color.Transparent,
+                        0.84f to base.copy(alpha = 0.5f),
+                        1f to base,
+                    )
+                },
+            )
+        }
 
     /**
      * OSD 顶部 / 底部遮罩。

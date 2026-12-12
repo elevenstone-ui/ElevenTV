@@ -1102,7 +1102,9 @@ class PlayerState(
     private fun buildPlayer(): ExoPlayer {
         val renderers = DefaultRenderersFactory(context).apply {
             setEnableDecoderFallback(true)
-            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+            // PREFER：优先用扩展软解。av1 走 dav1d（这台电视没有 AV1 硬解，只能软解）；
+            // 扩展不支持的格式（h264/h265 等）会自动回退到 MediaCodec 硬解，不受影响。
+            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             if (decoder != Decoder.Auto) {
                 setMediaCodecSelector(codecSelector(decoder))
             }

@@ -235,6 +235,7 @@ class Scanner(private val pool: SmbPool) {
                     kindOverride = r.kindOverride,
                     episodeTitle = parsed.episodeTitle,
                     quality = parsed.quality,
+                    codec = parsed.codec,
                 ),
                 parsed = parsed,
             )

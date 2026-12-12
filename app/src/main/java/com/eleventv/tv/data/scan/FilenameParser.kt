@@ -23,6 +23,8 @@ data class ParsedName(
      * 参与同名消歧的撞车判定，否则 S5 没写季号会和真 S1 撞键被拆成两条。
      */
     val seasonKnown: Boolean = true,
+    /** 视频编码，从文件名里的编码标记识别；文件名没写就是 null */
+    val codec: String? = null,
 )
 
 /**
@@ -92,6 +94,13 @@ object FilenameParser {
     private val Q_HDR10P = Regex("""(?i)(hdr10\+|hdr10plus|hdr10 ?plus)""")
     private val Q_HDR10 = Regex("""(?i)hdr10(?!\+)""")
     private val Q_HDR = Regex("""(?i)(\bhdr\b|hlg)""")
+
+    // 视频编码：从文件名里的编码标记识别。文件名没写编码的匹配不到，返回 null，
+    // 不拿扩展名（.mkv 可能是 H.264 也可能是 H.265）去猜。
+    private val C_H265 = Regex("""(?i)(\bh\.?265\b|\bx265\b|\bhevc\b)""")
+    private val C_H264 = Regex("""(?i)(\bh\.?264\b|\bx264\b|\bavc\b)""")
+    private val C_AV1 = Regex("""(?i)\bav1\b""")
+    private val C_VP9 = Regex("""(?i)\bvp9\b""")
 
     /** 发布组/编码/音轨之类，出现即从标题里剔除 */
     private val NOISE = Regex(
@@ -222,6 +231,7 @@ object FilenameParser {
         val base = fileName.substringBeforeLast('.')
         val pathText = relPath.lowercase()
         val quality = detectQuality(base)
+        val codec = detectCodec(base)
 
         // ---- 季 / 集 ----
         var season: Int? = null
@@ -439,6 +449,7 @@ object FilenameParser {
             // 季号兜底成 1 的那些情况（目录/文件名都没写季号）要标成 unknown，
             // 让同名消歧不拿它当「第 1 季」去撞集号。
             seasonKnown = if (isSeriesLike) season != null else true,
+            codec = codec,
         )
     }
 
@@ -715,6 +726,15 @@ object FilenameParser {
         Q_1080.containsMatchIn(text) -> "1080P"
         Q_720.containsMatchIn(text) -> "720P"
         Q_480.containsMatchIn(text) -> "480P"
+        else -> null
+    }
+
+    /** 视频编码：按 H.265 → H.264 → AV1 → VP9 的顺序取第一个命中的，都对不上返回 null */
+    private fun detectCodec(text: String): String? = when {
+        C_H265.containsMatchIn(text) -> "H.265"
+        C_H264.containsMatchIn(text) -> "H.264"
+        C_AV1.containsMatchIn(text) -> "AV1"
+        C_VP9.containsMatchIn(text) -> "VP9"
         else -> null
     }
 

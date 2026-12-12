@@ -288,6 +288,14 @@ data class SmbServer(
     val tls: Boolean = false,
     /** WebDAV 路径前缀（如 `/media`），空 = 服务器根 */
     val basePath: String = "",
+    /**
+     * 上次扫描成功的毫秒时间戳（0 = 从未扫过）。
+     *
+     * 2.2.3 起设置页的服务器卡片显示「最近扫描」。扫描是整库重建，一次扫描覆盖
+     * 所有启用的服务器，所以这里只记录「这台服务器上次参与成功扫描的时刻」，
+     * 不区分它这次扫到了多少。老数据没有这个字段，反序列化自动落到 0。
+     */
+    val lastScanAt: Long = 0,
 ) {
     val display: String get() = if (port == 445) host else "$host:$port"
 
@@ -378,6 +386,13 @@ data class MediaFile(
     /** 单集评分 */
     val rating: Double? = null,
     val quality: String? = null,
+    /**
+     * 视频编码，从**文件名**里的编码标记识别（H.265 / H.264 / AV1 / VP9）。
+     *
+     * 这是「文件名声明的编码」，不是实际媒体流编码——真正的 TrackInfo 只有播放时
+     * 才拿得到。文件名没写编码时为 null，按规范不展示、不猜。
+     */
+    val codec: String? = null,
 )
 
 /**

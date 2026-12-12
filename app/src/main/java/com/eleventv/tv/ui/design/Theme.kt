@@ -59,7 +59,10 @@ fun ElevenTheme(
 
     // LocalPalette 与 MaterialTheme 必须一起换：只换一个会出现「C.Text1 已变黑、
     // Material 仍是深色」的混色帧
-    CompositionLocalProvider(LocalPalette provides palette) {
+    CompositionLocalProvider(
+        LocalPalette provides palette,
+        LocalDarkTheme provides dark,
+    ) {
         MaterialTheme(colorScheme = scheme, typography = typography, shapes = shapes, content = content)
     }
 }

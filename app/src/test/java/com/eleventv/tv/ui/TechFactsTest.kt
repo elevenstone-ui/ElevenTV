@@ -14,6 +14,7 @@ class TechFactsTest {
         size: Long = 0,
         duration: Long = 0,
         quality: String? = null,
+        codec: String? = null,
         share: String = "Movies",
     ) = MediaFile(
         id = name,
@@ -24,6 +25,7 @@ class TechFactsTest {
         sizeBytes = size,
         durationMs = duration,
         quality = quality,
+        codec = codec,
     )
 
     // ---- 大小 ----
@@ -126,5 +128,18 @@ class TechFactsTest {
         val files = listOf(file("a.mkv", quality = null), file("b.mkv", quality = "2160p"))
         val map = TechFacts.panel(files).associate { it.label to it.value }
         assertEquals("2160p", map["画质"])
+    }
+
+    @Test
+    fun `编码取第一个非空值`() {
+        val files = listOf(file("a.mkv", codec = null), file("b.mkv", codec = "H.265"))
+        val map = TechFacts.panel(files).associate { it.label to it.value }
+        assertEquals("H.265", map["编码"])
+    }
+
+    @Test
+    fun `文件名没写编码时不出现编码行`() {
+        val facts = TechFacts.panel(listOf(file("a.mkv")))
+        assertTrue(facts.none { it.label == "编码" })
     }
 }

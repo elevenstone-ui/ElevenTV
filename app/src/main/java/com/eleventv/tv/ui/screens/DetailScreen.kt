@@ -57,6 +57,7 @@ import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.PlaybackRecord
 import com.eleventv.tv.data.repo.continueFileFor
 import com.eleventv.tv.data.repo.episodeLabel
+import com.eleventv.tv.ui.DetailText
 import com.eleventv.tv.ui.FocusRules
 import com.eleventv.tv.ui.TechFacts
 import com.eleventv.tv.ui.components.CastCard
@@ -89,6 +90,7 @@ import com.eleventv.tv.ui.design.focusRing
  * 播放键莫名其妙跑到很上面」。
  * 所以头部（海报 + 标题 + 元信息 + 按钮）固定在顶部，只有简介与选集区滚动。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DetailScreen(
     entry: LibraryEntry?,
@@ -303,7 +305,9 @@ fun DetailScreen(
                 }
 
                 item("seasonOverview") {
-                    entry.seasonOverviews[season]?.takeIf { it.isNotBlank() }?.let {
+                    // 整剧简介与当季简介内容相同时不再重复一遍：刮削源常把同一段
+                    // 原样填进两个字段，页面上就是同一段话连读两次。
+                    DetailText.seasonOverview(entry.overview, entry.seasonOverviews[season])?.let {
                         TvText(
                             text = it,
                             style = T.Body2,
@@ -317,7 +321,11 @@ fun DetailScreen(
                 // 选集：横向一行海报，左右移动选择。
                 // 竖排一行一条的列表在几十集的剧集上要点几十次「下」才能到后面，
                 // 横向滑动一屏能扫到 4 张，配合季标签定位更快。
-                item("episodes") {
+                //
+                // 电影不摆这一行：它只有一个文件，下方再挂一张 16:9 宽幅卡（剧照 + 片名），
+                // 只是把头部那个「播放」按钮换个样子重复一遍，还白占半屏。
+                // 电影的唯一入口就是头部的播放键，往下直接是参演 / 技术信息。
+                if (entry.kind != MediaKind.MOVIE) item("episodes") {
                     // 横向列表的滚动位置按季保存：切季时若沿用上一季的偏移，
                     // 会从第 7 集开始显示，看着像"这一季只有后半段"
                     val epState = remember(season) { LazyListState() }
@@ -457,57 +465,64 @@ fun DetailScreen(
                     }
                 }
 
-                // 技术信息：放在演员之后、文件清单之前，属于「想深入了解才看」的内容，
-                // 不占首屏，也不影响「打开就播」的主路径
-                if (techFacts.isNotEmpty()) {
+                // 技术信息 + 文件清单：放在演员之后，属于「想深入了解才看」的内容。
+                // 纯展示，但必须可聚焦——详情页滚动区在它之前最后一个可聚焦元素是
+                // 参演的艺人头像，不把这里做成焦点节点，按↓就下不来、列表也不滚。
+                if (entry.files.isNotEmpty()) {
                     item("tech") {
-                        Column(modifier = Modifier.padding(top = D.Xl)) {
-                            TvText("技术信息", style = T.Title1, color = C.Text1)
-                            VSpace(D.Md)
-                            techFacts.forEach { fact ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(vertical = 2.dp),
-                                ) {
-                                    // 固定标签列宽，值才不会一列一列地错位
-                                    TvText(
-                                        text = fact.label,
-                                        style = T.Caption,
-                                        color = C.Text3,
-                                        modifier = Modifier.width(96.dp),
-                                    )
-                                    TvText(
-                                        text = fact.value,
-                                        style = T.Caption,
-                                        color = C.Text2,
-                                    )
+                        Column(
+                            modifier = Modifier
+                                .padding(top = D.Xl)
+                                // 可聚焦，但不画焦点框（visuals=false）：不再是一块「卡片」
+                                .focusRing(onClick = null, scale = 1.0f, visuals = false)
+                                .padding(vertical = D.Md),
+                        ) {
+                            TvText("技术信息", style = T.CardTitle, color = C.Text1)
+                            VSpace(D.Sm)
+                            // 横向排列：一行放不下自动换行，每项「标签 值」
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(D.Xl),
+                                verticalArrangement = Arrangement.spacedBy(D.Sm),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                techFacts.forEach { fact ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TvText(fact.label, style = T.Caption, color = C.Text3)
+                                        HSpace(D.Xs)
+                                        TvText(fact.value, style = T.Caption, color = C.Text2)
+                                    }
                                 }
                             }
-                        }
-                    }
-                }
 
-                item("footer") {
-                    TvText(
-                        text = "已识别 ${entry.files.size} 个文件" +
-                            (entry.scrapeSource?.let { " · 数据源 $it" } ?: ""),
-                        style = T.Caption,
-                        color = C.Text3,
-                        maxLines = 1,
-                    )
-                    // 源文件清单：刮削失败/错配时按这里的路径去改文件名或目录名。
-                    // file.path 是「扫描根」下的完整相对路径（含文件名）；share 为共享名
-                    // （WebDAV 下恒为空，不拼前导斜杠）。文件名原样，不做任何清洗。
-                    entry.files.forEach { file ->
-                        val sourcePath = if (file.share.isBlank()) file.path else "${file.share}/${file.path}"
-                        TvText(
-                            text = sourcePath,
-                            style = T.Micro,
-                            color = C.Text3.copy(alpha = 0.8f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
+                            VSpace(D.Lg)
+                            TvText(
+                                text = "已识别 ${entry.files.size} 个文件" +
+                                    (entry.scrapeSource?.let { " · 数据源 $it" } ?: ""),
+                                style = T.Caption,
+                                color = C.Text3,
+                                maxLines = 1,
+                            )
+                            // 实际文件路径与文件名：刮削失败/错配时按这里去改文件名或目录名。
+                            // file.path 是「扫描根」下的完整相对路径（含文件名）；share 为共享名
+                            // （WebDAV 下恒为空，不拼前导斜杠）。文件名原样，不做任何清洗。
+                            entry.files.forEach { file ->
+                                // share 与 path 之间只留一个斜杠：path 本身常以 / 开头，
+                                // 直接拼 "${share}/${path}" 会出来 media//电影/... 这种双斜杠
+                                val sourcePath = if (file.share.isBlank()) {
+                                    file.path
+                                } else {
+                                    file.share.trimEnd('/') + "/" + file.path.trimStart('/')
+                                }
+                                TvText(
+                                    text = sourcePath,
+                                    style = T.Micro,
+                                    color = C.Text3.copy(alpha = 0.8f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -707,7 +722,13 @@ private fun InfoColumn(
             horizontalArrangement = Arrangement.spacedBy(D.Lg),
             // preview 先于子按钮收到事件，能盖过空间导航
             modifier = Modifier.onPreviewKeyEvent { e ->
-                if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) {
+                // 电影下方没有选集行，↓ 不接管：交给空间导航落到参演 / 技术信息。
+                // 硬拦着会把焦点困在按钮行，按 ↓ 像没反应。
+                if (
+                    entry.kind != MediaKind.MOVIE &&
+                    e.type == KeyEventType.KeyDown &&
+                    e.key == Key.DirectionDown
+                ) {
                     onDownToEpisodes()
                     true
                 } else {

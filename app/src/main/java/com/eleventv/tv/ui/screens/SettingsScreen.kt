@@ -61,9 +61,11 @@ import com.eleventv.tv.ui.components.TvTextField
 import com.eleventv.tv.ui.components.VSpace
 import com.eleventv.tv.ui.ContentEntryTarget
 import com.eleventv.tv.ui.LocalNavFocus
+import com.eleventv.tv.ui.TimeAgo
 import com.eleventv.tv.ui.upToNavTab
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
+import com.eleventv.tv.ui.design.LocalDarkTheme
 import com.eleventv.tv.ui.design.T
 import com.eleventv.tv.ui.design.focusRing
 import kotlinx.coroutines.launch
@@ -1179,7 +1181,14 @@ private fun ServerBlock(
         horizontalArrangement = Arrangement.spacedBy(D.Lg),
         modifier = Modifier
             .fillMaxWidth()
-            .background(C.Ink2, RoundedCornerShape(D.RadiusPoster))
+            // 服务器条目是「卡片里的子卡片」，要比外层卡片亮（浮起）。
+            // 但 ink1/ink3 的亮暗在深浅色下是反的：深色下 ink3(#192635) > ink1(#111B28)，
+            // 浅色下 ink3(#D6DCE6) < ink1(#FFFFFF)——固定用 ink3 会让浅色下的条目发灰、
+            // 比白卡片还暗，看着像凹陷。所以按主题取：深色用 ink3，浅色用 ink1（白）。
+            .background(
+                if (LocalDarkTheme.current) C.Ink3 else C.Ink1,
+                RoundedCornerShape(D.RadiusPoster),
+            )
             .padding(horizontal = D.Xl, vertical = D.Md),
     ) {
         Icon(
@@ -1203,6 +1212,15 @@ private fun ServerBlock(
                             (root.kind?.let { "（${it.label}）" } ?: "")
                     }
                     .orEmpty(),
+                style = T.Caption,
+                color = C.Text3,
+                maxLines = 1,
+            )
+            // 目录数 + 最近扫描：2.2.3 起补上，规范 3.5 要求卡片能一眼看到这两项
+            TvText(
+                text = "${server.mediaRoots.size} 个目录 · " +
+                    TimeAgo.format(System.currentTimeMillis(), server.lastScanAt)
+                        .ifEmpty { "从未扫描" },
                 style = T.Caption,
                 color = C.Text3,
                 maxLines = 1,

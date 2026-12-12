@@ -41,6 +41,8 @@ import kotlinx.coroutines.launch
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.G
+import com.eleventv.tv.ui.design.LocalDarkTheme
+import com.eleventv.tv.ui.design.Media
 import com.eleventv.tv.ui.design.T
 
 /**
@@ -96,6 +98,10 @@ fun TVHeroBanner(
     playRequester: FocusRequester? = null,
     onKeyDown: ((Key) -> Boolean)? = null,
 ) {
+    // 文字按深浅色切换：深色主题亮字压深遮罩（影院感），浅色主题深字压白遮罩（浅色感）
+    val dark = LocalDarkTheme.current
+    val titleColor = if (dark) Media.Fg else C.Text1
+    val bodyColor = if (dark) Media.FgDim else C.Text2
     // 只有海报、没有背景图的条目不会走到这里（HomeFeed 已经过滤），
     // 所以不用给 AsyncImage 之外再准备一层「无图」布局
     val shape = RoundedCornerShape(bottomStart = D.RadiusHero, bottomEnd = D.RadiusHero)
@@ -115,7 +121,8 @@ fun TVHeroBanner(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // 左侧与底部遮罩：两个都是「页底色 → 透明」，浅色主题自动变白雾
+        // 左侧与底部遮罩：跟随主题（见 G.EdgeLeft / G.HeroBottom）——
+        // 深色下深遮罩压暗海报、文字亮；浅色下白雾压得更轻、海报透出、文字深。
         Box(Modifier.fillMaxSize().background(G.EdgeLeft))
         Box(Modifier.fillMaxSize().background(G.HeroBottom))
 
@@ -131,7 +138,7 @@ fun TVHeroBanner(
             TvText(
                 text = hero.title,
                 style = T.HeroTitle,
-                color = C.Text1,
+                color = titleColor,
                 maxLines = 2,
                 minLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -155,7 +162,7 @@ fun TVHeroBanner(
                 TvText(
                     text = hero.meta.joinToString("  ·  "),
                     style = T.Meta,
-                    color = C.Text2,
+                    color = bodyColor,
                     maxLines = 1,
                     minLines = 1,
                 )
@@ -168,7 +175,7 @@ fun TVHeroBanner(
             TvText(
                 text = hero.overview.orEmpty(),
                 style = T.Body,
-                color = C.Text2,
+                color = bodyColor,
                 maxLines = 2,
                 minLines = 2,
                 overflow = TextOverflow.Ellipsis,
