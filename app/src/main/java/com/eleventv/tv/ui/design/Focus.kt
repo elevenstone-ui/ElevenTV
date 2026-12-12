@@ -6,8 +6,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,7 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.eleventv.tv.ui.sound.LocalUiSound
 
 /**
- * 统一焦点视觉：0.5dp 内描边 + 1dp 品牌光晕 + 可选缩放 + 可选落影。
+ * 统一焦点视觉：0.75dp 内描边 + 1.25dp 品牌光晕（合计 2dp）+ 可选缩放 + 可选落影。
  *
  * 全应用**只有这一种焦点视觉**，组件不得自己实现。
  *
@@ -110,6 +112,24 @@ fun Modifier.focusRing(
      * 内环等于隐形，光晕是唯一焦点信号。普通控件不要传。
      */
     glow: Dp? = null,
+    /**
+     * 内环颜色，null 表示用主题的 [com.eleventv.tv.ui.design.AppPalette.focusRing]。
+     *
+     * 只有**底色与焦点色同族**的控件需要覆盖：主按钮是主色底，而焦点环也是主色，
+     * 两者相差不到 1.2:1，环等于画在空气里。这类控件传入与它文字同色的环
+     * （`onPrimary`，两套主题下都与底色高对比），焦点就一眼可见。
+     */
+    ring: Color? = null,
+    /**
+     * 按下状态回调，可选。
+     *
+     * 规范 4 要求所有组件支持「正常 / 焦点 / 按下 / 禁用 / 加载」。焦点视觉由这里统一画，
+     * 但按下时的底色变化必须由组件自己决定（按钮压暗、卡片轻微下沉），所以只把
+     * [MutableInteractionSource] 里的事件转出去，不替调用方做视觉决策。
+     *
+     * 事件来自内部 clickable 的 interactionSource——调用方不用再挂第二个 clickable。
+     */
+    onPressedChange: ((Boolean) -> Unit)? = null,
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
@@ -117,8 +137,22 @@ fun Modifier.focusRing(
     // 音效入口：默认 null（播放器 / 单测 / 预览都没有），所以不必到处判断该不该静音
     val uiSound = LocalUiSound.current
 
+    // 按下态：只转发按压事件，Release / Cancel 都算抬起——遥控器长按后移开焦点时
+    // 只会收到 Cancel，漏掉它按钮会永远停在按下态
+    if (onPressedChange != null) {
+        LaunchedEffect(interaction) {
+            interaction.interactions.collect { event ->
+                when (event) {
+                    is PressInteraction.Press -> onPressedChange(true)
+                    is PressInteraction.Release, is PressInteraction.Cancel -> onPressedChange(false)
+                    else -> Unit
+                }
+            }
+        }
+    }
+
     // 颜色必须在组合阶段取出来：draw 闭包里不能读 @Composable 取值器（见 C 的注释）
-    val ringColor = C.FocusRing
+    val ringColor = ring ?: C.FocusRing
     val glowColor = C.FocusGlow
 
     // Compose 焦点点亮，或被外部 highlighted 直接点亮，二者取一；enabled 关掉时都不亮
@@ -270,7 +304,7 @@ private fun DrawScope.drawFocusVisuals(
     val ringPx = D.FocusRing.toPx()
     val glowPx = glowWidth.toPx()
 
-    // 内环：轮廓内缩 ringPx，描边宽 2×ringPx → 精确覆盖内侧 [0, 0.5dp]
+    // 内环：轮廓内缩 ringPx，描边宽 2×ringPx → 精确覆盖内侧 [0, 0.75dp]
     if (size.width > ringPx * 2f && size.height > ringPx * 2f) {
         val inner = shape.createOutline(
             Size(size.width - ringPx * 2f, size.height - ringPx * 2f),
@@ -282,7 +316,7 @@ private fun DrawScope.drawFocusVisuals(
         }
     }
 
-    // 光晕：轮廓外扩 glowPx/2，描边宽 glowPx → 精确覆盖外侧 [0, 1dp]
+    // 光晕：轮廓外扩 glowPx/2，描边宽 glowPx → 精确覆盖外侧 [0, 1.25dp]
     val outer = shape.createOutline(
         Size(size.width + glowPx, size.height + glowPx),
         layoutDirection,

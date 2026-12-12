@@ -75,7 +75,7 @@ fun FranchiseScreen(
                 .fillMaxWidth()
                 .padding(start = D.ScreenPaddingX, end = D.ScreenPaddingX, top = D.Xl, bottom = D.Md),
         ) {
-            TvText("系列", style = T.Headline, color = C.Text1)
+            TvText("系列", style = T.PageTitle, color = C.Text1)
             Box(Modifier.padding(top = D.Md)) {
                 TvText(
                     text = "共 ${franchises.size} 个系列",
@@ -156,7 +156,7 @@ fun FranchiseDetailScreen(
                 .fillMaxWidth()
                 .padding(start = D.ScreenPaddingX, end = D.ScreenPaddingX, top = D.Xl, bottom = D.Md),
         ) {
-            TvText(name, style = T.Headline, color = C.Text1, maxLines = 1)
+            TvText(name, style = T.PageTitle, color = C.Text1, maxLines = 1)
             Box(Modifier.padding(top = D.Md)) {
                 TvText(
                     text = "共 $count 部",

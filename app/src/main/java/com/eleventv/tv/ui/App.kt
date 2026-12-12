@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -156,6 +157,16 @@ fun AppRoot(
     var returnFocusId by remember { mutableStateOf<String?>(null) }
 
     /**
+     * 首页返回时焦点该落在哪一行（行 id，如 "continue" / "recent" / "movie"）。
+     *
+     * 光有 [returnFocusId] 不够：2.2 起首页多了「最近添加」行，同一部片经常同时出现在
+     * 最近添加和它的类型行里。只按条目 id 找，会命中**列表里第一个**含它的行——
+     * 用户在「动漫」行点开、退回来却落在「最近添加」，等于把翻找的力气白费。
+     * 所以点开时把行 id 一并记下，首页优先用这一行。
+     */
+    var homeReturnRowId by remember { mutableStateOf<String?>(null) }
+
+    /**
      * 「系列」页要还焦点给哪一张系列卡（形如 "franchise::异形"）。
      *
      * 独立于 [returnFocusId]：后者在 FranchiseDetail 页内任一电影海报聚焦时会被清空
@@ -182,6 +193,15 @@ fun AppRoot(
      * 让焦点保留在设置菜单项上。
      */
     var navFocusIntent by remember { mutableStateOf<String?>(null) }
+
+    /**
+     * 一次性意图：进入分类页时是否主动把焦点交给第一张海报。
+     *
+     * 首页的「查看全部」点下去时焦点在内容区，页面一换原节点消失，焦点会落回顶部菜单的
+     * 「首页」标签上。从顶部菜单切过去则相反——焦点本来就该留在标签上（按↓才进海报墙）。
+     * 两种来路在这里分开记，进入后由 [BrowseScreen] 消费并清掉。
+     */
+    var contentFocusIntent by remember { mutableStateOf(false) }
 
     /**
      * 重新匹配（错配纠正）弹窗。
@@ -267,6 +287,7 @@ fun AppRoot(
             // 主动切到顶层页面时清掉恢复意图：否则焦点会莫名跳到某张旧卡上
             Screen.Home, Screen.Settings, Screen.Onboarding, Screen.Franchises, Screen.Search, Screen.Live -> {
                 returnFocusId = null
+                homeReturnRowId = null
                 franchiseReturnFocusId = null
                 stack = listOf(target)
             }
@@ -353,6 +374,29 @@ fun AppRoot(
 
     // 首页行由「媒体库 + 播放记录」计算，任一变化都要重算
     val homeRows = remember(library, playback) { repo.homeRows() }
+
+    /**
+     * 首页的主视觉与「最近添加」。
+     *
+     * 两者都由真实媒体库推导（[HomeFeed]），不放在仓储里：它们只在首页出现，
+     * 且不涉及扫描、播放或落盘。播放记录先建索引，避免每条目录都线性查找一遍。
+     */
+    val playbackByEntry = remember(playback) { playback.associateBy { it.entryId } }
+    val homeHero = remember(library, playbackByEntry) {
+        HomeFeed.hero(library.entries, playbackByEntry)
+    }
+    val homeRecent = remember(library, playbackByEntry) {
+        HomeFeed.recentlyAdded(library.entries, playbackByEntry)
+    }
+
+    /**
+     * 首页的竖向滚动位置与各行横向位置。
+     *
+     * 必须放在路由层：页面切换时内容树整体重建，页面内部的 `remember` 全部丢弃；
+     * 状态留在这里，用户从设置页或详情页回来时能落回原处（规范 7.3）。
+     */
+    val homeScroll = rememberLazyListState()
+    val homeRowScroll = remember { RowScrollMemory() }
     val browseItems = remember(library, playback, current) {
         (current as? Screen.Browse)?.let { screen ->
             repo.titlesOf(screen.kind).map { entry ->
@@ -389,7 +433,10 @@ fun AppRoot(
         }.orEmpty()
     }
 
-    CompositionLocalProvider(LocalNavFocus provides navFocus) {
+    CompositionLocalProvider(
+        LocalNavFocus provides navFocus,
+        LocalRowScrollMemory provides homeRowScroll,
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -402,6 +449,8 @@ fun AppRoot(
                         onSelect = { item: NavItem ->
                             navHasFocus = true
                             navFocusIntent = null
+                            // 从菜单切过去：焦点留在标签上，别把内容区抢走
+                            contentFocusIntent = false
                             when (item.id) {
                                 "home" -> go(Screen.Home)
                                 "settings" -> go(Screen.Settings)
@@ -434,11 +483,16 @@ fun AppRoot(
 
                     Screen.Home -> HomeScreen(
                         rows = homeRows,
+                        hero = homeHero,
+                        recent = homeRecent,
                         libraryEmpty = library.entries.isEmpty(),
                         scanning = scanJob,
                         scraping = scrapeJob,
                         hasServers = servers.isNotEmpty(),
-                        onOpenTitle = { summary -> go(Screen.Detail(summary.id)) },
+                        onOpenTitle = { rowId, summary ->
+                            homeReturnRowId = rowId
+                            go(Screen.Detail(summary.id))
+                        },
                         // 「继续播放」行不进详情页，按续播口径（上次那集）直接起播
                         onPlayContinue = { summary ->
                             val entry = library.entries.firstOrNull { it.id == summary.id } ?: return@HomeScreen
@@ -447,13 +501,29 @@ fun AppRoot(
                             ) ?: return@HomeScreen
                             onPlayFile(entry, file)
                         },
-                        onViewAll = { kind -> go(Screen.Browse(kind)) },
+                        // 主视觉播放沿用同一条续播口径，避免「主视觉从头播、继续观看行接着播」
+                        onPlayHero = { id ->
+                            val entry = library.entries.firstOrNull { it.id == id }
+                            val file = entry?.continueFileFor(playbackByEntry[id])
+                            if (entry != null && file != null) onPlayFile(entry, file)
+                        },
+                        onOpenHeroDetail = { id -> go(Screen.Detail(id)) },
+                        onViewAll = { kind ->
+                            // 从内容区进分类页：进来直接把焦点交给第一张海报
+                            contentFocusIntent = true
+                            go(Screen.Browse(kind))
+                        },
                         onScan = { startScan() },
                         onStopScan = { stopScan() },
                         onScrape = { scope.launch { repo.scrapeAll() } },
                         onAddServer = { go(Screen.Settings) },
+                        pageScroll = homeScroll,
                         focusId = returnFocusId,
-                        onFocusHandled = { returnFocusId = null },
+                        focusRowId = homeReturnRowId,
+                        onFocusHandled = {
+                            returnFocusId = null
+                            homeReturnRowId = null
+                        },
                     )
 
                     is Screen.Browse -> BrowseScreen(
@@ -463,6 +533,8 @@ fun AppRoot(
                         onBack = { go(Screen.Home) },
                         focusId = returnFocusId,
                         onFocusHandled = { returnFocusId = null },
+                        requestInitialFocus = contentFocusIntent,
+                        onInitialFocusHandled = { contentFocusIntent = false },
                     )
 
                     // 详情页**固定深色**，不跟随外观开关：整屏剧照靠「越往下越黑」的

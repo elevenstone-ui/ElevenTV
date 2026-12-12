@@ -257,7 +257,7 @@ private fun IntroPanel(modifier: Modifier = Modifier) {
     ) {
         BrandLogo(showWordmark = true, markSize = D.LogoMarkAbout)
         VSpace(D.X2l)
-        TvText("连接你的 NAS", style = T.Headline, color = C.Text1)
+        TvText("连接你的 NAS", style = T.PageTitle, color = C.Text1)
         VSpace(D.Xl)
         TvText(
             text = "ElevenTV 只读取局域网里 SMB 共享或 WebDAV 目录上的视频，不上传、不转码、不依赖任何在线服务。",

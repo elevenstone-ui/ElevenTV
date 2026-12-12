@@ -92,8 +92,13 @@ object FocusRules {
      * 退回空间导航，落点和滚动双双失控。
      *
      * 入口由页面类型唯一决定，海报网格只在 POSTER_FIRST 时才挂/才拦首行↑。
+     *
+     * 首页在 2.2 起有了主视觉：菜单↓的目标是主视觉的主按钮（「播放/继续观看」），
+     * 这是「打开应用就能开始看」的第一落点。媒体库没有可用的背景图时首页不出主视觉，
+     * 由首页自己把入口改挂到第一行首卡或空态按钮上（见 HomeScreen）。
      */
     fun contentEntryTarget(screen: Screen): ContentEntryTarget = when (screen) {
+        is Screen.Home -> ContentEntryTarget.HERO_ACTION
         is Screen.Search -> ContentEntryTarget.SEARCH_FIELD
         is Screen.Settings -> ContentEntryTarget.FIRST_BUTTON
         else -> ContentEntryTarget.POSTER_FIRST
@@ -102,7 +107,9 @@ object FocusRules {
 
 /** 内容入口的挂载目标；决定菜单↓落到哪个组件上 */
 enum class ContentEntryTarget {
-    /** 海报网格/首页行的第一张卡（首页、各分类页、系列页、直播页） */
+    /** 首页主视觉的主按钮（播放 / 继续观看） */
+    HERO_ACTION,
+    /** 海报网格/首页行的第一张卡（各分类页、系列页、直播页） */
     POSTER_FIRST,
     /** 搜索页的输入框——必须能进搜索框，否则筛选项也到不了 */
     SEARCH_FIELD,

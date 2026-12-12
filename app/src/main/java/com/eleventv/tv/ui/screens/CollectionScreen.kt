@@ -114,7 +114,7 @@ fun CollectionScreen(
                 .fillMaxWidth()
                 .padding(start = D.ScreenPaddingX, end = D.ScreenPaddingX, top = D.Xl, bottom = D.Md),
         ) {
-            TvText(label, style = T.Headline, color = C.Text1, maxLines = 1)
+            TvText(label, style = T.PageTitle, color = C.Text1, maxLines = 1)
             TvText(
                 text = "$kindLabel · ${if (movies) "电影" else "剧集"} · 共 ${items.size} 部",
                 style = T.Caption,

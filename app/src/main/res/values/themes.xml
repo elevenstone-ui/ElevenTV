@@ -2,7 +2,7 @@
 <resources>
     <style name="Theme.ElevenTV.Base" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/brand_splash</item>
-        <!-- 启动窗口与系统启动动画（扩散圆）的取色：与 banner 深紫底 #2B1240 同源 -->
+        <!-- 启动窗口与系统启动动画（扩散圆）的取色：与青绿品牌的深青墨底 #06222A 同源 -->
         <item name="android:colorPrimary">@color/brand_splash</item>
         <item name="android:colorPrimaryDark">@color/brand_splash</item>
         <item name="android:statusBarColor">@android:color/transparent</item>

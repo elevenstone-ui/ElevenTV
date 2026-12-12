@@ -42,6 +42,16 @@ import com.eleventv.tv.ui.design.T
 import com.eleventv.tv.ui.design.focusRing
 
 /**
+ * 图片类卡片的焦点放大倍数（规范 5.2：1.05–1.08）。
+ *
+ * 取 1.06 而不是上限 1.08：海报行间距 13dp、卡宽 120dp，放大 8% 时单侧溢出 4.8dp，
+ * 相邻卡片在快速移动时视觉上会「蹭在一起」；6% 既能看出层级，又留出间距。
+ * 这个值必须与 [com.eleventv.tv.ui.design.D.CardBarGap] / `FocusOverflowRoom`
+ * 的推导保持一致（[com.eleventv.tv.ui.design.FocusGeometryTest] 钉着）。
+ */
+private const val CARD_FOCUS_SCALE = 1.06f
+
+/**
  * 竖版海报卡（120×180dp，2:3）。
  *
  * 结构：海报（角标 / 评分 / 进度条压在图上）→ 海报**下方**的标题与副标题。
@@ -74,7 +84,7 @@ fun PosterCard(
             modifier = Modifier
                 .size(D.PosterW, D.PosterH)
                 .then(focusModifier)
-                .focusRing(onClick = onClick, scale = 1.04f, shape = shape, shadow = D.FocusShadow),
+                .focusRing(onClick = onClick, scale = CARD_FOCUS_SCALE, shape = shape, shadow = D.FocusShadow),
         ) {
             // 内层负责裁剪：焦点环画在外层，若与外层共用 clip 会被裁成半个环
             Box(
@@ -245,7 +255,7 @@ fun WideCard(
             modifier = Modifier
                 .size(D.WideW, D.WideH)
                 .then(focusModifier)
-                .focusRing(onClick = onClick, scale = 1.04f, shape = shape, shadow = D.FocusShadow),
+                .focusRing(onClick = onClick, scale = CARD_FOCUS_SCALE, shape = shape, shadow = D.FocusShadow),
         ) {
             Box(
                 modifier = Modifier
@@ -340,7 +350,7 @@ fun EpisodePosterCard(
             modifier = Modifier
                 .size(D.EpisodeW, D.EpisodeH)
                 .then(focusModifier)
-                .focusRing(onClick = onClick, scale = 1.04f, shape = shape, shadow = D.FocusShadow),
+                .focusRing(onClick = onClick, scale = CARD_FOCUS_SCALE, shape = shape, shadow = D.FocusShadow),
         ) {
             Box(
                 modifier = Modifier
@@ -419,14 +429,13 @@ fun EpisodePosterCard(
 }
 
 /**
- * 卡片下沿的观看进度条（暗槽 + 已播段）。
+ * 卡片下沿的观看进度条（暗槽 + 已播段），实现收敛到 [TVProgressBar]。
  *
  * ## 为什么不在图片里
  *
  * 进度条原来压在剧照底部。剧照又暗又杂，条怎么加粗提亮都只是「隐约能看到一点」——
  * 它始终在和一个内容密度远高于自己的画面抢注意力。移到图片**下方**、压在纯色底上之后，
- * 槽和条各自有干净背景，颜色也回到主题色（深色亮薄荷、浅色深墨绿），不必再借
- * [Media] 那套恒亮色。
+ * 槽和条各自有干净背景，颜色也回到主题的主色，不必再借 [Media] 那套恒亮色。
  *
  * ## 为什么没有进度也要占位
  *
@@ -436,32 +445,15 @@ fun EpisodePosterCard(
  * ## 为什么上面要留 [D.CardBarGap] 的空隙
  *
  * 条是图片的**同级兄弟节点**，在绘制顺序上排在图片之后。贴紧图片时，焦点态的外扩
- * 光晕（2dp）和 1.04 倍放大溢出的下沿（海报 3.6dp）都会被这条压住——上机表现就是
- * 「有播放进度的卡片下方挡住了焦点环」。空隙按 2 + 3.6 取整到 6dp。
+ * 光晕和 1.06 倍放大溢出的下沿（海报 5.4dp）都会被这条压住。
  */
 @Composable
 private fun CardProgressBar(progress: Float, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(D.CardBar),
-    ) {
-        if (progress > 0.005f) {
-            // 4dp 高的条配 2dp 圆角：两端看起来是圆头，像一根胶囊而不是一根硬线
-            val barShape = RoundedCornerShape(2.dp)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(C.Ink3, barShape),
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(progress.coerceIn(0f, 1f))
-                    .background(C.Mint, barShape),
-            )
-        }
-    }
+    TVProgressBar(
+        progress = progress,
+        modifier = modifier.fillMaxWidth(),
+        height = D.CardBar,
+    )
 }
 
 /** 评分统一一位小数 */

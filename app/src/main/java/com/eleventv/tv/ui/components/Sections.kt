@@ -7,19 +7,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,11 +38,53 @@ import com.eleventv.tv.data.model.Row
 import com.eleventv.tv.data.model.TitleSummary
 import com.eleventv.tv.ui.ContentEntryTarget
 import com.eleventv.tv.ui.LocalNavFocus
+import com.eleventv.tv.ui.LocalRowScrollMemory
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
 import com.eleventv.tv.ui.design.focusRing
-import androidx.compose.foundation.shape.CircleShape
+import kotlinx.coroutines.flow.distinctUntilChanged
+
+/**
+ * 区域标题（TVSectionHeader）。
+ *
+ * 首页所有行、以及后续详情页的小标题共用：左侧标题（规范 20–24sp 档），
+ * 右侧可选的「查看全部」。标题与尾部入口在同一基线上，行高由标题决定。
+ *
+ * 「查看全部」是个**独立焦点目标**：它是进分类页的唯一入口，不能做成纯文字装饰。
+ * 焦点视觉走统一的 [focusRing]，但 scale 固定 1.0——它紧贴标题，放大会把标题挤开。
+ */
+@Composable
+fun TVSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    onViewAll: (() -> Unit)? = null,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = D.ScreenPaddingX, end = D.ScreenPaddingX, bottom = D.Md),
+    ) {
+        TvText(
+            text = title,
+            style = T.SectionTitle,
+            color = C.Text1,
+            maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+        if (onViewAll != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .focusRing(onClick = onViewAll, scale = 1.0f, shape = CircleShape)
+                    .padding(horizontal = D.Md, vertical = D.Xs),
+            ) {
+                TvText("查看全部", style = T.Label, color = C.Text2)
+            }
+        }
+    }
+}
 
 /**
  * 横向内容行。
@@ -57,12 +100,17 @@ import androidx.compose.foundation.shape.CircleShape
  * LazyRow 会在子项获得焦点时自动把它滚进可见区，不需要手写 `animateScrollToItem`；
  * 手写反而会和 Compose 的内置焦点滚动抢，表现为焦点跳动。
  *
- * ## 恢复焦点
+ * ## 恢复焦点与位置
  *
  * 唯一的例外是「从详情页退回来」：[focusId] 指定的那张卡可能根本没组合过
- * （在横向列表的可见区之外），也就谈不上让它获得焦点。此时先滚到它的下标，
- * 等一帧让它完成组合，再请求焦点；成功后立刻回调 [onFocusHandled]，
- * 让上层清掉这个一次性意图，之后的滚动不再抢焦点。
+ * （在可见区之外），此时先滚到它的下标，等一帧让它完成组合，再请求焦点。
+ * 没有 [focusId] 时（例如从设置页返回），按 [LocalRowScrollMemory] 回到上次停的位置。
+ *
+ * @param onUpKey 按上键的落点：首页第一行要交给主视觉或顶部菜单，避免空间搜索
+ *   按水平距离挑一个不相干的菜单项。返回 true 表示已消费。
+ * @param isContentEntry 是否接住顶部菜单按下来的焦点（挂在第一张卡上）。
+ *   传 null 表示按当前页的 [ContentEntryTarget] 自动决定（历史行为）；
+ *   首页会显式传值——有主视觉时入口在主按钮上，没有主视觉时才落回首卡。
  */
 @Composable
 fun TvRowSection(
@@ -72,20 +120,35 @@ fun TvRowSection(
     onViewAll: (() -> Unit)? = null,
     focusId: String? = null,
     onFocusHandled: () -> Unit = {},
-    /**
-     * 是否是页面上的第一行。
-     *
-     * 两件事只有第一行要做：接住顶部菜单按下来的焦点（第一张卡挂 [NavFocusState.contentEntry]），
-     * 以及把按上键的焦点交还给顶部菜单的当前标签——否则空间搜索会挑一个水平最近的菜单项，
-     * 常常是「搜索」「设置」。
-     */
-    isFirstRow: Boolean = false,
+    onUpKey: (() -> Boolean)? = null,
+    isContentEntry: Boolean? = null,
 ) {
-    val listState = rememberLazyListState()
     val targetFocus = remember { FocusRequester() }
     val navFocus = LocalNavFocus.current
+    val attachContentEntry = isContentEntry
+        ?: (navFocus != null && navFocus.contentEntryTarget == ContentEntryTarget.POSTER_FIRST)
+    val scrollMemory = LocalRowScrollMemory.current
     val targetIndex = remember(row.id, focusId) {
         focusId?.let { id -> row.items.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
+    }
+    val restored = remember(row.id) { scrollMemory?.restore(row.id) }
+
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = when {
+            targetIndex != null -> targetIndex
+            restored != null -> restored.index
+            else -> 0
+        },
+        initialFirstVisibleItemScrollOffset = if (targetIndex != null) 0 else restored?.offset ?: 0,
+    )
+
+    // 滚动位置写回记忆：distinctUntilChanged 去掉同一位置的重复通知，
+    // 否则一次滑动会触发几十次 HashMap 写入
+    LaunchedEffect(listState, scrollMemory, row.id) {
+        if (scrollMemory == null) return@LaunchedEffect
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collect { (index, offset) -> scrollMemory.save(row.id, index, offset) }
     }
 
     LaunchedEffect(row.id, targetIndex) {
@@ -103,44 +166,22 @@ fun TvRowSection(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = D.ScreenPaddingX, end = D.ScreenPaddingX, bottom = D.Md),
-        ) {
-            TvText(
-                text = row.title,
-                style = T.Title1,
-                color = C.Text1,
-                modifier = Modifier.weight(1f),
-            )
-            if (onViewAll != null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .focusRing(onClick = onViewAll, scale = 1.0f, shape = CircleShape)
-                        .padding(horizontal = D.Md, vertical = D.Xs),
-                ) {
-                    TvText("查看全部", style = T.Caption, color = C.Text2)
-                }
-            }
-        }
+        TVSectionHeader(title = row.title, onViewAll = onViewAll)
 
         LazyRow(
             state = listState,
             horizontalArrangement = Arrangement.spacedBy(D.RowGap),
             // 上下留 10dp：焦点缩放与光晕需要空间，否则会被 LazyRow 裁掉
-            contentPadding = PaddingValues(start = D.ScreenPaddingX, end = D.ScreenPaddingX, top = 10.dp, bottom = 10.dp),
-            // 第一行按上键直接交还顶部菜单：preview 先于子项收到事件，能盖过空间导航
-            modifier = if (isFirstRow && navFocus != null) {
+            contentPadding = PaddingValues(
+                start = D.ScreenPaddingX,
+                end = D.ScreenPaddingX,
+                top = 10.dp,
+                bottom = 10.dp,
+            ),
+            // 第一行按上键交给主视觉/顶部菜单：preview 先于子项收到事件，能盖过空间导航
+            modifier = if (onUpKey != null) {
                 Modifier.onPreviewKeyEvent { e ->
-                    if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionUp) {
-                        navFocus.focusNavTab()
-                        true
-                    } else {
-                        false
-                    }
+                    e.type == KeyEventType.KeyDown && e.key == Key.DirectionUp && onUpKey()
                 }
             } else {
                 Modifier
@@ -152,8 +193,7 @@ fun TvRowSection(
                 // 同一个节点只挂一个 requester：两个并存时后挂的生效，前一个 requestFocus 会失败。
                 val focusModifier = when {
                     item.id == focusId -> Modifier.focusRequester(targetFocus)
-                    isFirstRow && index == 0 && navFocus != null &&
-                        navFocus.contentEntryTarget == ContentEntryTarget.POSTER_FIRST ->
+                    attachContentEntry && index == 0 && navFocus != null ->
                         Modifier.focusRequester(navFocus.contentEntry)
                     else -> Modifier
                 }

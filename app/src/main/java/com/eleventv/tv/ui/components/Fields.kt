@@ -322,7 +322,7 @@ fun ChoiceRow(
  *
  * 字号只能在「真实尺寸」下判断：设置页里一行字看着够大，坐到三米外完全不是那么回事，
  * 于是每次都得进播放页试、退出来改。这里按播放页**完全相同**的算法画两句样品
- * （Title1 × 倍数、行高同步缩放、底衬不透明度），看到的就是电视上会看到的。
+ * （Subtitle × 倍数、行高同步缩放、底衬不透明度），看到的就是电视上会看到的。
  *
  * 两句而不是一句：行距是「小字号刚好、大字号叠字」的翻车点，一行样品看不出来。
  */
@@ -332,7 +332,8 @@ fun SubtitlePreview(
     bgAlpha: Float,
     modifier: Modifier = Modifier,
 ) {
-    val base = T.Title1
+    // 与 PlayerScreen.SubtitleLayer 同一个基准令牌，改那边记得同步这里
+    val base = T.Subtitle
     // 与 PlayerScreen.SubtitleLayer 保持一致（含行高缩放），改那边记得同步这里
     val style = base.copy(
         fontSize = base.fontSize * scale,

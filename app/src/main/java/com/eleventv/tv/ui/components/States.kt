@@ -19,11 +19,14 @@ import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
 
 /**
- * 全屏状态页（空 / 错误 / 离线）。
+ * 全屏状态页（空 / 错误 / 离线），对应规范组件库里的 TVEmptyState / TVErrorState。
  *
  * `states.md` 的硬规则：**每个状态都必须有一个可聚焦元素**。遥控器没有鼠标，
  * 一个只有图标和文字的错误页会把用户彻底卡死，只能按 Home 退出。
  * 所以 [action] 是必填参数，不是可选装饰。
+ *
+ * 标题按规范「页面标题」档（28sp）渲染：空态是整页唯一的内容，字号低于 22sp
+ * 在 3 米视距上会显得像一行提示而不是一页状态。
  */
 @Composable
 fun StateView(
@@ -55,7 +58,7 @@ fun StateView(
                 VSpace(D.X2l)
             }
 
-            TvText(title, style = T.Title1, color = C.Text1, textAlign = TextAlign.Center)
+            TvText(title, style = T.PageTitle, color = C.Text1, textAlign = TextAlign.Center)
 
             description?.takeIf { it.isNotBlank() }?.let {
                 VSpace(D.Md)

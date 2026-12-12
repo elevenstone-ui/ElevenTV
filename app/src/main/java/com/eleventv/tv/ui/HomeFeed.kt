@@ -1,0 +1,135 @@
+package com.eleventv.tv.ui
+
+import com.eleventv.tv.data.model.LibraryEntry
+import com.eleventv.tv.data.model.MediaKind
+import com.eleventv.tv.data.model.PlaybackRecord
+import com.eleventv.tv.data.model.PosterBadge
+import com.eleventv.tv.data.model.TitleSummary
+import com.eleventv.tv.data.repo.continueFileFor
+import com.eleventv.tv.data.repo.episodeLabel
+import com.eleventv.tv.data.repo.toSummary
+
+/**
+ * 首页主视觉的内容快照。
+ *
+ * 字段全部来自 [LibraryEntry] 与它的播放记录，**没有一处是写死的演示数据**：
+ * 标题、年份、类型、时长、评分、简介、背景图、4K/HDR/杜比角标都是刮削与扫描的真实结果。
+ * 某一项读不到时就是 null，UI 侧据此少显示一段，不补位、不猜。
+ */
+data class HomeHero(
+    val id: String,
+    val title: String,
+    /** 电影：年份 / 剧集：季集信息，按 [HomeFeed] 的口径拼成一行元信息 */
+    val meta: List<String>,
+    val overview: String?,
+    val backdropUrl: String,
+    val badges: List<PosterBadge>,
+    /** 「继续观看」时的集号说明（如 `S1E3`）；从头播时为 null */
+    val resumeEpisode: String?,
+)
+
+/**
+ * 首页的内容组装规则（纯函数，无 Compose、无仓储依赖，单测可钉）。
+ *
+ * ## 为什么不在仓储里算
+ *
+ * `homeRows()` 负责「有哪几行、每行放哪些片」，是数据层的职责；主视觉与「最近添加」
+ * 只在首页出现，且完全由已有列表推导，不涉及扫描、播放或持久化。放在 UI 层用纯函数
+ * 组装，既不改数据层，也能单测——规范要求「不得使用虚构数据替代真实媒体库数据」，
+ * 这一层就是那条边界：输入是真实库，输出是页面要展示的内容，没有兜底假数据。
+ *
+ * ## 主视觉怎么选
+ *
+ * 规则只有一条：**最近入库、且刮到了背景图的条目**。
+ *
+ * - 必须有 `backdropUrl`：2:3 的海报铺不满 16:9 的主视觉，硬拉会把封面裁成一条；
+ *   没有背景图时宁可不出主视觉（页面从「继续观看」开始），也不拿海报糊上去。
+ * - 按 `addedAt` 倒序，同时刻按 id 兜底，保证同一份库每次渲染结果一致（避免
+ *   焦点落点随重启漂移）。
+ */
+object HomeFeed {
+
+    /** 「最近添加」默认取 12 条：横向一行在 960dp 画布上露出约 6.5 张，12 条足够翻一屏 */
+    const val RECENT_LIMIT = 12
+
+    fun hero(
+        entries: List<LibraryEntry>,
+        records: Map<String, PlaybackRecord>,
+    ): HomeHero? {
+        val entry = entries
+            .asSequence()
+            .filter { !it.backdropUrl.isNullOrBlank() }
+            .sortedWith(compareByDescending<LibraryEntry> { it.addedAt }.thenBy { it.id })
+            .firstOrNull()
+            ?: return null
+        return heroOf(entry, records[entry.id])
+    }
+
+    /**
+     * 单条目的主视觉快照。
+     *
+     * 抽成公开函数是为了让「从详情页退回来、焦点回到主视觉」时按 entryId 精确匹配，
+     * 不必再跑一遍选择规则（选择规则可能已经因为新入库而换了主角）。
+     */
+    fun heroOf(entry: LibraryEntry, record: PlaybackRecord?): HomeHero {
+        val summary = entry.toSummary(record)
+        return HomeHero(
+            id = entry.id,
+            title = entry.displayTitle,
+            meta = metaOf(entry),
+            overview = entry.overview?.takeIf { it.isNotBlank() },
+            // 调用方保证非空；选择规则里已经过滤过
+            backdropUrl = entry.backdropUrl.orEmpty(),
+            badges = summary.badges.take(2),
+            resumeEpisode = resumeEpisodeOf(entry, record),
+        )
+    }
+
+    /**
+     * 元信息行：年份 / 类型 / 时长（剧集用「共 N 季」替代时长）。
+     *
+     * 顺序固定，缺项直接跳过——不写「未知」，因为主视觉上多一个「未知」只是噪音，
+     * 详情页才有必要逐项交代。评分单独画（金色），不混进这一行。
+     */
+    private fun metaOf(entry: LibraryEntry): List<String> = buildList {
+        entry.year?.let { add(it.toString()) }
+        add(entry.kind.label)
+        entry.genres.take(2).forEach { add(it) }
+        when {
+            entry.kind == MediaKind.MOVIE -> entry.runtimeMin?.let { add("$it 分钟") }
+            entry.seasons.size > 1 -> add("共 ${entry.seasons.size} 季")
+            else -> entry.files.size.takeIf { it > 0 }?.let { add("$it 集") }
+        }
+    }
+
+    /**
+     * 续播说明：只有「看过一点、还没看完」才给集号。
+     *
+     * 判定口径与仓储的「继续播放」行一致（进度 ≥ 10 秒、未达完成阈值），
+     * 否则会出现「主视觉说继续观看 S2E5」、下面继续观看行却没有这部片的分裂。
+     */
+    private fun resumeEpisodeOf(entry: LibraryEntry, record: PlaybackRecord?): String? {
+        if (record == null || record.finished || record.positionMs < 10_000L) return null
+        val file = entry.continueFileFor(record) ?: return null
+        val label = file.episodeLabel(isMovie = entry.kind == MediaKind.MOVIE)
+        return label.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * 「最近添加」：跨类型按入库时间倒序。
+     *
+     * 与下面的电影/剧集行会有重叠，这是有意的——主流流媒体的首页也是「新片一栏 +
+     * 分类各一栏」，用户先在最近添加里看到新入库的片，再按类型深挖。
+     */
+    fun recentlyAdded(
+        entries: List<LibraryEntry>,
+        records: Map<String, PlaybackRecord>,
+        limit: Int = RECENT_LIMIT,
+    ): List<TitleSummary> = entries
+        .asSequence()
+        .filter { it.files.isNotEmpty() }
+        .sortedWith(compareByDescending<LibraryEntry> { it.addedAt }.thenBy { it.id })
+        .take(limit)
+        .map { it.toSummary(records[it.id]) }
+        .toList()
+}

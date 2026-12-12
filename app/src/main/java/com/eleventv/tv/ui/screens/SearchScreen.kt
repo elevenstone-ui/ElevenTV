@@ -110,7 +110,7 @@ fun SearchScreen(
                 .fillMaxWidth()
                 .padding(start = D.ScreenPaddingX, end = D.ScreenPaddingX, top = D.Xl, bottom = D.Md),
         ) {
-            TvText("搜索", style = T.Headline, color = C.Text1)
+            TvText("搜索", style = T.PageTitle, color = C.Text1)
             Box(Modifier.weight(1f))
             TvText("共 ${results.size} 部", style = T.Caption, color = C.Text3)
         }

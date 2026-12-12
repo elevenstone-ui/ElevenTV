@@ -1,10 +1,6 @@
 package com.eleventv.tv.ui.components
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,8 +23,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -38,9 +32,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
-import com.eleventv.tv.ui.design.M
 import com.eleventv.tv.ui.design.T
-import com.eleventv.tv.ui.sound.LocalUiSound
+import com.eleventv.tv.ui.design.focusRing
 
 /** 导航项 */
 data class NavItem(val id: String, val label: String)
@@ -62,20 +55,24 @@ val DefaultNavItems = listOf(
  * 顶部导航栏（高 64dp，左右 48dp）。
  *
  * 左端是品牌标志（矢量 32dp + 21.3sp 字标，比例 3:2），其后是菜单项。
- * 标志放大后菜单由 Row 自动右推，两者边缘间距不变（[D.X2l] + 内层 [D.Lg]）。
  *
- * ## 焦点视觉为什么和全应用不一样
+ * ## 焦点视觉
  *
- * 其余组件统一用 [com.eleventv.tv.ui.design.focusRing]（白描边 + 品牌光晕），
- * 但顶部菜单是**文字行**：套一个圆角框会在字与字之间画出一堆互不相连的方块，
- * 视觉噪音比信息还多。这里改成「聚焦即放大」——文字放大 1.5 倍并转纯白，
- * 靠尺寸与亮度说话，栏内不再出现任何描边。
+ * 2.2 起导航项也走统一的 [focusRing]：聚焦时出现胶囊底 + 2dp 青绿描边 + 1.06 倍放大，
+ * 与卡片、按钮是同一套语言。旧版靠「文字放大 1.5 倍」表达焦点，放大后相邻项会互相挤压，
+ * 也和全应用的焦点规则脱节。
  *
- * 选中态（当前所在页面）保持白字 + 下方 2dp 薄荷短线，与焦点态正交：
- * 焦点移到别处后，用户依然知道自己在哪一屏。
+ * 选中态（当前所在页面）与焦点态正交：选中项白字 + 下方 2dp 主色短线，
+ * 焦点移到别处后用户依然知道自己在哪一屏。
  *
  * 导航栏叠在内容之上，调用方需要在它下面垫一层渐变遮罩（[com.eleventv.tv.ui.design.G.NavScrim]），
  * 否则浅色海报上的白字读不清。
+ *
+ * ## 宽度
+ *
+ * 960dp 画布、左右各 48dp 安全边距后剩 864dp。九个入口（首页/电影/剧集/动漫/综艺/系列/
+ * 直播/搜索/设置）每项约 58dp、间距 16dp，加上品牌块，合计约 770dp——留出近 90dp 余量，
+ * 以后加一项也不会被挤出屏幕。间距从 24 收到 16 就是为了这份余量，不是随手改的。
  */
 @Composable
 fun TvNavBar(
@@ -129,7 +126,7 @@ fun TvNavBar(
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(D.X2l),
+        horizontalArrangement = Arrangement.spacedBy(D.Xl),
         modifier = modifier
             .fillMaxWidth()
             .height(D.NavHeight)
@@ -146,8 +143,8 @@ fun TvNavBar(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(D.X2l),
-            modifier = Modifier.padding(start = D.Lg),
+            horizontalArrangement = Arrangement.spacedBy(D.Xl),
+            modifier = Modifier.padding(start = D.Xl),
         ) {
             DefaultNavItems.forEachIndexed { index, item ->
                 NavTab(
@@ -197,27 +194,13 @@ private fun NavTab(
     onEdgeKey: ((Key) -> Boolean)? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val interaction = remember { MutableInteractionSource() }
-    // 菜单不走 focusRing（自己管焦点与缩放），音效要单独接
-    val uiSound = LocalUiSound.current
-
-    // 缩放走 graphicsLayer：改字号会让整条导航重新测量，遥控器连按时表现为抖动
-    val scale by animateFloatAsState(
-        targetValue = if (focused) FOCUS_SCALE else 1f,
-        animationSpec = tween(
-            durationMillis = if (focused) M.FOCUS_IN else M.FOCUS_OUT,
-            easing = M.Standard,
-        ),
-        label = "navFocusScale",
-    )
+    var pressed by remember { mutableStateOf(false) }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .onFocusChanged { state ->
-                if (state.isFocused && !focused) uiSound?.focusMoved()
-                focused = state.isFocused
-            }
+            // 只跟踪焦点用于画胶囊底；音效由 focusRing 统一播（这里再播一次会响两声）
+            .onFocusChanged { focused = it.isFocused }
             .then(
                 if (onEdgeKey != null) {
                     Modifier.onPreviewKeyEvent { e ->
@@ -227,25 +210,27 @@ private fun NavTab(
                     Modifier
                 },
             )
-            // 焦点请求器必须挂在 clickable（焦点节点）之前——与 PosterCard 等组件同款顺序。
-            // 挂在 clickable 之后时，requestFocus 落不到这个可点击节点上（焦点没反应）。
+            // 焦点请求器必须挂在 focusRing 之前——与 PosterCard 等组件同款顺序。
+            // 挂在 focusRing 之后时，requestFocus 落不到这个可点击节点上（焦点没反应）。
             .then(focusModifier)
-            // clickable 自带焦点语义，不能再叠 focusable（会产生两个焦点目标，OK 要按两次）
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = {
-                    uiSound?.clicked()
-                    onClick()
-                },
+            .focusRing(
+                onClick = onClick,
+                // 导航同样遵守 1.05–1.08 的放大规则，与卡片、按钮一致
+                scale = NAV_FOCUS_SCALE,
+                shape = CircleShape,
+                onPressedChange = { pressed = it },
             )
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                // 以自身中心放大：左右各溢出相同的量，间距看起来才不会偏向一边
-                transformOrigin = TransformOrigin(0.5f, 0.5f)
-            }
-            .padding(horizontal = D.Md, vertical = D.Xs),
+            // 底色挂在 focusRing 之后：scale 是 graphicsLayer，只缩放它后面的绘制，
+            // 挂外面会变成「边框和文字变大、胶囊原地不动」
+            .background(
+                when {
+                    pressed -> C.Pressed
+                    focused -> C.Glass
+                    else -> Color.Transparent
+                },
+                CircleShape,
+            )
+            .padding(horizontal = D.Lg, vertical = D.Sm),
     ) {
         TvText(
             text = item.label,
@@ -257,19 +242,18 @@ private fun NavTab(
         )
         Box(
             modifier = Modifier
-                .padding(top = 5.dp)
-                .width(14.dp)
+                .padding(top = 4.dp)
+                .width(18.dp)
                 .height(2.dp)
-                .background(if (selected) C.Mint else Color.Transparent, CircleShape),
+                .background(if (selected) C.Brand else Color.Transparent, CircleShape),
         )
     }
 }
 
 /**
- * 聚焦放大倍数。
+ * 导航项的聚焦放大倍数。
  *
- * 1.5 倍是「一眼能看出焦点在哪」与「不挤到相邻项」的平衡点：T.Nav 是 16sp，
- * 放大后 24sp，两字标签约 48dp；相邻项间距 24dp + 两侧各 8dp 内边距，
- * 单侧最多吃掉 12dp，仍有富余。再大就要顶到邻居的字了。
+ * 1.06 与卡片、按钮同一档（规范 5.2）。旧值 1.5 是「文字行没有描边」时代的替代方案，
+ * 放大后相邻项会互相挤压；现在有胶囊底和描边，焦点已经够清楚，不需要靠尺寸硬撑。
  */
-private const val FOCUS_SCALE = 1.5f
+private const val NAV_FOCUS_SCALE = 1.06f

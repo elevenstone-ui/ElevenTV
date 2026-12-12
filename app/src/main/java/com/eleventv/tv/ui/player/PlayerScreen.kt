@@ -238,15 +238,17 @@ private fun SubtitleLayer(state: PlayerState, bottomPadding: Dp) {
     val bitmaps = state.bitmapCues
     if (lines.isEmpty() && bitmaps.isEmpty()) return
 
-    // 字号跟随设置（tokens 的 Title1 是标准档，其他档按倍数缩放）
+    // 字号跟随设置（tokens 的 Subtitle 是标准档，其他档按倍数缩放）。
+    // 字幕基准与区域标题**分属两个令牌**：2.2 把区域标题上调到 22sp，
+    // 若字幕跟着走，用户看到的字幕会凭空大一圈。
     //
-    // 行高必须跟着一起放大：Title1 的 lineHeight 只有 20sp，而字号放到 1.5× 就已 25.5sp，
+    // 行高必须跟着一起放大：Subtitle 的 lineHeight 只有 20sp，而字号放到 1.5× 就已 25.5sp，
     // 两行字幕的行盒比字还矮，会上下叠字——倍数越大叠得越厉害。以前「特大」只放大
     // fontSize，就是这个毛病；再往 2.6× 走会糊成一团，所以这里两个值必须同比例。
     val scale = state.subtitleScale
-    val style = T.Title1.copy(
-        fontSize = T.Title1.fontSize * scale,
-        lineHeight = T.Title1.lineHeight * scale,
+    val style = T.Subtitle.copy(
+        fontSize = T.Subtitle.fontSize * scale,
+        lineHeight = T.Subtitle.lineHeight * scale,
     )
     // 两侧留白按倍数收窄：固定 96dp 在巨大档下会把长句挤成四五行，贴上画面上下沿
     val sideInset = (96.dp / scale).coerceIn(32.dp, 96.dp)

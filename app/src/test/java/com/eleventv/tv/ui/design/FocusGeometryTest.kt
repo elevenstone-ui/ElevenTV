@@ -17,8 +17,8 @@ import org.junit.Test
  */
 class FocusGeometryTest {
 
-    /** 卡片焦点态的放大倍数，与 Cards.kt 里 focusRing(scale = …) 的最高值一致 */
-    private val maxCardScale = 1.04f
+    /** 卡片焦点态的放大倍数，与 Cards.kt 里 CARD_FOCUS_SCALE 一致（规范 5.2 区间 1.05–1.08） */
+    private val maxCardScale = 1.06f
 
     @Test
     fun `环细于光晕——视觉是细边加衬底，不是一条胶带`() {
@@ -56,6 +56,25 @@ class FocusGeometryTest {
         assertTrue(
             "图片到标题的间距(${D.CardTextGap}) 必须大于进度条高度(${D.CardBar})，否则条会压到标题",
             D.CardTextGap.value > D.CardBar.value,
+        )
+    }
+
+    @Test
+    fun `焦点描边总宽落在规范的两 dp 附近`() {
+        // 《Cinema 2.2》5.2：聚焦态「2dp 左右视觉描边」。这里把「内环 + 外光晕」当成总宽，
+        // 允许 0.2dp 误差；换成单层 2.5dp 以上的粗环会在这里被挡下——那是「贴胶带」的观感。
+        val total = D.FocusRing.value + D.FocusGlow.value
+        assertTrue(
+            "焦点描边总宽 ${total}dp 偏离 2dp 太多",
+            total in 1.8f..2.4f,
+        )
+    }
+
+    @Test
+    fun `卡片放大倍数落在规范的 1_05 到 1_08 之间`() {
+        assertTrue(
+            "卡片焦点放大 $maxCardScale 不在规范区间 1.05–1.08",
+            maxCardScale in 1.05f..1.08f,
         )
     }
 

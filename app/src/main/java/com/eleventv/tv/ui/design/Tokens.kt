@@ -79,47 +79,69 @@ data class AppPalette(
 )
 
 /**
- * 深色（默认）。逐值对应 `spec/tokens.json → color`。
+ * 深色（默认，Cinema 2.2 主视觉）。
  *
- * 界面必须比内容暗：中性色全部压在极暗区间，只用一个品牌色与一个功能色提亮。
+ * 与《ElevenTV-Cinema-2.2-UI规范》2.2 的 13 个颜色令牌逐一对应：
+ *
+ * | 规范令牌 | 这里的字段 | 色值 |
+ * |---|---|---|
+ * | Background | ink0 | #080D15 |
+ * | Surface | ink1 | #111B28 |
+ * | Surface Elevated | ink3 | #192635 |
+ * | Primary | brand | #62D7D0 |
+ * | Primary Pressed | brandMid | #45BDB6 |
+ * | Text Primary | text1 | #F4F6FB |
+ * | Text Secondary | text2 | #A9B5C4 |
+ * | Text Muted | text3 | #7F91A3 |
+ * | Border | strokeGlass | #2A3948 |
+ * | Focus | focusRing | #73E5DC |
+ * | Success | mint | #62D7A5 |
+ * | Warning | gold | #E9B66A |
+ * | Error | error | #E47777 |
+ *
+ * ink2（内嵌层）规范没给独立取值，取 Background 与 Surface 之间的一档，
+ * 用来区分输入框、次级容器与卡片——三层底色的层级关系与旧版一致。
+ *
+ * 主色只用于焦点、主按钮、进度条、在线状态这些「小面积强调」，
+ * 不铺满页面：影院氛围靠深底与内容本身，不靠大面积高饱和色。
  */
 val DarkPalette = AppPalette(
-    ink0 = Color(0xFF05060A),
-    ink1 = Color(0xFF0B0D14),
-    ink2 = Color(0xFF12141F),
-    ink3 = Color(0xFF1B1E2D),
+    ink0 = Color(0xFF080D15),
+    ink1 = Color(0xFF111B28),
+    ink2 = Color(0xFF0D1622),
+    ink3 = Color(0xFF192635),
 
-    // 不用纯白，OLED 上过曝
-    text1 = Color(0xFFF2F4FA),
-    text2 = Color(0xFFA7ADC2),
-    text3 = Color(0xFF6B7288),
+    text1 = Color(0xFFF4F6FB),
+    text2 = Color(0xFFA9B5C4),
+    text3 = Color(0xFF7F91A3),
 
-    brand = Color(0xFF7C5CFF),
-    brandMid = Color(0xFFA04AF0),
-    brand2 = Color(0xFFFF4E9B),
+    brand = Color(0xFF62D7D0),
+    brandMid = Color(0xFF45BDB6),
+    brand2 = Color(0xFF73E5DC),
 
-    mint = Color(0xFF22E0C8),
-    gold = Color(0xFFFFB35C),
-    error = Color(0xFFFF5C7A),
+    mint = Color(0xFF62D7A5),
+    gold = Color(0xFFE9B66A),
+    error = Color(0xFFE47777),
 
     glass = Color(0x14FFFFFF),
     glassStrong = Color(0x1AFFFFFF),
-    strokeGlass = Color(0x24FFFFFF),
-    strokeHairline = Color(0x14FFFFFF),
+    // Border 令牌：比旧的 8% 白实一档，卡片边缘在暗底上更清楚
+    strokeGlass = Color(0xFF2A3948),
+    strokeHairline = Color(0x1EFFFFFF),
     pressed = Color(0x1FFFFFFF),
-    selectedTint = Color(0x2922E0C8),
+    selectedTint = Color(0x2962D7D0),
     scrim = Color(0xCC000000),
 
-    splash = Color(0xFF2B1240),
+    // 启动底色：深青墨，与青绿标志形成明度差；两个主题共用（品牌时刻不做浅色版）
+    splash = Color(0xFF06222A),
 
-    focusRing = Color(0xFFFFFFFF),
-    // 不透明度拉满、并往亮一档偏：压在暗海报上 90% 的 #7C5CFF 会被海报暗部吃掉，
-    // 光晕退化成一层看不出颜色的边
-    focusGlow = Color(0xFF8B6BFF),
+    // 规范里 Focus 是一个颜色令牌：内环用它，外圈用主色做衬底
+    focusRing = Color(0xFF73E5DC),
+    focusGlow = Color(0xFF62D7D0),
 
     placeholder = listOf(
-        Color(0xFF2A1B4A), Color(0xFF1B2A3F), Color(0xFF3A1B2E),
-        Color(0xFF1E2C24), Color(0xFF2C2418), Color(0xFF241C36),
+        Color(0xFF12222E), Color(0xFF132B36), Color(0xFF1A2833),
+        Color(0xFF12302C), Color(0xFF2A2620), Color(0xFF1B2140),
     ),
 )
 
@@ -129,54 +151,52 @@ val DarkPalette = AppPalette(
  * ## 为什么底色不是纯白
  *
  * 电视是自发光面板，三米视距下 `#FFFFFF` 大面积刺眼（尤其晚上关灯），
- * 页底压到 `#F6F7FB`（微冷灰白），卡片反而是纯白——靠「卡片比页底亮」来分层，
+ * 页底压到 `#EEF0F5`（微冷灰白），卡片反而是纯白——靠「卡片比页底亮」来分层，
  * 正好和深色的「卡片比页底浅」异曲同工。
  *
- * ## 品牌色全部加深过一档
+ * ## 品牌色换成深青绿
  *
- * 原色在白底上的对比度实测：Mint `1.67:1`、Gold `1.77:1`、Brand2 `3.08:1`，
- * 直接拿来当文字/小图标等于看不见。这里给每个功能色挑了深一档的值，
- * 全部 ≥ 4.5:1（见 `PaletteContrastTest`），深色那套不动。
+ * 规范给的 Primary `#62D7D0` 在白底上只有 1.7:1，直接当文字等于看不见。
+ * 浅色主题沿用同一色相、把明度压到能过 AA 的一档（实测见 [PaletteContrastTest]），
+ * 功能色同理——关系不变，只是把「亮青绿」换成「墨青绿」。
  */
 val LightPalette = AppPalette(
-    // 上机后用户反馈「太近白」，整层再压灰一档：#F6F7FB → #EEF0F5。
-    // 卡片仍是纯白，靠「卡片比页底亮」分层——灰底与纯白的差值变大，层级反而更清楚。
     ink0 = Color(0xFFEEF0F5),
     ink1 = Color(0xFFFFFFFF),
-    ink2 = Color(0xFFE3E7EF),
-    ink3 = Color(0xFFD6DBE6),
+    ink2 = Color(0xFFE3E7EE),
+    ink3 = Color(0xFFD6DCE6),
 
-    text1 = Color(0xFF14161F),   // 15.5:1
-    text2 = Color(0xFF515A72),   // 5.9:1
-    text3 = Color(0xFF616980),   // 4.8:1（跟着底色一起压深，原 #666E85 掉到 4.4）
+    text1 = Color(0xFF131A24),   // 15.3:1
+    text2 = Color(0xFF4A5768),   // 6.5:1
+    text3 = Color(0xFF5E6B7C),   // 4.8:1
 
-    brand = Color(0xFF6244E8),   // 5.2:1（原 #7C5CFF 只有 4.35）
-    brandMid = Color(0xFF8A3BC9),
-    brand2 = Color(0xFFC2185B),  // 5.1:1（原 #FF4E9B 只有 3.08）
+    brand = Color(0xFF0E6F6A),   // 5.3:1（规范 #62D7D0 只有 1.7:1）
+    brandMid = Color(0xFF0A5A56),
+    brand2 = Color(0xFF166E68),  // 5.3:1
 
-    mint = Color(0xFF0A736A),    // 5.0:1（原 #22E0C8 只有 1.67；底色压灰后再深一点）
-    gold = Color(0xFF96601A),    // 4.6:1（原 #FFB35C 只有 1.77）
-    error = Color(0xFFC81E4A),   // 4.8:1（原 #FF5C7A 只有 2.97）
+    mint = Color(0xFF12734F),    // 5.1:1
+    gold = Color(0xFF8A5A12),    // 5.2:1
+    error = Color(0xFFB3364A),   // 5.2:1
 
-    // 白 alpha 在浅底上等于没有，整体换成黑 alpha
     glass = Color(0x0A000000),
     glassStrong = Color(0x0F000000),
+    // Border 令牌的浅色版：白底上直接画 #2A3948 太重，收到 12% 黑
     strokeGlass = Color(0x1F000000),
     strokeHairline = Color(0x12000000),
     pressed = Color(0x14000000),
-    selectedTint = Color(0x240A736A),
+    selectedTint = Color(0x240E6F6A),
     scrim = Color(0xCC000000),
 
-    // 品牌启动页是「品牌时刻」，两个主题都保持深紫，冷启动不会闪白
-    splash = Color(0xFF2B1240),
+    // 启动页是「品牌时刻」，两个主题都保持深青墨，冷启动不会闪白
+    splash = Color(0xFF06222A),
 
-    // 浅底上白环消失，改用近黑环：和深色「白环压在深卡片上」是同一组关系
-    focusRing = Color(0xFF14161F),
-    focusGlow = Color(0xCC6244E8),
+    // 浅底上亮青绿环消失，改用墨青绿环：和深色「亮环压在暗卡片上」是同一组关系
+    focusRing = Color(0xFF0E6F6A),
+    focusGlow = Color(0xCC0E6F6A),
 
     placeholder = listOf(
-        Color(0xFFDCD6F0), Color(0xFFD6E3F0), Color(0xFFF0DCE4),
-        Color(0xFFDAEAE0), Color(0xFFF0E6D6), Color(0xFFE2DCF2),
+        Color(0xFFD7E4E8), Color(0xFFD5E0EC), Color(0xFFE7DDE4),
+        Color(0xFFD8E8E0), Color(0xFFEFE6D6), Color(0xFFDDE2F0),
     ),
 )
 
@@ -250,13 +270,13 @@ object C {
  */
 object Media {
     /** 主要前景：白色系 */
-    val Fg = Color(0xFFF2F4FA)
+    val Fg = Color(0xFFF4F6FB)
     /** 次要前景：灰白色系（暗底角标） */
-    val FgDim = Color(0xFFA7ADC2)
-    /** 强调：亮薄荷（已看标记、进度） */
-    val Mint = Color(0xFF22E0C8)
-    /** 强调：亮金（评分星、杜比标识） */
-    val Gold = Color(0xFFFFB35C)
+    val FgDim = Color(0xFFA9B5C4)
+    /** 强调：规范 Success #62D7A5（已看标记、进度） */
+    val Mint = Color(0xFF62D7A5)
+    /** 强调：规范 Warning #E9B66A（评分星、杜比标识） */
+    val Gold = Color(0xFFE9B66A)
 }
 
 /** 间距 / 尺寸 / 圆角，对应 `tokens.json → spacing / radius / component`。 */
@@ -277,17 +297,38 @@ object D {
     val RowSpacing = 24.dp
     const val CardPeekRatio = 0.30f
 
-    val RadiusPoster = 8.dp
-    val RadiusWide = 7.dp
-    val RadiusEpisode = 6.dp
-    val RadiusField = 8.dp
+    /** 普通卡片圆角：规范 8–12dp */
+    val RadiusPoster = 10.dp
+    val RadiusWide = 10.dp
+    val RadiusEpisode = 8.dp
+    val RadiusField = 10.dp
     val RadiusBadge = 4.dp
     val RadiusTag = 3.dp
+
+    /** 大型容器圆角：规范 12–16dp（首页主视觉、弹窗、悬浮面板） */
+    val RadiusHero = 16.dp
 
     val PosterW = 120.dp
     val PosterH = 180.dp
     val WideW = 190.dp
     val WideH = 107.dp
+
+    /**
+     * 首页主视觉高度 288dp。
+     *
+     * 1080p 电视的 Compose 画布是 960×540dp（density 2.0），扣掉 64dp 导航还剩 476dp。
+     * 288 让主视觉占到约六成，下面「继续观看」整行露出来——既压得住场，又用露出的一行
+     * 告诉用户「下面还有内容」。再高一行就被切没了，打开应用会只剩一张大图。
+     */
+    val HeroHeight = 288.dp
+
+    /**
+     * 主视觉文案栏宽度上限 600dp。
+     *
+     * 简介不限宽时会横穿整屏、压到右侧背景人物的脸上；600dp 在 960dp 画布上留出
+     * 约三分之一的画面给图，文字也不会排成一条细长难读的线。
+     */
+    val HeroTextWidth = 600.dp
 
     /**
      * 海报与卡片标题之间的间距。
@@ -331,20 +372,18 @@ object D {
     val CardBar = 4.dp
 
     /**
-     * 图片底边到进度条的空隙 6dp。
+     * 图片底边到进度条的空隙 7dp。
      *
      * 进度条是图片的**同级兄弟节点**，绘制顺序在图片之后——贴紧了就会盖掉图片底部
      * 那一圈焦点视觉。要盖住的有两样东西，加起来才是这个值：
      *
-     * 1. 焦点光晕外扩 [FocusGlow] = 1dp；
-     * 2. 焦点态卡片放大 1.04 倍，海报 180dp 的下沿再溢出 3.6dp（宽卡 2.1、选集 2.3），
+     * 1. 焦点光晕外扩 [FocusGlow] = 1.25dp；
+     * 2. 焦点态卡片放大 1.06 倍，海报 180dp 的下沿再溢出 5.4dp（宽卡 3.2、选集 3.5），
      *    取三者最大值。
      *
-     * 1 + 3.6 = 4.6，向上取整到 6dp（留 1.4dp 余量，光晕再调粗也不会立刻遮环）。
-     * 聚焦时放大后的图片正好"长"到间隙里，不聚焦时是一道干净的空隙——
-     * 两种状态都不重叠。
+     * 1.25 + 5.4 = 6.65，向上取整到 7dp。
      */
-    val CardBarGap = 6.dp
+    val CardBarGap = 7.dp
 
     val SwitchTrackW = 24.dp
     val SwitchTrackH = 13.dp
@@ -354,18 +393,16 @@ object D {
     val KeyGap = 5.dp
 
     /**
-     * 焦点环：内环 0.5dp + 外光晕 1dp。
+     * 焦点环：内环 0.75dp + 外光晕 1.25dp，视觉总宽 2dp（规范 5.2「2dp 左右视觉描边」）。
      *
-     * 尺寸走了几轮：2 / 2.5dp「压在深色海报上看不清」→ 2.5 / 3.5dp「不精致」
-     * → 1.5 / 2dp → 0.5 / 2dp → 现在 **0.5 / 1dp**。
+     * 旧版是 0.5 / 1dp（合计 1.5dp）——2.1 系列一路收细的结果，压在 3 米视距上偏弱。
+     * 2.2 把总宽提到 2dp，同时保持「内环比光晕细」的老关系（[FocusGeometryTest] 钉着）：
+     * 内环勾轮廓，光晕衬底，两层加起来才是 2dp，而不是一圈 2dp 的胶带。
      *
-     * 0.5dp 在高密度屏上只有 1px 上下，靠抗锯齿呈现为一条细而锐的边——这是刻意要的：
-     * 选中与否由卡片落影（[FocusShadow]）和放大已经说清楚，环只剩「勾轮廓」这一个职责。
-     * 光晕收到 1dp（2px）后只是白环外的一圈衬底，不再抢成「一圈紫色」，白环才露得出来。
-     * 深色白环、浅色近黑环共用这一常量，两套主题自动一致。
+     * 0.75dp 在 density 2.0 上是 1.5px，靠抗锯齿呈现为一条细锐的边，不会糊成色块。
      */
-    val FocusRing = 0.5.dp
-    val FocusGlow = 1.dp
+    val FocusRing = 0.75.dp
+    val FocusGlow = 1.25.dp
 
     /**
      * 反转控件用的光晕宽度 2dp。
@@ -378,18 +415,17 @@ object D {
     val FocusGlowInverted = 2.dp
 
     /**
-     * 横向列表给焦点视觉让出的余量 8dp。
+     * 横向列表给焦点视觉让出的余量 9dp。
      *
      * LazyRow 会把自己的视口裁得干干净净，第一张卡贴在视口左边缘时，焦点态的外溢部分
-     * （1dp 光晕 + 放大 1.04 带来的半宽溢出 + 落影）全部被切掉——详情页「选集」第一张
-     * 卡片的左半圈环就是这么没的。
+     * （1.25dp 光晕 + 放大 1.06 带来的半宽溢出 + 落影）全部被切掉。
      *
      * 解法是视口左右各外扩这么多（[com.eleventv.tv.ui.design.focusOverflowRoom]），
      * 再用等量的 contentPadding 把卡片推回原位：**位置一像素不变，环有地方画**。
-     * 取值依据：208dp 宽的选集卡放大 4% 后单侧溢出 4.16dp，加 1dp 光晕约 5.2dp，
-     * 8dp 还给落影留了点余地（阴影本身比环更外扩，切一点看不出，切到环就很明显）。
+     * 取值依据：208dp 宽的选集卡放大 6% 后单侧溢出 6.24dp，加 1.25dp 光晕约 7.5dp，
+     * 9dp 还给落影留了余地。
      */
-    val FocusOverflowRoom = 8.dp
+    val FocusOverflowRoom = 9.dp
 
     /**
      * 焦点落影高度 14dp。
@@ -441,10 +477,24 @@ object D {
 }
 
 /**
- * 字阶，对应 `tokens.json → typography.ramp` 的 `spDevice`（已按 A9F 上采样 ×1.2）。
+ * 字阶，对齐《Cinema 2.2》2.3 的六档，并按 A9F 的实际上采样做过换算。
  *
- * 字号一律用 spDevice：A9F 的 UI 在 1080p 合成再放大 2 倍，
- * 忠实换算的 10.5–11sp 在三米外会发虚。
+ * | 规范 | 字号区间 | 这里的令牌 |
+ * |---|---|---|
+ * | 首页主标题 | 34–42sp | [HeroTitle] 36sp |
+ * | 页面标题 | 28–34sp | [PageTitle] 30sp |
+ * | 区域标题 | 20–24sp | [SectionTitle] 22sp |
+ * | 卡片标题 | 16–18sp | [CardTitle] 16sp |
+ * | 正文 | 14–16sp | [Body] 14sp / [Body2] 13sp |
+ * | 辅助信息 | 12–14sp | [Meta] 12sp |
+ * | 小标签 | 11–12sp | [Label] 12sp |
+ *
+ * 旧版区域标题 17sp、卡片标题 14sp，比规范低一档；这次整体上调，下限取规范区间底部，
+ * 避免一屏信息量骤减。T.Title1 / T.Title2 / T.Body1 / T.Caption 保留为别名，
+ * 全项目几百处调用不用改，语义却统一到同一套字号。
+ *
+ * 海报角标（[Badge]）不在这条主链上：它画在 120dp 宽的海报里，
+ * 跟着涨会挤掉画面，仍然是 8.5sp 的专用档。
  */
 object T {
     private val family = FontFamily.SansSerif
@@ -466,15 +516,31 @@ object T {
         ),
     )
 
+    /** 启动页大字标之外最大的字：首页主视觉标题 */
+    val HeroTitle = style(36f, 750, 43f, -0.02f)
+
+    /** 页面标题（空态、错误态主标题，以及分类 / 搜索 / 系列这类整页的页名） */
+    val PageTitle = style(30f, 700, 38f, -0.02f)
+
+    /** 区域标题（「继续观看」「最近添加」与详情页小标题） */
+    val SectionTitle = style(22f, 700, 28f, 0f)
+
+    /** 卡片标题（海报下方、横版卡下方） */
+    val CardTitle = style(16f, 650, 22f, 0.01f)
+
     val Display = style(49f, 750, 50f, -0.035f)
     val Headline = style(41f, 750, 43f, -0.030f)
-    val Title1 = style(17f, 650, 20f, 0.01f)
-    val Title2 = style(14f, 700, 18f, 0.01f)
+
+    /** 旧名别名：区域标题 */
+    val Title1 = SectionTitle
+
+    /** 旧名别名：卡片标题 */
+    val Title2 = CardTitle
 
     /**
      * 顶部导航项。
      *
-     * 比正文大、比 Title1 小：导航是常驻元素，太大会挤压内容区，
+     * 比正文大、比区域标题小：导航是常驻元素，太大会挤压内容区，
      * 太小在 3 米距离上又认不得字。16sp 是上机反馈后的调整值。
      */
     val Nav = style(16f, 700, 20f, 0.01f)
@@ -503,10 +569,33 @@ object T {
     /** 品牌字标的行高倍数。比正文紧：字标只有一行，行高只是给字母留呼吸 */
     private const val BRAND_LINE = 1.25f
 
-    val Body1 = style(13f, 400, 22f, 0.01f)
-    val Body2 = style(12.5f, 400, 20f, 0.01f)
-    val Label = style(11f, 600, 13f, 0.04f)
-    val Caption = style(10f, 400, 14f, 0.06f)
+    /** 正文（简介、说明文字） */
+    val Body = style(14f, 400, 22f, 0.01f)
+
+    /** 旧名别名：正文 */
+    val Body1 = Body
+
+    /** 次级正文：卡片副信息、设置项说明 */
+    val Body2 = style(13f, 400, 20f, 0.01f)
+
+    /** 小标签 / 按钮文字 */
+    val Label = style(12f, 600, 15f, 0.03f)
+
+    /** 辅助信息（年份、时长、元信息） */
+    val Meta = style(12f, 400, 17f, 0.04f)
+
+    /** 旧名别名：辅助信息 */
+    val Caption = Meta
+
+    /**
+     * 字幕基准字号（播放页与设置页字幕预览共用）。
+     *
+     * **刻意不复用 [Title1]**：区域标题上调到 22sp 后，若字幕还挂在同一个令牌上，
+     * 用户的字幕会凭空变大 29%——这是播放体验的回归，不属于 UI 改版范围。
+     * 17sp / 20sp 是 2.1 系列实机调好的字幕基准，量出来就是它，独立成一个令牌锁住。
+     */
+    val Subtitle = style(17f, 650, 20f, 0.01f)
+
     val Micro = style(7f, 700, 9f, 0.08f)
 
     /**
@@ -551,6 +640,23 @@ object G {
                 0f to C.Ink0,
                 0.22f to C.Ink0.copy(alpha = 0.35f),
                 0.46f to Color.Transparent,
+            ),
+        )
+
+    /**
+     * 首页主视觉的底部遮罩：上半透、下半落到页底。
+     *
+     * 和 [EdgeLeft] 叠加使用——左遮罩保证标题在左侧的深色底上可读，
+     * 底遮罩让大图自然过渡到下面的内容区，不会出现一条生硬的图片下边缘。
+     * 两个都是「页底色 → 透明」，浅色主题下自动变成白雾，不用另调。
+     */
+    val HeroBottom: Brush @Composable @ReadOnlyComposable
+        get() = Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to Color.Transparent,
+                0.38f to C.Ink0.copy(alpha = 0.18f),
+                0.70f to C.Ink0.copy(alpha = 0.82f),
+                1f to C.Ink0,
             ),
         )
 

@@ -160,8 +160,14 @@ class FocusRulesTest {
     }
 
     @Test
+    fun `首页入口落在主视觉主按钮上`() {
+        // 2.2 起首页第一可交互元素是主视觉的「播放/继续观看」，不是第一行首卡。
+        // 媒体库没有可用背景图时首页不出主视觉，由 HomeScreen 把入口改挂回首卡或空态按钮。
+        assertEquals(ContentEntryTarget.HERO_ACTION, FocusRules.contentEntryTarget(Screen.Home))
+    }
+
+    @Test
     fun `其余带菜单页面入口仍是海报首卡`() {
-        assertEquals(ContentEntryTarget.POSTER_FIRST, FocusRules.contentEntryTarget(Screen.Home))
         assertEquals(ContentEntryTarget.POSTER_FIRST, FocusRules.contentEntryTarget(Screen.Browse(MediaKind.MOVIE)))
         assertEquals(ContentEntryTarget.POSTER_FIRST, FocusRules.contentEntryTarget(Screen.Franchises))
         assertEquals(ContentEntryTarget.POSTER_FIRST, FocusRules.contentEntryTarget(Screen.Live))
