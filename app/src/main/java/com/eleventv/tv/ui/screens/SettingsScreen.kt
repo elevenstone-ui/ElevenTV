@@ -68,6 +68,7 @@ import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.LocalDarkTheme
 import com.eleventv.tv.ui.design.T
 import com.eleventv.tv.ui.design.focusRing
+import com.eleventv.tv.i18n.LocalStrings
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -302,21 +303,39 @@ fun SettingsScreen(
 
             // ---------------- 外观 ----------------
             item("appearance") {
-                SettingsCard(title = "外观") {
+                // 界面语言文案走 LocalStrings（当前语言的实例）：切语言后整树重组，
+                // 这一卡的标题与选项标签会跟着变，用来肉眼验证 i18n 系统真的生效。
+                val s = LocalStrings.current
+                SettingsCard(title = s.settingsAppearance) {
                     ToggleRow(
                         modifier = focusOf("appear_1"),
                         label = "浅色主题",
                         description = "关闭即深色。播放器与详情页固定深色，不受此开关影响",
                         checked = settings.lightTheme,
-                        onToggle = { onUpdateSettings { s -> s.copy(lightTheme = !s.lightTheme) } },
+                        onToggle = { onUpdateSettings { s2 -> s2.copy(lightTheme = !s2.lightTheme) } },
                     )
                     ToggleRow(
                         modifier = focusOf("appear_2"),
                         label = "界面音效",
                         description = "焦点移动时轻点、点击时确认。播放器内不发声",
                         checked = settings.uiSound,
-                        onToggle = { onUpdateSettings { s -> s.copy(uiSound = !s.uiSound) } },
+                        onToggle = { onUpdateSettings { s2 -> s2.copy(uiSound = !s2.uiSound) } },
                     )
+                    VSpace(D.Md)
+                    ChoiceRow(
+                        chipFocusModifier = { id -> focusOf("choice_lang_" + id) },
+                        label = s.uiLanguage,
+                        options = listOf(
+                            "auto" to s.langAuto,
+                            "zh" to s.langZh,
+                            "zh-TW" to s.langZhTw,
+                            "en" to s.langEn,
+                        ),
+                        selectedId = settings.uiLanguage,
+                        onSelect = { id -> onUpdateSettings { s2 -> s2.copy(uiLanguage = id) } },
+                    )
+                    VSpace(D.Sm)
+                    TvText(s.uiLanguageDesc, style = T.Caption, color = C.Text3, maxLines = 1)
                 }
             }
 

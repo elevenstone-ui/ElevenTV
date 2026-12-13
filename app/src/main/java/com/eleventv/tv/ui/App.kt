@@ -28,6 +28,8 @@ import com.eleventv.tv.data.repo.ElevenRepository
 import com.eleventv.tv.data.repo.continueFileFor
 import com.eleventv.tv.data.repo.toSummary
 import com.eleventv.tv.data.scrape.ScrapeHit
+import com.eleventv.tv.i18n.LocalStringsProvider
+import com.eleventv.tv.i18n.stringsFor
 import com.eleventv.tv.ui.components.ConfirmDialog
 import com.eleventv.tv.ui.components.KeyHintBar
 import com.eleventv.tv.ui.components.NavItem
@@ -455,6 +457,10 @@ fun AppRoot(
         }.orEmpty()
     }
 
+    // 界面语言：设置里切的是 settings.uiLanguage，这里据此选出文案实例塞进组合树。
+    // 切换语言只是换了 LocalStrings 的值 → 全树重组、文案即刻生效，无需重启 Activity。
+    val activeStrings = remember(settings.uiLanguage) { stringsFor(settings.uiLanguage) }
+    LocalStringsProvider(activeStrings) {
     CompositionLocalProvider(
         LocalNavFocus provides navFocus,
         LocalRowScrollMemory provides homeRowScroll,
@@ -742,6 +748,7 @@ fun AppRoot(
             }
         }
         }
+    }
     }
 }
 

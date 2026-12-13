@@ -4,14 +4,20 @@
 
 ## 当前版本
 
-- **2.2.3-webdav**（versionCode 108）
+- **2.2.4-webdav**（versionCode 109）
 - 交付文件：
-  - `ElevenTV-2.2.3-webdav-debug.apk` — 可安装的 debug 包（`-debug` 后缀由构建自动追加，用于和同号 release 包区分）
+  - `ElevenTV-2.2.4-webdav-debug.apk` — 可安装的 debug 包（`-debug` 后缀由构建自动追加，用于和同号 release 包区分）
   - `ElevenTV-2.0-src-fixed.zip` — 完整源码与构建配置（不含审查记录）
 
 > 每次升版都要同步更新本文件的版本号、交付文件名与新增功能，别让 README 落到代码后面。
 
 ## 功能
+
+### 2.2.4（本版改动）
+
+- **界面语言体系（自研 i18n，基建先行）**：新增 `i18n/Strings.kt`——把 UI 文案集中在 Kotlin 常量（简体 [ZhStrings] / 繁体 [ZhTwStrings] / 英文 [EnStrings] 三套实现 + `Strings` 接口），用一个 `LocalStrings` CompositionLocal 喂给整棵组合树。切换语言只是换掉这个 CompositionLocal 的值，全树重组、文案即刻生效，**不走 Android String Resources、不需要重启 Activity**（那套得 `attachBaseContext` 覆盖 locale + `recreate()`，电视冷启动本来就慢）。选语言是纯函数 `stringsFor(uiLanguage, systemLocale)`：显式取值（`zh` / `zh-TW` / `en`）优先，`auto` 跟随设备 locale（`zh-Hant`/`zh-TW` 给繁体、其它 `zh` 给简体、非中文给英文），未知值回退简体；配 8 条单测钉住。
+- **设置页「外观」卡新增界面语言选择**：`SettingsCard` 里挂一个 `ChoiceRow`（跟随系统 / 简体中文 / 繁体中文 / English 四档），写入 `AppSettings.uiLanguage`（新字段，默认 `auto`，老 json 无此字段时走默认不崩）。这张卡的标题与选项标签读的是 `LocalStrings`，切语言后整树重组、连这张卡自己的文字都会跟着变，肉眼就能验证体系真生效。
+- **UI 语言与媒体语言分离**：`uiLanguage` 只驱动 UI 文案；刮削（`scrape*` 那组字段、TMDB/豆瓣标题与简介语言）读另一组配置，两者互不影响。本版本只落地基建 + 外观卡文案，**其余页面文案（`ui/screens`、`ui/player`、`ui/components` 及数据层提示）的逐处迁移放到后续版本**，不在本版做——保证每版小步可回归。
 
 ### 2.2.3（本版改动）
 
@@ -123,6 +129,7 @@
 ```
 app/src/main/java/com/eleventv/tv/
 ├── ImageCache.kt   # Coil 图片缓存配置（磁盘 256MB / 内存 20%）
+├── i18n/          # 界面语言体系：Strings 接口 + 简中/繁中/英文三套实现 + LocalStrings（自研，不走 String Resources）
 ├── data/
 │   ├── model/      # 数据模型与设置
 │   ├── scan/       # 文件名解析、扫描器
@@ -205,7 +212,7 @@ git config core.hooksPath scripts/git-hooks
 
 ```bash
 git log --oneline                 # 一版一行，便于对照历史包
-git show v2.2.3                  # 某一版改了哪些文件（tag 与提交信息同名）
+git show v2.2.4                  # 某一版改了哪些文件（tag 与提交信息同名）
 git diff eb63a75..HEAD            # 与旧基线比差异
 git revert <commit>               # 整版回退（比手工还原更安全）
 ```

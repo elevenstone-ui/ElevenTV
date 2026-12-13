@@ -741,6 +741,14 @@ data class AppSettings(
      * 老设置没此字段时走空列表默认值（`JsonStore` 的 `ignoreUnknownKeys` 兜底），不崩。
      */
     val liveCustomSources: List<LiveSource> = emptyList(),
+    /**
+     * UI 界面语言：`auto` 跟随系统、`zh` 简体、`zh-TW` 繁体、`en` 英文。
+     *
+     * 与媒体刮削语言（scrape* 那组字段）**完全分离**——切换 UI 语言不会改动
+     * 影片元数据、海报、简介的语言。老设置没此字段时走默认 `auto`（`ignoreUnknownKeys`），
+     * 不崩。
+     */
+    val uiLanguage: String = "auto",
 )
 
 /**
