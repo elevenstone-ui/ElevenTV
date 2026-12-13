@@ -1,5 +1,6 @@
 package com.eleventv.tv
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -52,6 +53,15 @@ class MainActivity : ComponentActivity() {
      * 天然静音，不需要在播放器代码里判断「该不该响」。
      */
     private lateinit var uiSound: UiSound
+
+    /**
+     * 同 [ElevenApp.attachBaseContext]：Activity 的 resources 独立一份，
+     * Compose 的 `stringResource` 走的是 Activity context。这里再套一次，
+     * 保证当前 Activity 组合树里所有 `stringResource` 都拿到目标 locale。
+     */
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(LocaleHelper.applyLanguage(base, LocaleHelper.readUiLanguage(base)))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

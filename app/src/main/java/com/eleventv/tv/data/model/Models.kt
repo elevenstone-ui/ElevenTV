@@ -742,11 +742,12 @@ data class AppSettings(
      */
     val liveCustomSources: List<LiveSource> = emptyList(),
     /**
-     * UI 界面语言：`auto` 跟随系统、`zh` 简体、`zh-TW` 繁体、`en` 英文。
+     * 界面语言：`auto` 跟随系统 / `zh` 简体 / `zh-TW` 繁体 / `en` 英文。
      *
-     * 与媒体刮削语言（scrape* 那组字段）**完全分离**——切换 UI 语言不会改动
-     * 影片元数据、海报、简介的语言。老设置没此字段时走默认 `auto`（`ignoreUnknownKeys`），
-     * 不崩。
+     * 只驱动 UI 文案（Android String Resources 的 locale 覆盖），与媒体刮削语言
+     * （scrape* 那组字段、TMDB/豆瓣标题与简介语言）完全分离。切 UI 语言不改
+     * 已刮削的海报/简介，只让界面上的静态文字换语言。
+     * 老设置没此字段时走默认 `auto`（`JsonStore` 的 `ignoreUnknownKeys` 兜底），不崩。
      */
     val uiLanguage: String = "auto",
 )

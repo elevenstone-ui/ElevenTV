@@ -1,6 +1,7 @@
 package com.eleventv.tv
 
 import android.app.Application
+import android.content.Context
 import android.util.Log
 import coil.Coil
 import com.eleventv.tv.data.repo.LocalRepository
@@ -25,6 +26,18 @@ class ElevenApp : Application() {
 
     /** 应用级作用域：跟随进程存活，不随 Activity 销毁而取消 */
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * 在 `super` 之前把 base context 的 locale 覆盖成 [uiLanguage]。
+     *
+     * 这一步早于 `onCreate`（也早于 `repository.init()` 的协程读配置），所以不能依赖
+     * repository，直接同步读 `settings.json` 的 `uiLanguage` 字段。选 `zh`/`zh-TW`/`en`
+     * 就覆盖整个进程默认 Locale，后续所有 Activity 的 resources 都会走对应该语言；
+     * `auto` 或读不到就不动，交给系统。
+     */
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(LocaleHelper.applyLanguage(base, LocaleHelper.readUiLanguage(base)))
+    }
 
     override fun onCreate() {
         super.onCreate()

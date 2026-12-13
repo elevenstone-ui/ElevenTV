@@ -15,9 +15,9 @@
 
 ### 2.2.4（本版改动）
 
-- **界面语言体系（自研 i18n，基建先行）**：新增 `i18n/Strings.kt`——把 UI 文案集中在 Kotlin 常量（简体 [ZhStrings] / 繁体 [ZhTwStrings] / 英文 [EnStrings] 三套实现 + `Strings` 接口），用一个 `LocalStrings` CompositionLocal 喂给整棵组合树。切换语言只是换掉这个 CompositionLocal 的值，全树重组、文案即刻生效，**不走 Android String Resources、不需要重启 Activity**（那套得 `attachBaseContext` 覆盖 locale + `recreate()`，电视冷启动本来就慢）。选语言是纯函数 `stringsFor(uiLanguage, systemLocale)`：显式取值（`zh` / `zh-TW` / `en`）优先，`auto` 跟随设备 locale（`zh-Hant`/`zh-TW` 给繁体、其它 `zh` 给简体、非中文给英文），未知值回退简体；配 8 条单测钉住。
-- **设置页「外观」卡新增界面语言选择**：`SettingsCard` 里挂一个 `ChoiceRow`（跟随系统 / 简体中文 / 繁体中文 / English 四档），写入 `AppSettings.uiLanguage`（新字段，默认 `auto`，老 json 无此字段时走默认不崩）。这张卡的标题与选项标签读的是 `LocalStrings`，切语言后整树重组、连这张卡自己的文字都会跟着变，肉眼就能验证体系真生效。
-- **UI 语言与媒体语言分离**：`uiLanguage` 只驱动 UI 文案；刮削（`scrape*` 那组字段、TMDB/豆瓣标题与简介语言）读另一组配置，两者互不影响。本版本只落地基建 + 外观卡文案，**其余页面文案（`ui/screens`、`ui/player`、`ui/components` 及数据层提示）的逐处迁移放到后续版本**，不在本版做——保证每版小步可回归。
+- **界面语言体系（按规范，Android String Resources，基建先行）**：UI 文案走标准资源——`values/strings.xml`（简中，默认兼回退）+ `values-zh-rTW/`（繁中）+ `values-en/`（英文）三套。`AppSettings.uiLanguage`（`auto` / `zh` / `zh-TW` / `en`，默认 `auto`）驱动 locale 覆盖：`LocaleHelper` 在 `Application` 与两个 `Activity` 的 `attachBaseContext` 里同步读 `settings.json` 的 `uiLanguage`（早于 repository.init，直接读盘、几 KB 不到 1ms，任何读不出都回退 `auto` 不拖累启动），把 locale 覆盖成目标语言；选 `zh-TW` 用 `Locale("zh","TW")`（region 限定符，才能命中 `values-zh-rTW` 目录，`Locale.TRADITIONAL_CHINESE` 是 `zh-Hant` 脚本限定符、资源匹配走不到 -rTW）。切语言走「落盘 `uiLanguage` → `Activity.recreate()`」：重建时 `attachBaseContext` 重读盘、整树用新 locale 重组，`stringResource` 自动切到对应资源目录。
+- **设置页「外观」卡新增界面语言选择**：`ChoiceRow`（跟随系统 / 简体中文 / 繁体中文 / English 四档），这张卡的标题与选项标签读的是 `stringResource`——切到英文/繁中 recreate 后，连这张卡自身的文字都会跟着变，是本版 i18n 基建的「活样本」。`LocaleHelper.parseUiLanguage` 是纯函数（喂 JSON 串即可），配 9 条单测钉住「正常值 / 缺字段 / 空文件 / 损坏 / 非 primitive / 空白值全部回退 auto、绝不抛异常」。
+- **UI 语言与媒体语言分离**：`uiLanguage` 只驱动 UI 文案；刮削（`scrape*` 那组字段、TMDB/豆瓣标题与简介语言）读另一组配置，切 UI 语言不改已入库的海报与简介。本版本只落地基建 + 外观卡文案，**其余页面文案（`ui/screens`、`ui/player`、`ui/components` 及数据层提示）的逐处迁移放到后续版本**，保证每版小步可回归。
 
 ### 2.2.3（本版改动）
 
@@ -129,7 +129,7 @@
 ```
 app/src/main/java/com/eleventv/tv/
 ├── ImageCache.kt   # Coil 图片缓存配置（磁盘 256MB / 内存 20%）
-├── i18n/          # 界面语言体系：Strings 接口 + 简中/繁中/英文三套实现 + LocalStrings（自研，不走 String Resources）
+├── LocaleHelper.kt # 界面语言 locale 覆盖（attachBaseContext 读 uiLanguage，String Resources 方案）
 ├── data/
 │   ├── model/      # 数据模型与设置
 │   ├── scan/       # 文件名解析、扫描器
@@ -155,6 +155,9 @@ app/src/main/java/com/eleventv/tv/
 │   └── player/     # 播放器状态机、Activity 与界面、外部字幕加载
 app/src/main/java/androidx/media3/decoder/av1/   # Media3 官方 AV1 扩展的 Java 类（原样引入，未改）
 app/src/main/jniLibs/armeabi-v7a/                # libdav1dJNI.so（dav1d + 官方 JNI 编出的 native 库）
+app/src/main/res/values/strings.xml              # UI 文案（简中默认 + 缺失键回退源）
+app/src/main/res/values-zh-rTW/strings.xml       # 繁体中文（uiLanguage = zh-TW）
+app/src/main/res/values-en/strings.xml           # 英文（uiLanguage = en）
 ```
 
 ## 构建

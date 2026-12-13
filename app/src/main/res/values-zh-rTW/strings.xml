@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ElevenTV</string>
+
+    <!-- 外觀 · 介面語言（繁體） -->
+    <string name="settings_appearance">外觀</string>
+    <string name="lang_label">介面語言</string>
+    <string name="lang_desc">切換後立即生效；不影響影片刮削語言與海報/簡介語言</string>
+    <string name="lang_auto">跟隨系統</string>
+    <string name="lang_zh">簡體中文</string>
+    <string name="lang_zh_tw">繁體中文</string>
+    <string name="lang_en">English</string>
+</resources>

@@ -31,6 +31,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.eleventv.tv.BuildConfig
 import com.eleventv.tv.R
@@ -68,7 +69,6 @@ import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.LocalDarkTheme
 import com.eleventv.tv.ui.design.T
 import com.eleventv.tv.ui.design.focusRing
-import com.eleventv.tv.i18n.LocalStrings
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -106,6 +106,12 @@ fun SettingsScreen(
     onInspectBackup: (String) -> com.eleventv.tv.data.store.InspectResult,
     onRestoreBackup: suspend (String) -> com.eleventv.tv.data.store.RestoreResult,
     backupDir: String,
+    /**
+     * 切界面语言。实现方（App.kt）会先 `updateSettings` 把新值落盘、再 `Activity.recreate()`——
+     * recreate 触发 `attachBaseContext` 重读 `settings.json`，整树用新 locale 重组。
+     * 传空 lambda 也能编译（例如预览态），只是切了没反应。
+     */
+    onUiLanguageChange: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
@@ -303,39 +309,44 @@ fun SettingsScreen(
 
             // ---------------- 外观 ----------------
             item("appearance") {
-                // 界面语言文案走 LocalStrings（当前语言的实例）：切语言后整树重组，
-                // 这一卡的标题与选项标签会跟着变，用来肉眼验证 i18n 系统真的生效。
-                val s = LocalStrings.current
-                SettingsCard(title = s.settingsAppearance) {
+                // 卡标题与语言选择器走 String Resources（规范方案）：recreate 后
+                // Activity 的 locale 已覆盖，stringResource 自动取对应 values 目录。
+                // 这是本版 i18n 基建的「活样本」——切到英文/繁中，这两处立刻变。
+                SettingsCard(title = stringResource(R.string.settings_appearance)) {
                     ToggleRow(
                         modifier = focusOf("appear_1"),
                         label = "浅色主题",
                         description = "关闭即深色。播放器与详情页固定深色，不受此开关影响",
                         checked = settings.lightTheme,
-                        onToggle = { onUpdateSettings { s2 -> s2.copy(lightTheme = !s2.lightTheme) } },
+                        onToggle = { onUpdateSettings { s -> s.copy(lightTheme = !s.lightTheme) } },
                     )
                     ToggleRow(
                         modifier = focusOf("appear_2"),
                         label = "界面音效",
                         description = "焦点移动时轻点、点击时确认。播放器内不发声",
                         checked = settings.uiSound,
-                        onToggle = { onUpdateSettings { s2 -> s2.copy(uiSound = !s2.uiSound) } },
+                        onToggle = { onUpdateSettings { s -> s.copy(uiSound = !s.uiSound) } },
                     )
                     VSpace(D.Md)
                     ChoiceRow(
                         chipFocusModifier = { id -> focusOf("choice_lang_" + id) },
-                        label = s.uiLanguage,
+                        label = stringResource(R.string.lang_label),
                         options = listOf(
-                            "auto" to s.langAuto,
-                            "zh" to s.langZh,
-                            "zh-TW" to s.langZhTw,
-                            "en" to s.langEn,
+                            "auto" to stringResource(R.string.lang_auto),
+                            "zh" to stringResource(R.string.lang_zh),
+                            "zh-TW" to stringResource(R.string.lang_zh_tw),
+                            "en" to stringResource(R.string.lang_en),
                         ),
                         selectedId = settings.uiLanguage,
-                        onSelect = { id -> onUpdateSettings { s2 -> s2.copy(uiLanguage = id) } },
+                        onSelect = { id -> onUiLanguageChange(id) },
                     )
                     VSpace(D.Sm)
-                    TvText(s.uiLanguageDesc, style = T.Caption, color = C.Text3, maxLines = 1)
+                    TvText(
+                        stringResource(R.string.lang_desc),
+                        style = T.Caption,
+                        color = C.Text3,
+                        maxLines = 1,
+                    )
                 }
             }
 

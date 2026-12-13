@@ -1,0 +1,92 @@
+package com.eleventv.tv
+
+import android.content.Context
+import android.content.res.Configuration
+import android.os.Build
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.io.File
+import java.util.Locale
+
+/**
+ * 界面语言的 locale 覆盖（规范方案：走 Android String Resources）。
+ *
+ * 在 Application 与 Activity 的 `attachBaseContext` 里调用：把设备 locale 覆盖成
+ * [uiLanguage] 对应的那套，之后 Compose 的 `stringResource` / 框架的 `getString`
+ * 都会从对应的 `values` / `values-zh-rTW` / `values-en` 资源目录取值。
+ * 切完语言后调用方 `recreate()` 当前 Activity，让内容树用新 locale 重新组合。
+ *
+ * 「UI 语言」与「媒体语言」分离：这里只动 UI 文案，数据层与刮削（TMDB/豆瓣的
+ * 标题/简介语言）不读这里，切语言不影响已入库的海报与简介。
+ *
+ * [uiLanguage] 取值（对应 [com.eleventv.tv.data.model.AppSettings.uiLanguage]）：
+ * - `auto`    跟随系统：直接返回原 context，不覆盖。
+ * - `zh`      简体中文
+ * - `zh-TW`   繁体中文（台湾）
+ * - `en`      英文
+ */
+object LocaleHelper {
+
+    /** 语言读不到的兜底值：跟随系统。 */
+    const val AUTO: String = "auto"
+
+    /** 按 [uiLanguage] 返回一个 locale 已对齐的 context；`auto` 或未知值返回原 context。 */
+    fun applyLanguage(baseContext: Context, uiLanguage: String): Context = when (uiLanguage) {
+        "zh" -> withLanguage(baseContext, Locale.SIMPLIFIED_CHINESE)
+        // 繁体用 Locale("zh","TW")（region 限定符）才能命中 values-zh-rTW 目录；
+        // Locale.TRADITIONAL_CHINESE 是 zh-Hant（script 限定符），资源匹配走不到 -zh-rTW。
+        "zh-TW", "zh-Hant", "zh-Hant-TW" -> withLanguage(baseContext, Locale("zh", "TW"))
+        "en" -> withLanguage(baseContext, Locale.ENGLISH)
+        // auto 与任何未知值：交给系统，不覆盖
+        else -> baseContext
+    }
+
+    private fun withLanguage(context: Context, locale: Locale): Context {
+        Locale.setDefault(locale)
+        val res = context.resources
+        val config = Configuration(res.configuration).apply { setLocale(locale) }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            // API 28+（这台电视是 Android 9 / API 28，走这条）：返回一个独立 Configuration
+            // 的 context，不污染进程全局，attachBaseContext 挂到 Activity 上即可。
+            context.createConfigurationContext(config)
+        } else {
+            // minSdk 26/27 没有 createConfigurationContext，回退到老方式：直接改当前
+            // context 的 resources（进程内即时生效，deprecated 但这两个 API 上是标准做法）。
+            @Suppress("DEPRECATION")
+            res.updateConfiguration(config, res.displayMetrics)
+            context
+        }
+    }
+
+    /**
+     * 从 `settings.json` 同步读出 `uiLanguage`。
+     *
+     * 在 `attachBaseContext` 里调用——这一步早于 [ElevenApp.onCreate] 的协程 `init()`，
+     * 此时 [com.eleventv.tv.data.repo.LocalRepository] 还没建起来，不能走 repository；
+     * 而设置文件就一个，直接读磁盘同步解析（几 KB，不到一毫秒）。
+     *
+     * 文件缺失 / 为空 / 损坏 / 没有该字段，一律返回 [AUTO]（交给系统），不抛异常：
+     * 语言读不出来绝不能拖累启动流程。
+     */
+    fun readUiLanguage(context: Context): String {
+        val file = File(context.filesDir, "eleventv/settings.json")
+        if (!file.exists()) return AUTO
+        val text = runCatching { file.readText() }.getOrNull() ?: return AUTO
+        return parseUiLanguage(text)
+    }
+
+    /**
+     * 纯函数：从 settings.json 的文本里抽出 `uiLanguage`（JVM 单测可直接喂 JSON 字符串）。
+     * 任何解析失败 / 缺失字段都回退 [AUTO]。
+     */
+    fun parseUiLanguage(jsonText: String): String {
+        val text = jsonText.trim()
+        if (text.isEmpty()) return AUTO
+        return runCatching {
+            val obj = Json.decodeFromString(JsonObject.serializer(), text)
+            val value = obj["uiLanguage"] as? JsonPrimitive ?: return@runCatching AUTO
+            value.content.trim().takeIf { it.isNotEmpty() } ?: AUTO
+        }.getOrDefault(AUTO)
+    }
+}

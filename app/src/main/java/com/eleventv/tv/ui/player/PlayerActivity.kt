@@ -15,6 +15,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.util.UnstableApi
 import com.eleventv.tv.ElevenApp
+import com.eleventv.tv.LocaleHelper
 import com.eleventv.tv.ui.design.ElevenTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch

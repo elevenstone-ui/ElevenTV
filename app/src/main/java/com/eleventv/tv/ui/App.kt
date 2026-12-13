@@ -7,6 +7,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.rememberLazyListState
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -28,8 +31,6 @@ import com.eleventv.tv.data.repo.ElevenRepository
 import com.eleventv.tv.data.repo.continueFileFor
 import com.eleventv.tv.data.repo.toSummary
 import com.eleventv.tv.data.scrape.ScrapeHit
-import com.eleventv.tv.i18n.LocalStringsProvider
-import com.eleventv.tv.i18n.stringsFor
 import com.eleventv.tv.ui.components.ConfirmDialog
 import com.eleventv.tv.ui.components.KeyHintBar
 import com.eleventv.tv.ui.components.NavItem
@@ -457,10 +458,6 @@ fun AppRoot(
         }.orEmpty()
     }
 
-    // 界面语言：设置里切的是 settings.uiLanguage，这里据此选出文案实例塞进组合树。
-    // 切换语言只是换了 LocalStrings 的值 → 全树重组、文案即刻生效，无需重启 Activity。
-    val activeStrings = remember(settings.uiLanguage) { stringsFor(settings.uiLanguage) }
-    LocalStringsProvider(activeStrings) {
     CompositionLocalProvider(
         LocalNavFocus provides navFocus,
         LocalRowScrollMemory provides homeRowScroll,
@@ -704,6 +701,19 @@ fun AppRoot(
                         onExportBackup = { stamp -> repo.exportBackup(stamp) },
                         onInspectBackup = { name -> repo.inspectBackup(name) },
                         onRestoreBackup = { name -> repo.restoreBackup(name) },
+                        // 切语言（规范方案）：先把新值写进 settings.json（updateSettings 同步落盘），
+                        // 再 recreate 当前 Activity——重建时 attachBaseContext 重读 settings.json，
+                        // 整棵内容树用新 locale 重组，String Resources 自动切到对应目录。
+                        // 选中的值不变时直接不动，避免无谓重建。
+                        onUiLanguageChange = { lang ->
+                            // 值没变就不重建；变了就「先落盘、再 recreate」
+                            if (lang != settings.uiLanguage) {
+                                scope.launch {
+                                    repo.updateSettings { it.copy(uiLanguage = lang) }
+                                    context.findActivity()?.recreate()
+                                }
+                            }
+                        },
                         backupDir = repo.backupDir(),
                     )
                 }
@@ -749,7 +759,6 @@ fun AppRoot(
         }
         }
     }
-    }
 }
 
 /**
@@ -765,4 +774,19 @@ private fun ElevenRepository.titlesOfCollection(
     filter.person?.let { return titlesOfCast(it, moviesOnly) }
     filter.genre?.let { return titlesOfGenre(it, moviesOnly) }
     return emptyList()
+}
+
+/**
+ * 从 Compose 的 `LocalContext`（可能是 Activity 包过一层的 ContextWrapper）剥出真正的
+ * Activity，供 `recreate()` 用。剥不出返回 null——切语言那条链会静默跳过，不崩。
+ *
+ * 只在需要「当前 Activity 用新 locale 重建」的少数场景用（界面语言切换）；
+ * 日常的 StateFlow 更新根本不用 Activity。
+ */
+fun Context.findActivity(): Activity? {
+    var ctx = this
+    while (ctx is ContextWrapper) {
+        ctx = ctx.baseContext
+    }
+    return ctx as? Activity
 }

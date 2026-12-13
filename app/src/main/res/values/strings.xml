@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ElevenTV</string>
+
+    <!-- 外观 · 界面语言（规范：默认 = 简体中文，缺失键的回退源） -->
+    <string name="settings_appearance">外观</string>
+    <string name="lang_label">界面语言</string>
+    <string name="lang_desc">切换后立即生效；不影响影片刮削语言与海报/简介语言</string>
+    <string name="lang_auto">跟随系统</string>
+    <string name="lang_zh">简体中文</string>
+    <string name="lang_zh_tw">繁体中文</string>
+    <string name="lang_en">English</string>
 </resources>
