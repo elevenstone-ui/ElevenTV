@@ -2,6 +2,7 @@ package com.eleventv.tv
 
 import android.content.Context
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.os.Build
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -30,6 +31,56 @@ object LocaleHelper {
 
     /** 语言读不到的兜底值：跟随系统。 */
     const val AUTO: String = "auto"
+
+    /**
+     * 系统 locale。
+     *
+     * 优先从 [Resources.getSystem] 的 configuration 取——它是**系统级**资源，不受
+     * 本进程 `Locale.setDefault` 的影响；`Locale.getDefault()` 只作兜底（个别机型上
+     * getSystem 的配置可能还没就绪）。
+     */
+    private val systemDefaultLocale: Locale =
+        runCatching { Resources.getSystem().configuration.locales[0] }
+            .getOrNull()
+            ?: Locale.getDefault()
+
+    /**
+     * 纯函数：按 [uiLanguage] 解析目标 locale；`auto` / 未知值返回 null（交给系统）。
+     *
+     * 繁体必须是 `Locale("zh","TW")`（region 限定符）才能命中 `values-zh-rTW`；
+     * `Locale.TRADITIONAL_CHINESE` 是 `zh-Hant`（script 限定符），资源匹配走不到 -rTW。
+     */
+    fun localeOf(uiLanguage: String): Locale? = when (uiLanguage) {
+        "zh" -> Locale.SIMPLIFIED_CHINESE
+        "zh-TW", "zh-Hant", "zh-Hant-TW" -> Locale("zh", "TW")
+        "en" -> Locale.ENGLISH
+        else -> null
+    }
+
+    /**
+     * 取一份该语言对应的 [Resources]（**Compose 里就地切语言用**）。
+     *
+     * `stringResource` 读的是 `LocalResources`，所以把这份 resources 提供给
+     * `LocalResources` 之后，语言一变只要重组就能拿到新文案——不用 `Activity.recreate()`，
+     * 也就不会出现「点一下整棵树重建、弹回首页、首页预览重新起播」的闪断。
+     *
+     * 调用方必须 **remember** 住返回值（每次调用都会新建一份 Resources），
+     * 否则每帧重建一份，白耗内存。
+     */
+    fun localizedResources(base: Context, uiLanguage: String): Resources {
+        // `auto` 不能用 base.resources：这份 resources 在冷启动时已被 attachBaseContext
+        // 按**当时**的 uiLanguage 覆盖过（比如上次存的是 en），拿它当「系统默认」会
+        // 得到英文而不是系统语言。所以 auto 也要显式按 systemDefaultLocale 造一份。
+        val locale = localeOf(uiLanguage) ?: systemDefaultLocale
+        Locale.setDefault(locale)
+        val config = Configuration(base.resources.configuration).apply { setLocale(locale) }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            base.createConfigurationContext(config).resources
+        } else {
+            @Suppress("DEPRECATION")
+            base.resources.also { it.updateConfiguration(config, it.displayMetrics) }
+        }
+    }
 
     /** 按 [uiLanguage] 返回一个 locale 已对齐的 context；`auto` 或未知值返回原 context。 */
     fun applyLanguage(baseContext: Context, uiLanguage: String): Context = when (uiLanguage) {

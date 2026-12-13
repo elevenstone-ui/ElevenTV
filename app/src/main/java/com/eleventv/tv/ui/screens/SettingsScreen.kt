@@ -309,9 +309,10 @@ fun SettingsScreen(
 
             // ---------------- 外观 ----------------
             item("appearance") {
-                // 卡标题与语言选择器走 String Resources（规范方案）：recreate 后
-                // Activity 的 locale 已覆盖，stringResource 自动取对应 values 目录。
-                // 这是本版语言体系的「活样本」——切到英文/繁中，这两处立刻变。
+                // 卡标题与语言选择器走 String Resources：AppRoot 根部把当前语言对应的
+                // Resources 提供给 LocalResources，选中值一变就重组，stringResource
+                // 直接取新 values 目录——不重建 Activity，所以这张卡自己也会当场改字，
+                // 是整套语言机制的「活样本」，切一下就能看出有没有生效。
                 SettingsCard(title = stringResource(R.string.settings_appearance)) {
                     ToggleRow(
                         modifier = focusOf("appear_1"),

@@ -7,9 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.rememberLazyListState
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -22,7 +20,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import com.eleventv.tv.data.iptv.LiveChannel
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaFile
@@ -458,9 +458,27 @@ fun AppRoot(
         }.orEmpty()
     }
 
+    // 界面语言：把当前语言对应的 Resources 挂在树根。
+    //
+    // `stringResource` 内部读的就是 `LocalResources`，所以语言一变、settings 一更新，
+    // 这里换成新资源、整棵树重组就能拿到新文案——不需要 Activity.recreate()。
+    // 以前走 recreate 的代价很大：Compose 状态全丢（下面 stack 是 remember 不是
+    // rememberSaveable，于是直接弹回首页）、首页预览的 ExoPlayer 释放再重建、
+    // 画面黑一下。日志里能直接看到这串：ExoPlayerImpl Release → BufferQueue disconnect
+    // → ExoPlayerImpl Init。
+    //
+    // 只换 Resources 不换 LocalContext：LocalContext 仍是 Activity，Toast、Coil、
+    // 以及任何要拿 Activity 的地方都照旧；Resources 是独立的，不污染进程里别的 context。
+    val stringsResources = remember(context, settings.uiLanguage) {
+        com.eleventv.tv.LocaleHelper.localizedResources(context, settings.uiLanguage)
+    }
+    val stringsConfiguration = remember(stringsResources) { stringsResources.configuration }
+
     CompositionLocalProvider(
         LocalNavFocus provides navFocus,
         LocalRowScrollMemory provides homeRowScroll,
+        LocalResources provides stringsResources,
+        LocalConfiguration provides stringsConfiguration,
     ) {
         Box(
             modifier = Modifier
@@ -706,12 +724,13 @@ fun AppRoot(
                         // 整棵内容树用新 locale 重组，String Resources 自动切到对应目录。
                         // 选中的值不变时直接不动，避免无谓重建。
                         onUiLanguageChange = { lang ->
-                            // 值没变就不重建；变了就「先落盘、再 recreate」
+                            // 只落盘，不 recreate：新的语言在 AppRoot 根部包成一份
+                            // Resources 提供给 LocalResources，settings 一变这棵树就
+                            // 重组、stringResource 直接取新文案。整页无闪断、不弹回首页、
+                            // 首页预览也不用重新起播。落盘只为了下次冷启动
+                            // attachBaseContext 能读到（那条路仍按规范走）。
                             if (lang != settings.uiLanguage) {
-                                scope.launch {
-                                    repo.updateSettings { it.copy(uiLanguage = lang) }
-                                    context.findActivity()?.recreate()
-                                }
+                                scope.launch { repo.updateSettings { it.copy(uiLanguage = lang) } }
                             }
                         },
                         backupDir = repo.backupDir(),
@@ -776,21 +795,7 @@ private fun ElevenRepository.titlesOfCollection(
     return emptyList()
 }
 
-/**
- * 从 Compose 的 `LocalContext`（可能是 Activity 包过一层的 ContextWrapper）剥出真正的
- * Activity，供 `recreate()` 用。剥不出返回 null——切语言那条链会静默跳过，不崩。
- *
- * 只在需要「当前 Activity 用新 locale 重建」的少数场景用（界面语言切换）；
- * 日常的 StateFlow 更新根本不用 Activity。
- */
-fun Context.findActivity(): Activity? {
-    // 剥壳要「边剥边判」：从当前 context 往外走，撞到 Activity 就停。
-    // 之前写成一直剥到最内层再判，剥到底必然是 Application，永远返回 null——
-    // 于是切语言的 recreate() 从未被调用，只有冷启动读盘才生效。
-    var ctx: Context? = this
-    while (ctx is ContextWrapper) {
-        if (ctx is Activity) return ctx
-        ctx = ctx.baseContext
-    }
-    return null
-}
+// 注：这里原来有个 Context.findActivity()，只为「切语言时 recreate()」服务。
+// 切语言改成就地换 LocalResources 之后不再需要重建 Activity，函数已删除。
+// 若将来真需要拿 Activity（弹系统对话框、requestPermissions 之类），
+// 记得剥壳要「边剥边判」：撞到 Activity 立刻返回；剥到最内层只会拿到 Application。
