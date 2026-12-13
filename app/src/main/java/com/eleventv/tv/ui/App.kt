@@ -50,6 +50,7 @@ import com.eleventv.tv.ui.screens.landHomeEntry
 import com.eleventv.tv.ui.screens.OnboardingScreen
 import com.eleventv.tv.ui.screens.SearchScreen
 import com.eleventv.tv.ui.screens.SettingsScreen
+import com.eleventv.tv.ui.screens.settings.SettingsSectionScreen
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -88,6 +89,15 @@ sealed interface Screen {
     data object Live : Screen
 
     data object Settings : Screen
+
+    /**
+     * 设置二级页（规范 3.6 的七个分类）。
+     *
+     * [id] 用 [com.eleventv.tv.ui.screens.SettingsSectionId] 里的常量。
+     * 单独成一个 Screen 而不是在设置页里翻页：入栈后返回键走 `PopStack`，
+     * 正好回到设置首页，并且能复用路由层已有的「焦点还给来源」机制。
+     */
+    data class SettingsSection(val id: String) : Screen
 }
 
 /**
@@ -199,6 +209,14 @@ fun AppRoot(
     var navFocusIntent by remember { mutableStateOf<String?>(null) }
 
     /**
+     * 从设置二级页返回设置首页时，焦点该落在哪张分类卡（分类 id）。
+     *
+     * 与 [returnFocusId] 分开：那个槽位是海报网格的（条目 id），设置卡不是条目，
+     * 混用会让海报网格拿到一个找不到的分类 id。
+     */
+    var settingsReturnFocusId by remember { mutableStateOf<String?>(null) }
+
+    /**
      * 一次性意图：进入分类页时是否主动把焦点交给第一张海报。
      *
      * 首页的「查看全部」点下去时焦点在内容区，页面一换原节点消失，焦点会落回顶部菜单的
@@ -293,6 +311,7 @@ fun AppRoot(
                 returnFocusId = null
                 homeReturnRowId = null
                 franchiseReturnFocusId = null
+                settingsReturnFocusId = null
                 stack = listOf(target)
             }
 
@@ -685,6 +704,21 @@ fun AppRoot(
                     Screen.Settings -> SettingsScreen(
                         servers = servers,
                         settings = settings,
+                        entryCount = library.entries.size,
+                        scrapedCount = library.entries.count { it.scraped },
+                        onOpenSection = { id ->
+                            // 记下「从哪张卡进来的」，返回首页时把焦点还给它
+                            settingsReturnFocusId = id
+                            go(Screen.SettingsSection(id))
+                        },
+                        focusId = settingsReturnFocusId,
+                        onFocusHandled = { settingsReturnFocusId = null },
+                    )
+
+                    is Screen.SettingsSection -> SettingsSectionScreen(
+                        sectionId = current.id,
+                        servers = servers,
+                        settings = settings,
                         scanJob = scanJob,
                         scrapeJob = scrapeJob,
                         entryCount = library.entries.size,
@@ -719,21 +753,18 @@ fun AppRoot(
                         onExportBackup = { stamp -> repo.exportBackup(stamp) },
                         onInspectBackup = { name -> repo.inspectBackup(name) },
                         onRestoreBackup = { name -> repo.restoreBackup(name) },
-                        // 切语言（规范方案）：先把新值写进 settings.json（updateSettings 同步落盘），
-                        // 再 recreate 当前 Activity——重建时 attachBaseContext 重读 settings.json，
-                        // 整棵内容树用新 locale 重组，String Resources 自动切到对应目录。
-                        // 选中的值不变时直接不动，避免无谓重建。
+                        // 切语言（规范方案）：只落盘，不 recreate：新的语言在 AppRoot 根部
+                        // 包成一份 Resources 提供给 LocalResources，settings 一变这棵树就
+                        // 重组、stringResource 直接取新文案。整页无闪断、不弹回首页、
+                        // 首页预览也不用重新起播。落盘只为了下次冷启动
+                        // attachBaseContext 能读到（那条路仍按规范走）。
                         onUiLanguageChange = { lang ->
-                            // 只落盘，不 recreate：新的语言在 AppRoot 根部包成一份
-                            // Resources 提供给 LocalResources，settings 一变这棵树就
-                            // 重组、stringResource 直接取新文案。整页无闪断、不弹回首页、
-                            // 首页预览也不用重新起播。落盘只为了下次冷启动
-                            // attachBaseContext 能读到（那条路仍按规范走）。
                             if (lang != settings.uiLanguage) {
                                 scope.launch { repo.updateSettings { it.copy(uiLanguage = lang) } }
                             }
                         },
                         backupDir = repo.backupDir(),
+                        onBack = { stack = stack.dropLast(1) },
                     )
                 }
             }

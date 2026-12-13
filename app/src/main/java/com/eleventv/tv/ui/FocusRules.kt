@@ -31,14 +31,20 @@ object FocusRules {
         } else {
             screen.kind.name.lowercase()
         }
-        Screen.Settings -> "settings"
+        Screen.Settings, is Screen.SettingsSection -> "settings"
         Screen.Search -> "search"
         Screen.Live -> "live"
         Screen.Franchises, is Screen.FranchiseDetail -> "franchise"
         else -> "home"
     }
 
-    /** 该页面是否显示顶部菜单（决定返回键走"两级返回"还是"逐层退栈"） */
+    /**
+     * 该页面是否显示顶部菜单（决定返回键走"两级返回"还是"逐层退栈"）。
+     *
+     * **设置二级页刻意不挂菜单**：挂了的话 `backAction` 会命中
+     * `showNav && !home → GoHome`，从「播放设置」按返回直接掉到首页，跳过设置首页。
+     * 不挂菜单就走 `stackSize > 1 → PopStack`，正好「返回上级设置」（规范 6）。
+     */
     fun hasNavBar(screen: Screen): Boolean = screen is Screen.Home ||
         screen is Screen.Browse ||
         screen is Screen.Settings ||
@@ -100,7 +106,7 @@ object FocusRules {
     fun contentEntryTarget(screen: Screen): ContentEntryTarget = when (screen) {
         is Screen.Home -> ContentEntryTarget.HERO_ACTION
         is Screen.Search -> ContentEntryTarget.SEARCH_FIELD
-        is Screen.Settings -> ContentEntryTarget.FIRST_BUTTON
+        is Screen.Settings, is Screen.SettingsSection -> ContentEntryTarget.FIRST_BUTTON
         else -> ContentEntryTarget.POSTER_FIRST
     }
 }

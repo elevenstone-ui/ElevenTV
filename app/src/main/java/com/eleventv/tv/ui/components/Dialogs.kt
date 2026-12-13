@@ -20,9 +20,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.eleventv.tv.R
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
@@ -175,7 +177,11 @@ fun MessageDialog(
         ) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                 Box(Modifier.focusRequester(focusRequester)) {
-                    TvButton(onClick = onDismiss, label = "知道了", variant = TvButtonVariant.Primary)
+                    TvButton(
+                        onClick = onDismiss,
+                        label = stringResource(R.string.common_ok),
+                        variant = TvButtonVariant.Primary,
+                    )
                 }
             }
         }

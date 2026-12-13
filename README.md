@@ -4,14 +4,24 @@
 
 ## 当前版本
 
-- **2.2.4-webdav**（versionCode 109）
+- **2.2.5-webdav**（versionCode 110）
 - 交付文件：
-  - `ElevenTV-2.2.4-webdav-debug.apk` — 可安装的 debug 包（`-debug` 后缀由构建自动追加，用于和同号 release 包区分）
+  - `ElevenTV-2.2.5-webdav-debug.apk` — 可安装的 debug 包（`-debug` 后缀由构建自动追加，用于和同号 release 包区分）
   - `ElevenTV-2.0-src-fixed.zip` — 完整源码与构建配置（不含审查记录）
 
 > 每次升版都要同步更新本文件的版本号、交付文件名与新增功能，别让 README 落到代码后面。
 
 ## 功能
+
+### 2.2.5（本版改动）
+
+- **设置页拆成「分类首页 + 七个二级页」**：原来 1528 行的单页滚动列表（所有开关、服务器、刮削、备份、关于挤在一起）按规范 3.6 重做成首页 7 张分类卡 —— 播放设置 / 媒体库 / 网络与存储 / 直播 (IPTV) / 外观与语言 / 数据备份与恢复 / 关于 ElevenTV。每张卡带图标、名称和一行实时摘要（`解码：自动`、`338 部 · 已刮削 338`、`1 台服务器`、`6 个自定义源`、`简体中文`、`导出与恢复本机数据`、`版本 2.2.5-webdav-debug`），两行四列一屏看全；点进去才是二级页，高级项（三个 API Key、诊断、图片反代、未命中清单、备份份数）全部下探，首页不再需要滚。`SettingsScreen.kt` 从 1528 行降到约 230 行，其余拆到 `ui/screens/settings/` 下七个 `*Settings.kt` + `SettingsScaffold` / `SettingsCommon` / `SettingsFocus` / `SettingsSections`。
+- **设置页文案全部进 String Resources**：本页 209 条 `string` + 4 条 `plurals`（`%1$d 部`、`已刮削 %1$d`、`%1$d 台服务器`、`%1$d 个自定义源`）三语齐备（简中默认兼回退 / 繁中 / 英文），键集逐个核对一致。英文摘要特意缩短（`Export & restore`、`v%1$s`），卡片标题允许两行 —— `Appearance & Language` 一行放不下。枚举连接符（`、` / `；` / `：`）也进了资源，英文下自动换成分隔符，不再硬编码中文标点。
+- **二级页的返回与焦点**：每个二级页顶部固定「‹ 返回 + 页名」，返回键只退一级、焦点**精确落回刚才进去的那张卡**（不是落到第一张）。二级页**不挂顶部菜单**——挂了之后返回键会命中 `showNav && !home → GoHome`，一下掉到首页。焦点丢失的两处根源都治了：settings 的 `StateFlow` 一变整树重组会丢焦点，用 `SettingsFocusState`（key → requester 注册表 + `lastKey`）在重组和弹窗关闭后还给原控件。
+- **`SettingsScaffold` 的头部必须固定在列表外**：页头放进 `LazyColumn` 第一项时，焦点落到靠下的按钮会触发 `bringIntoView` 把整页下滚，「返回」和页名一起滚出视口（真机截图复现）。现在 `Column { Row(返回+页名); LazyColumn(weight(1f)) }`，页头永在。初始焦点也落在「返回」上，逐帧重试 4~8 次兜住首帧还没挂上的 `FocusRequester`。
+- **分类卡在浅色下的焦点表达**：深色提亮用 `C.Ink3`，浅色下白卡无法更亮、改用 `C.SelectedTint`——否则看起来像凹陷/按下。选中的 `ChoiceRow` chip 底色是 `C.Text1`，原来的白焦点环同色等于看不见，改成 `ring = C.Ink0`。整卡没有可聚焦控件的（关于页）给整卡挂 `focusRing(onClick = null)`，否则按↓会直接跳过它、下半截永远滚不进视野。
+- **服务器条目**：地址行允许两行（WebDAV 的 `baseUrl` 加上各根目录与类型，单行必把 `/TV…` 这类关键信息吃掉）；启用 / 停用、测试、编辑、删除四键同排，停用后图标转灰、按钮变「启用」。停用状态确实写进 `servers.json`（真机复验 true→false→true 全程落盘）。
+- **`ChoiceRow` / `SubtitlePreview` 组件化**：字幕预览的样例台词不再硬编码在组件里（改由调用方传 `lines`，三语各一份），`ChoiceRow` 同时被解码档位、字幕字号、底衬、界面语言四处复用。
 
 ### 2.2.4（本版改动）
 
@@ -219,7 +229,7 @@ git config core.hooksPath scripts/git-hooks
 
 ```bash
 git log --oneline                 # 一版一行，便于对照历史包
-git show v2.2.4                  # 某一版改了哪些文件（tag 与提交信息同名）
+git show v2.2.5                  # 某一版改了哪些文件（tag 与提交信息同名）
 git diff eb63a75..HEAD            # 与旧基线比差异
 git revert <commit>               # 整版回退（比手工还原更安全）
 ```

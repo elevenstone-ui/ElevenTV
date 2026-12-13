@@ -300,7 +300,10 @@ fun ChoiceRow(
                             onClick = { onSelect(id) },
                             scale = 1.0f,
                             shape = CircleShape,
-                            // 选中项底色是文字色，白环看不见，光晕保持 2dp
+                            // 选中项底色是文字色（深色下近白、浅色下近黑），白环看不见，
+                            // 光晕保持 2dp；内环改用页底色——两套主题下都与选中底色高对比，
+                            // 焦点落在「当前选中」这一项时才不会像没有焦点。
+                            ring = if (selected) C.Ink0 else null,
                             glow = D.FocusGlowInverted,
                         )
                         .padding(horizontal = D.ChipPadH),
@@ -330,6 +333,8 @@ fun ChoiceRow(
 fun SubtitlePreview(
     scale: Float,
     bgAlpha: Float,
+    /** 两句样品文案。由调用方传资源串——组件里不允许硬编码中英文 */
+    lines: List<String>,
     modifier: Modifier = Modifier,
 ) {
     // 与 PlayerScreen.SubtitleLayer 同一个基准令牌，改那边记得同步这里
@@ -354,7 +359,7 @@ fun SubtitlePreview(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(bottom = 14.dp),
         ) {
-            listOf("这就是电视上的字幕大小", "第二行用来看行距").forEach { line ->
+            lines.forEach { line ->
                 Box(
                     modifier = Modifier
                         .padding(vertical = 1.dp)

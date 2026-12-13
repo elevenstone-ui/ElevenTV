@@ -55,6 +55,25 @@ class FocusRulesTest {
         assertFalse(FocusRules.hasNavBar(Screen.Onboarding))
     }
 
+    @Test
+    fun `设置二级页不挂顶部菜单且返回落回设置首页`() {
+        // 规范 3.6 / 6：二级设置要有「返回上级设置」这一层
+        val section = Screen.SettingsSection("playback")
+        assertEquals("settings", FocusRules.navTabFor(section))
+        // 挂了菜单的话 backAction 会命中 GoHome，直接从二级页掉到首页、跳过设置首页
+        assertFalse(FocusRules.hasNavBar(section))
+        assertEquals(
+            BackAction.PopStack,
+            FocusRules.backAction(
+                confirmExit = false, onboarding = false,
+                showNav = FocusRules.hasNavBar(section), navHasFocus = false,
+                home = false, stackSize = 2,
+            ),
+        )
+        // 菜单↓仍要落到设置页首卡（虽然二级页没菜单，规则保持一致不埋坑）
+        assertEquals(ContentEntryTarget.FIRST_BUTTON, FocusRules.contentEntryTarget(section))
+    }
+
     // ---- 返回键两级决策 ----
 
     @Test

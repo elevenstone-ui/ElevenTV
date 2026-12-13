@@ -2,12 +2,256 @@
 <resources>
     <string name="app_name">ElevenTV</string>
 
-    <!-- 外觀 · 介面語言（繁體） -->
-    <string name="settings_appearance">外觀</string>
+    <!-- ==================== 通用 ==================== -->
+    <string name="common_cancel">取消</string>
+    <string name="common_add">新增</string>
+    <string name="common_delete">刪除</string>
+    <string name="common_edit">編輯</string>
+    <string name="common_clear">清除</string>
+    <string name="common_modify">修改</string>
+    <string name="common_not_set">未填寫</string>
+    <string name="common_never">從未掃描</string>
+    <string name="common_domestic">國內</string>
+    <string name="common_world">全球</string>
+    <string name="common_enable">啟用</string>
+    <string name="common_disable">停用</string>
+    <string name="common_test">測試</string>
+    <string name="common_testing">測速中…</string>
+    <string name="common_unknown_error">未知錯誤</string>
+    <string name="common_back">返回</string>
+    <string name="common_colon">：</string>
+    <string name="settings_scrape_content">刮削內容</string>
+    <string name="common_ok">知道了</string>
+    <string name="common_enum_sep">、</string>
+    <string name="common_list_sep">；</string>
+    <string name="settings_correction_path_fmt">路徑前綴「%1$s」→「%2$s」</string>
+    <string name="settings_correction_roots_fmt">起始目錄「%1$s」→「%2$s」</string>
+
+    <!-- ==================== 設定 · 分類首頁 ==================== -->
+    <string name="settings_title">設定</string>
+    <string name="settings_subtitle">播放、媒體庫、網路與資料，全都在這裡</string>
+
+    <string name="settings_cat_playback">播放設定</string>
+    <string name="settings_cat_library">媒體庫</string>
+    <string name="settings_cat_storage">網路與儲存</string>
+    <string name="settings_cat_iptv">直播（IPTV）</string>
+    <string name="settings_cat_appearance">外觀與語言</string>
+    <string name="settings_cat_backup">資料備份與還原</string>
+    <string name="settings_cat_about">關於 ElevenTV</string>
+
+    <string name="settings_sum_playback_fmt">解碼：%1$s</string>
+    <string name="settings_sum_library_fmt">%1$s · %2$s</string>
+    <string name="settings_sum_storage_empty">尚未新增伺服器</string>
+    <string name="settings_sum_backup_fmt">%1$d 份備份</string>
+    <string name="settings_sum_about_fmt">版本 %1$s</string>
+
+    <!-- 首頁卡片摘要的計數：中文沒有單複數，只用 other -->
+    <plurals name="settings_titles_count">
+        <item quantity="other">%1$d 部</item>
+    </plurals>
+    <plurals name="settings_scraped_count">
+        <item quantity="other">已刮削 %1$d</item>
+    </plurals>
+    <plurals name="settings_servers_count">
+        <item quantity="other">%1$d 台伺服器</item>
+    </plurals>
+    <plurals name="settings_sources_count">
+        <item quantity="other">%1$d 個自訂來源</item>
+    </plurals>
+    <string name="settings_sum_backup_desc">匯出與還原本機資料</string>
+
+    <!-- ==================== 播放 ==================== -->
+    <string name="decoder_auto">自動</string>
+    <string name="decoder_hardware">硬體解碼</string>
+    <string name="decoder_software">軟體解碼</string>
+
+    <string name="settings_decoder">解碼方式</string>
+    <string name="settings_resume">記住播放進度</string>
+    <string name="settings_resume_desc">下次開啟從上次位置繼續</string>
+    <string name="settings_auto_next">自動播放下一集</string>
+    <string name="settings_auto_next_desc">本集播完後接著播下一集</string>
+    <string name="settings_splash_sound">啟動音效</string>
+    <string name="settings_splash_sound_desc">搭配啟動動畫的短音效，關閉後啟動頁靜音</string>
+
+    <string name="settings_subtitle_size">字幕字級</string>
+    <string name="subtitle_size_small">小</string>
+    <string name="subtitle_size_normal">標準</string>
+    <string name="subtitle_size_large">大</string>
+    <string name="subtitle_size_xlarge">特大</string>
+    <string name="subtitle_size_xxlarge">超大</string>
+
+    <string name="settings_subtitle_bg">字幕底襯</string>
+    <string name="subtitle_bg_none">無</string>
+    <string name="subtitle_bg_light">淡</string>
+    <string name="subtitle_bg_normal">標準</string>
+    <string name="subtitle_bg_strong">濃</string>
+
+    <string name="settings_subtitle_preview_line1">這就是電視上的字幕大小</string>
+    <string name="settings_subtitle_preview_line2">第二行用來看行距</string>
+    <string name="settings_subtitle_hint">上面的字級就是播放時的實際大小，坐到沙發上看一眼再決定。字幕位置固定貼底，調到「超大」也不會被裁掉。</string>
+    <string name="settings_decoder_hint">「軟體解碼」使用系統內建的軟體編解碼器，相容性更好但高碼率 4K 可能掉格。</string>
+
+    <!-- ==================== 媒體庫 ==================== -->
+    <string name="settings_library_state">媒體庫狀態</string>
+    <string name="settings_library_entries">已辨識項目</string>
+    <string name="settings_library_entries_value_fmt">%1$d 部</string>
+    <string name="settings_library_scraped">已刮削</string>
+    <string name="settings_job_scan">掃描</string>
+    <string name="settings_job_scrape">刮削</string>
+    <string name="settings_job_files_fmt">%1$d 個檔案</string>
+    <string name="settings_job_failed_dirs">失敗目錄：</string>
+    <string name="settings_job_failed_dirs_more">（等 %1$d 個）</string>
+    <string name="settings_scan_stop">停止掃描</string>
+    <string name="settings_scan_start">掃描媒體庫</string>
+    <string name="settings_scrape_pending">刮削未完成</string>
+    <string name="settings_scrape_all">全部重新刮削</string>
+
+    <string name="settings_scan_rules">掃描規則</string>
+    <string name="settings_min_file_size">最小檔案大小</string>
+    <string name="settings_min_file_size_value_fmt">%1$d MB 以下的檔案視為樣片略過</string>
+    <string name="settings_extensions">辨識副檔名</string>
+    <string name="settings_auto_scan">啟動時自動掃描</string>
+    <string name="settings_auto_scan_desc">每次開啟 App 掃一遍媒體庫；更改伺服器設定後請手動重新掃描</string>
+    <string name="settings_incremental">增量掃描</string>
+    <string name="settings_incremental_desc">記住上次每個目錄的內容指紋，庫裡沒加新片時跳過未變的目錄，掃描更快、幾乎不佔網路。關掉後每次都全量遍歷。</string>
+
+    <string name="settings_scrape">刮削</string>
+    <string name="settings_scrape_enabled">啟用刮削</string>
+    <string name="settings_scrape_enabled_desc">關閉後只按檔名整理，不連網取得海報與簡介</string>
+    <string name="settings_scrape_after_scan">掃描完成後自動刮削</string>
+    <string name="settings_scrape_after_scan_desc">新項目自動補齊中繼資料</string>
+    <string name="settings_scrape_poster">刮削海報</string>
+    <string name="settings_scrape_poster_desc">TMDB / 豆瓣的直式封面</string>
+    <string name="settings_scrape_backdrop">刮削背景圖</string>
+    <string name="settings_scrape_backdrop_desc">詳情頁與「繼續播放」卡使用的橫式劇照</string>
+    <string name="settings_scrape_season">刮削季簡介</string>
+    <string name="settings_scrape_season_desc">多季影集每季單獨一段</string>
+    <string name="settings_scrape_episode">刮削單集簡介</string>
+    <string name="settings_scrape_episode_desc">選集列表裡顯示每集標題與簡介</string>
+    <string name="settings_prefer_chinese">優先中文標題</string>
+    <string name="settings_prefer_chinese_desc">TMDB 有中文譯名時優先使用</string>
+
+    <string name="settings_key_tmdb">TMDB API Key</string>
+    <string name="settings_key_tmdb_token">TMDB 讀取權杖</string>
+    <string name="settings_key_fanart">Fanart API Key</string>
+    <string name="settings_image_base">圖片反向代理前綴（選填）</string>
+
+    <string name="settings_scrape_ops">刮削操作</string>
+    <string name="settings_prefer_douban">豆瓣海報優先</string>
+    <string name="settings_prefer_douban_desc">TMDB 圖片 CDN 連不上時，用可達的豆瓣海報頂替</string>
+    <string name="settings_diagnose">網路診斷</string>
+    <string name="settings_clear_scraped">清除刮削結果</string>
+    <string name="settings_unmatched">未命中清單</string>
+    <string name="settings_diagnose_title">刮削網路診斷</string>
+    <string name="settings_unmatched_title_fmt">未命中清單（%1$d 筆）</string>
+    <string name="settings_unmatched_none">全部項目都已刮削</string>
+    <string name="settings_unmatched_help">每行：失敗原因 ｜ 目前標題 ｜ 檔案所在目錄名 ｜ 判定類型。\n已按失敗原因排序，同類問題連在一起；原因來自上一輪刮削，\n若顯示「本輪未記錄原因」，請先跑一次刮削再看。</string>
+    <string name="settings_clear_confirm_text">所有海報、簡介與評分會被清空，重新刮削需要再連網一次。</string>
+
+    <string name="key_edit_field">憑證</string>
+    <string name="key_edit_placeholder">清空後儲存 = 刪除該項憑證（回到內建）</string>
+    <string name="key_row_configured_fmt">已設定 · %1$s…%2$s</string>
+
+    <!-- ==================== 網路與儲存 ==================== -->
+    <string name="settings_storage_title">網路儲存（SMB / WebDAV）</string>
+    <string name="settings_no_servers">還沒有伺服器。新增後才能掃描媒體庫。</string>
+    <string name="settings_keystore_warning">本裝置無法加密：伺服器密碼以【明文】存在本機。請避免共用這台電視，或留意恢復原廠設定後的洩漏風險。</string>
+    <string name="settings_add_server">新增伺服器</string>
+    <string name="settings_dual_protocol_hint">同一台 NAS 可以同時設定 SMB 與 WebDAV，但只建議啟用其中一個：兩個都啟用時，同一部片會被掃描兩次，選集裡出現重複，播放走哪個協定也不可預期。切換啟用狀態後需要重新掃描媒體庫。</string>
+    <string name="settings_test_speed_fail">未能測出下載速度（分享區裡沒有夠大的檔案，或讀取中斷）</string>
+    <string name="settings_test_speed_fmt">下載速度 %1$s MB/s（讀取 %2$s MB / %3$dms，取自 %4$s）</string>
+    <string name="settings_test_ok">連線成功</string>
+    <string name="settings_test_fail">連線失敗</string>
+    <string name="settings_test_ok_body_fmt">%1$s / %2$s 可以存取。\n%3$s</string>
+    <string name="settings_server_dirs_fmt">%1$d 個目錄 · %2$s</string>
+    <string name="settings_server_root_kind_fmt">（%1$s）</string>
+    <string name="settings_correction_title">已自動修正為伺服器上的實際寫法</string>
+    <string name="settings_correction_body_fmt">%1$s\n\nWebDAV 路徑區分大小寫，SMB 不區分，從 SMB 切過來時最容易踩到這一條。</string>
+    <string name="settings_delete_server">刪除伺服器</string>
+    <string name="settings_delete_server_confirm_fmt">「%1$s」及其媒體庫項目會一併移除，已刮削的中繼資料也會遺失。</string>
+    <string name="settings_correction_empty">空</string>
+
+    <string name="server_editor_add">新增伺服器</string>
+    <string name="server_editor_edit">編輯伺服器</string>
+    <string name="server_editor_test_save">測試並儲存</string>
+    <string name="server_editor_save">直接儲存</string>
+    <string name="server_editor_host">位址</string>
+    <string name="server_editor_host_ph">192.168.1.10</string>
+    <string name="server_editor_port">連接埠</string>
+    <string name="server_editor_share">分享名稱</string>
+    <string name="server_editor_share_ph">media</string>
+    <string name="server_editor_path">路徑前綴（填分享名稱）</string>
+    <string name="server_editor_path_ph">例如 media；留空會去列出 NAS 根目錄，必然 403</string>
+    <string name="server_editor_user">使用者名稱</string>
+    <string name="server_editor_user_ph">guest</string>
+    <string name="server_editor_pass">密碼</string>
+    <string name="server_editor_roots">起始目錄（多個用「、」分隔）</string>
+    <string name="server_editor_roots_ph">留空表示分享根目錄</string>
+    <string name="server_editor_name">顯示名稱</string>
+    <string name="server_editor_name_ph">客廳 NAS</string>
+    <string name="server_editor_webdav_warning">WebDAV 使用 HTTP 基礎驗證：密碼以明文走區域網路。請只在可信內網使用，或改用 https://。</string>
+
+    <!-- ==================== IPTV ==================== -->
+    <string name="settings_iptv_domestic">國內直播源</string>
+    <string name="settings_iptv_world">全球直播源</string>
+    <string name="settings_iptv_edit_domestic">修改國內源</string>
+    <string name="settings_iptv_edit_world">修改全球源</string>
+    <string name="settings_iptv_custom">自訂直播源</string>
+    <string name="settings_iptv_custom_empty">還沒新增。新增後會與內建源一起重新整理、合併進對應欄目。</string>
+    <string name="settings_iptv_unnamed">未命名來源</string>
+    <string name="settings_iptv_add">新增直播源</string>
+    <string name="settings_iptv_hint">進「直播」頁時按來源拉一次頻道清單，帶條件請求自動更新、不白燒流量。內建源 + 自訂源會一起重新整理並合併去重；沒訊號的頻道會在背景探測後被隱藏。</string>
+
+    <string name="live_draft_name">名稱（可留空）</string>
+    <string name="live_draft_name_ph">例如：某聚合源</string>
+    <string name="live_draft_url">M3U 位址</string>
+    <string name="live_draft_url_ph">https://example.com/playlist.m3u</string>
+    <string name="live_draft_group">歸入欄目</string>
+    <string name="live_key_domestic">國內直播源 M3U</string>
+    <string name="live_key_world">全球直播源 M3U</string>
+    <string name="live_key_field">M3U 位址</string>
+    <string name="live_key_placeholder">留空儲存 = 該欄目拉不到頻道；填一個可存取的 M3U 連結</string>
+
+    <!-- ==================== 外觀與語言 ==================== -->
+    <string name="settings_appearance">外觀與語言</string>
+    <string name="settings_light_theme">淺色主題</string>
+    <string name="settings_light_theme_desc">關閉即深色。播放器與詳情頁固定深色，不受此開關影響</string>
+    <string name="settings_ui_sound">介面音效</string>
+    <string name="settings_ui_sound_desc">焦點移動時輕點、點擊時確認。播放器內不出聲</string>
     <string name="lang_label">介面語言</string>
     <string name="lang_desc">切換後立即生效；不影響影片刮削語言與海報/簡介語言</string>
     <string name="lang_auto">跟隨系統</string>
     <string name="lang_zh">簡體中文</string>
     <string name="lang_zh_tw">繁體中文</string>
     <string name="lang_en">English</string>
+
+    <!-- ==================== 資料備份與還原 ==================== -->
+    <string name="settings_backup_intro">把媒體庫、播放進度、伺服器設定與偏好打成一份備份 zip。換電視或恢復原廠設定前匯出，裝好新機後用 adb 把 zip 放回同一目錄即可還原。</string>
+    <string name="settings_backup_dir">備份目錄</string>
+    <string name="settings_backup_count">現有備份</string>
+    <string name="settings_backup_count_fmt">%1$d 份</string>
+    <string name="settings_backup_export">匯出備份</string>
+    <string name="settings_backup_exporting">匯出中…</string>
+    <string name="settings_backup_existing">現有備份（選一份還原）</string>
+    <string name="settings_backup_restore_fmt">還原 · %1$s（%2$d KB）</string>
+    <string name="settings_backup_export_ok">匯出完成</string>
+    <string name="settings_backup_export_ok_body_fmt">已產生 %1$s（%2$d 個檔案，%3$d KB）。\n儲存在：%4$s\n用 adb pull 取走：%5$s</string>
+    <string name="settings_backup_empty_title">沒有可備份的資料</string>
+    <string name="settings_backup_empty_body">資料目錄是空的，先掃描一次媒體庫再匯出。</string>
+    <string name="settings_backup_export_fail">匯出失敗</string>
+    <string name="settings_backup_restore_title">還原這份備份？</string>
+    <string name="settings_backup_restore_body_fmt">將用 %1$s 的備份覆蓋本機資料（%2$d 個檔案：庫、進度、伺服器、設定等）。\n\n匯入前會自動留一份目前資料的快照，失敗可回復。還原後頁面會重新載入。\n\n注意：伺服器密碼在本機 Keystore 加密，換機還原後若解不開需重新填寫。</string>
+    <string name="settings_backup_restore_confirm">確認還原</string>
+    <string name="settings_backup_restore_ok">還原完成</string>
+    <string name="settings_backup_restore_ok_body_fmt">已還原 %1$d 個檔案，資料已重新載入。</string>
+    <string name="settings_backup_restore_fail">還原失敗</string>
+    <string name="settings_backup_bad">備份無法還原</string>
+
+    <!-- ==================== 關於 ==================== -->
+    <string name="settings_about_version_fmt">版本 %1$s · 建置 %2$s</string>
+    <string name="settings_about_intro">支援區域網路 SMB 與 WebDAV 兩種網路儲存，資料全部保存在本機。刮削時僅把片名送給資料來源，不上傳任何檔案。</string>
+    <string name="settings_about_sources">資料來源</string>
+    <string name="settings_about_tmdb_desc">影片資訊、評分與海報。本產品使用 TMDB API，但未獲得 TMDB 認可或認證。</string>
+    <string name="settings_about_fanart_desc">部分劇照與背景圖。圖片版權歸原作者所有。</string>
+    <string name="settings_about_tmdb_legal">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
 </resources>
