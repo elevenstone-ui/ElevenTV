@@ -784,9 +784,13 @@ private fun ElevenRepository.titlesOfCollection(
  * 日常的 StateFlow 更新根本不用 Activity。
  */
 fun Context.findActivity(): Activity? {
-    var ctx = this
+    // 剥壳要「边剥边判」：从当前 context 往外走，撞到 Activity 就停。
+    // 之前写成一直剥到最内层再判，剥到底必然是 Application，永远返回 null——
+    // 于是切语言的 recreate() 从未被调用，只有冷启动读盘才生效。
+    var ctx: Context? = this
     while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
         ctx = ctx.baseContext
     }
-    return ctx as? Activity
+    return null
 }

@@ -311,7 +311,7 @@ fun SettingsScreen(
             item("appearance") {
                 // 卡标题与语言选择器走 String Resources（规范方案）：recreate 后
                 // Activity 的 locale 已覆盖，stringResource 自动取对应 values 目录。
-                // 这是本版 i18n 基建的「活样本」——切到英文/繁中，这两处立刻变。
+                // 这是本版语言体系的「活样本」——切到英文/繁中，这两处立刻变。
                 SettingsCard(title = stringResource(R.string.settings_appearance)) {
                     ToggleRow(
                         modifier = focusOf("appear_1"),
@@ -535,21 +535,27 @@ fun SettingsScreen(
                         checked = settings.splashSound,
                         onToggle = { onUpdateSettings { s -> s.copy(splashSound = !s.splashSound) } },
                     )
+                    // 字号档位（2026-12-13 调整）：基准令牌从 17sp 提到 19sp，
+                    // 每档的**实际大小**都是「旧档 + 2sp」，档位本身按新基准重新折算成倍数。
+                    // 去掉「巨大」——2.6× 在新基准下接近 50sp，两行字幕就吃掉小半个画面。
+                    val subtitleSizes = listOf(
+                        "0.87" to "小",      // ≈16.5sp（旧 14.5）
+                        "1.0" to "标准",     // 19sp（旧 17）
+                        "1.22" to "大",      // ≈23.2sp（旧 21.3）
+                        "1.45" to "特大",    // ≈27.6sp（旧 25.5）
+                        "1.89" to "超大",    // ≈35.9sp（旧 34）
+                    )
                     ChoiceRow(
                         chipFocusModifier = { id -> focusOf("choice_2_" + id) },
-                        // 原来的上限 1.5×（约 25sp）在三米外仍然偏小，用户反馈「特大不够大」。
-                        // 上限放到 2.6×（约 44sp，1080p 下约占画面高度 8%），并补「超大/巨大」
-                        // 两档——中间不留 0.5 的跳档，遥控器左右两下就能找到合适的那一档。
                         label = "字幕字号",
-                        options = listOf(
-                            "0.85" to "小",
-                            "1.0" to "标准",
-                            "1.25" to "大",
-                            "1.5" to "特大",
-                            "2.0" to "超大",
-                            "2.6" to "巨大",
-                        ),
-                        selectedId = settings.subtitleSizeScale.toString(),
+                        options = subtitleSizes,
+                        // 取最近档而不是精确相等：老用户存的是 0.85/1.25/1.5/2.0/2.6，
+                        // 直接比字符串会一个都选不中（界面看着像没设过）。最近档不写盘，
+                        // 只是把当前值显示在它旁边那一档上。
+                        selectedId = subtitleSizes
+                            .minByOrNull {
+                                kotlin.math.abs(it.first.toFloat() - settings.subtitleSizeScale)
+                            }?.first ?: "1.0",
                         onSelect = { id ->
                             onUpdateSettings { s -> s.copy(subtitleSizeScale = id.toFloatOrNull() ?: 1f) }
                         },
@@ -579,7 +585,7 @@ fun SettingsScreen(
                     VSpace(D.Sm)
                     TvText(
                         text = "上面的字号就是播放时的实际大小，坐到沙发上看一眼再定。" +
-                            "字幕位置固定贴底，调到「巨大」也不会被裁掉。",
+                            "字幕位置固定贴底，调到「超大」也不会被裁掉。",
                         style = T.Caption,
                         color = C.Text3,
                     )

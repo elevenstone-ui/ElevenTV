@@ -650,16 +650,18 @@ private fun InfoColumn(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(D.Xs),
                 ) {
+                    // 评分跟主题色走（不再是旧版的金色）：海报卡右上角的分数、
+                    // 这里的心形与分数，三处同色，切浅色主题也一起变深
                     Icon(
                         painter = painterResource(R.drawable.ic_heart),
                         contentDescription = null,
-                        tint = C.Gold,
+                        tint = C.Brand,
                         modifier = Modifier.size(11.dp),
                     )
                     TvText(
                         text = fmtScore(score),
                         style = T.Label.copy(fontWeight = FontWeight(700)),
-                        color = C.Gold,
+                        color = C.Brand,
                     )
                 }
             }

@@ -284,8 +284,17 @@ object Media {
     val FgDim = Color(0xFFA9B5C4)
     /** 强调：规范 Success #62D7A5（已看标记、进度） */
     val Mint = Color(0xFF62D7A5)
-    /** 强调：规范 Warning #E9B66A（评分星、杜比标识） */
+    /** 强调：规范 Warning #E9B66A（偏警告语义；评分/技术角标不再用它） */
     val Gold = Color(0xFFE9B66A)
+    /**
+     * 主色（规范 Primary #62D7D0）的**恒亮版**。
+     *
+     * 压在剧照上的角标不能用主题色 [C.Brand]：浅色主题把主色压到 #0E6F6A，
+     * 落在暗底角标上等于看不见。图片上的着色统一走 Media 这套恒亮前景。
+     */
+    val Brand = Color(0xFF62D7D0)
+    /** 主色实心块上的字色：青绿很亮，配深墨才够对比（不是白色） */
+    val Ink = Color(0xFF08111A)
 }
 
 /** 间距 / 尺寸 / 圆角，对应 `tokens.json → spacing / radius / component`。 */
@@ -601,9 +610,12 @@ object T {
      *
      * **刻意不复用 [Title1]**：区域标题上调到 22sp 后，若字幕还挂在同一个令牌上，
      * 用户的字幕会凭空变大 29%——这是播放体验的回归，不属于 UI 改版范围。
-     * 17sp / 20sp 是 2.1 系列实机调好的字幕基准，量出来就是它，独立成一个令牌锁住。
+     *
+     * 基准从 2.1 系列的 17sp/20sp 提到 19sp/22sp（实机反馈「标准偏小」+2sp）：
+     * 设置里各档倍数已按新基准重算，每档实际 sp 仍是「旧档 + 2」。
+     * **改这里必须同步 SettingsScreen 的字幕字号档位，否则每档大小会整体漂移。**
      */
-    val Subtitle = style(17f, 650, 20f, 0.01f)
+    val Subtitle = style(19f, 650, 22f, 0.01f)
 
     val Micro = style(7f, 700, 9f, 0.08f)
 

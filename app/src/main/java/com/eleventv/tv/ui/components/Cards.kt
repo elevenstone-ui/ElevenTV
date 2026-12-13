@@ -1,6 +1,5 @@
 package com.eleventv.tv.ui.components
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,14 +20,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.CastMember
@@ -113,7 +111,8 @@ fun PosterCard(
                     )
                 }
 
-                // 评分（右上角，金色）
+                // 评分（右上角）：跟主题走的主色，不再是旧版的固定金色。
+                // 压在剧照上所以用 Media 的恒亮主色，浅色主题下也不会变成一团深绿。
                 item.rating?.takeIf { it > 0 }?.let { score ->
                     Box(
                         modifier = Modifier
@@ -124,8 +123,8 @@ fun PosterCard(
                     ) {
                         TvText(
                             text = fmtScore(score),
-                            style = T.Caption.copy(fontWeight = FontWeight(700)),
-                            color = Media.Gold,
+                            style = T.Badge.copy(fontSize = 9.5.sp),
+                            color = Media.Brand,
                         )
                     }
                 }
@@ -180,9 +179,11 @@ fun PosterCard(
 /**
  * 左上角角标组。
  *
- * HDR / 杜比视界画成矢量标识，不再写「HDR10+」「杜比视界」——120dp 宽的卡上，
- * 一行字读起来费力且容易和剧照抢注意力；标识是形状，扫一眼就分得出是哪一类画质，
- * 且能跟着海报缩放而不糊。分辨率仍用文字「4K」，这四个字本身就是行业写法。
+ * 2.2 起统一成**文字角标**。以前 HDR / 杜比视界贴的是两张矢量字标
+ * （`ic_badge_hdr` / `ic_badge_dolby_vision`，本版已删），它们自带旧版字重与金色描线，
+ * 缩到 120dp 的卡上既认不出写的什么，又和现在的青绿/中性色调打架。
+ * 文字角标与正文同一套字体、同一档圆角：分辨率用行业写法「4K」实心主色，
+ * HDR / DV 压深底白字，扫一眼就分得出画质档位，也不跟海报抢注意力。
  */
 @Composable
 private fun BadgeRow(badges: List<PosterBadge>, modifier: Modifier = Modifier) {
@@ -192,11 +193,10 @@ private fun BadgeRow(badges: List<PosterBadge>, modifier: Modifier = Modifier) {
     ) {
         badges.forEach { badge ->
             when (badge) {
-                PosterBadge.UHD -> TextBadge("4K", C.Brand, Media.Fg)
+                PosterBadge.UHD -> TextBadge("4K", Media.Brand, Media.Ink)
                 PosterBadge.ANIME -> TextBadge("动漫", C.Scrim, Media.FgDim)
-                PosterBadge.HDR -> IconBadge(R.drawable.ic_badge_hdr, 26.dp, 11.dp, Media.Fg)
-                PosterBadge.DOLBY_VISION ->
-                    IconBadge(R.drawable.ic_badge_dolby_vision, 15.dp, 11.dp, Media.Gold)
+                PosterBadge.HDR -> TextBadge("HDR", C.Scrim, Media.Fg)
+                PosterBadge.DOLBY_VISION -> TextBadge("DV", C.Scrim, Media.Fg)
             }
         }
     }
@@ -214,25 +214,6 @@ private fun TextBadge(label: String, bg: Color, fg: Color) {
             style = T.Badge,
             color = fg,
             maxLines = 1,
-        )
-    }
-}
-
-/** 深底 + 矢量标识：任何底色的剧照上都能看清轮廓 */
-@Composable
-private fun IconBadge(iconRes: Int, width: Dp, height: Dp, tint: Color) {
-    Box(
-        modifier = Modifier
-            .background(C.Scrim, RoundedCornerShape(D.RadiusBadge))
-            .padding(horizontal = 4.dp, vertical = 3.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Image(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(tint),
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.size(width, height),
         )
     }
 }

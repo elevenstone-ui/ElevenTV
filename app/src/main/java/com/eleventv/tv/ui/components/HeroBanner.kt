@@ -44,6 +44,7 @@ import com.eleventv.tv.ui.design.G
 import com.eleventv.tv.ui.design.LocalDarkTheme
 import com.eleventv.tv.ui.design.Media
 import com.eleventv.tv.ui.design.T
+import com.eleventv.tv.ui.sound.LocalUiSound
 
 /**
  * 主视觉文字块三段的固定最小高度，按字阶的 lineHeight 算出来：
@@ -226,6 +227,8 @@ fun TVHeroCarousel(
 ) {
     val count = heroes.size
     val scope = rememberCoroutineScope()
+    // 主视觉翻页自己出声（见 go()）：播放器不提供 LocalUiSound，天然静音
+    val uiSound = LocalUiSound.current
     // 只渲染「当前这一条」：不用 HorizontalPager。
     // Pager 在 API 28（这台电视）上把上下方向键吃掉了，焦点根本走不出主视觉；
     // 单页渲染只有一个可聚焦按钮，翻页只换索引，焦点永远落得上、上/下都通。
@@ -253,6 +256,9 @@ fun TVHeroCarousel(
         val target = HomeFocusRules.heroPage(index, delta, count)
         if (target == HomeFocusRules.NO_PAGE) return
         index = target
+        // 翻页要自己出声：换页只是换了索引，焦点**节点本身**没变（还是那个播放按钮），
+        // focusRing 的 onFocusChanged 不会触发，所以焦点音效这里一声都不会响。
+        uiSound?.focusMoved()
         scope.launch { focusCurrent() }
     }
 
@@ -354,10 +360,9 @@ private fun HeroBadge(badge: PosterBadge) {
         PosterBadge.DOLBY_VISION -> "杜比视界"
         PosterBadge.ANIME -> "动漫"
     }
-    val tone = when (badge) {
-        PosterBadge.UHD -> TvBadgeTone.Primary
-        PosterBadge.DOLBY_VISION -> TvBadgeTone.Warning
-        else -> TvBadgeTone.Neutral
-    }
+    // 只有 4K 用主色：HDR / 杜比视界都是「有就好」的画质事实，走中性色。
+    // 以前 DV 挂 Warning 金色——既和海报卡的文字角标不一致，也不符合规范里
+    // Warning = 警告 的语义（DV 是好消息，不是警告）。
+    val tone = if (badge == PosterBadge.UHD) TvBadgeTone.Primary else TvBadgeTone.Neutral
     TVStatusBadge(text = text, tone = tone)
 }
