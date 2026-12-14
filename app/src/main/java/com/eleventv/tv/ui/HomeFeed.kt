@@ -2,37 +2,13 @@ package com.eleventv.tv.ui
 
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaKind
+import com.eleventv.tv.data.model.MetaItem
 import com.eleventv.tv.data.model.PlaybackRecord
 import com.eleventv.tv.data.model.PosterBadge
 import com.eleventv.tv.data.model.TitleSummary
 import com.eleventv.tv.data.repo.continueFileFor
 import com.eleventv.tv.data.repo.episodeLabel
 import com.eleventv.tv.data.repo.toSummary
-
-/**
- * 主视觉元信息的一项。
- *
- * 这一层只负责「有哪些项、各项的数是多少」，**不产出任何语言的文案**：
- * 年份与类型词原样透传，类型名、分钟/季/集这些带单位的写法由 UI 层按资源拼。
- * 之前这里是 `List<String>`，`metaOf` 直接调 `MediaKind.label`（数据层中文），
- * 切成英文界面后主视觉仍显示「电影 · 128 分钟」——纯函数返回语言是最容易漏的那类硬编码。
- */
-sealed interface MetaItem {
-    /** 原样显示的文本：年份、刮削语言下的类型词 */
-    data class Text(val value: String) : MetaItem
-
-    /** 内容类型，展示名走 `kind_*` 资源 */
-    data class Kind(val kind: MediaKind) : MetaItem
-
-    /** 电影时长（分钟） */
-    data class Minutes(val value: Int) : MetaItem
-
-    /** 多季剧集的季数 */
-    data class Seasons(val value: Int) : MetaItem
-
-    /** 剧集在库里的集数 */
-    data class Episodes(val value: Int) : MetaItem
-}
 
 /**
  * 首页主视觉的内容快照。

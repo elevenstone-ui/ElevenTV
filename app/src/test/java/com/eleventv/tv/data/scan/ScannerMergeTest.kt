@@ -112,4 +112,65 @@ class ScannerMergeTest {
         val b = movie("b", "Saw", 176, "Saw.2004.BluRay.mkv", 2004)
         assertEquals(1, mergeEntries(listOf(a, b)).size)
     }
+
+    // ---------------- P0-1：合并后的 id 必须带上区分因子 ----------------
+
+    /**
+     * 分组键带区分因子（剧集带 tmdbId、电影带年份签名），合并后的 id 也必须同源。
+     *
+     * 2.2.9 之前 id 用的是 `stableIdForMerge("merged|" + groupKeyOf(updated))`，
+     * 而 `groupKeyOf` 走 `normalizeDisplayName`、会把 tmdbId 与年份签名一起抹掉：
+     * 两个**不同**的分组算出**同一个** id。后果不是「显示不对」，是
+     * `LazyColumn(key = { it.id })` 抛 `Key "..." was already used` —— 海报墙整页崩溃。
+     */
+    @Test
+    fun `同名不同 tmdbId 的两部剧各带两份拷贝时合并后 id 互不相同`() {
+        // 《三体》国版（tmdb 111）两份拷贝 + 美版（tmdb 222）两份拷贝。
+        // 同 tmdbId 的两条各自合并成一条 → 两条；两条的 id 必须不同。
+        val cnA = entry("cnA", "三体", "三体", tmdbId = 111, files = listOf(file("cn-f1"), file("cn-f2")))
+        val cnB = entry("cnB", "三体", "三体", tmdbId = 111, files = listOf(file("cn-f3"), file("cn-f4")))
+        val usA = entry("usA", "三体", "三体", tmdbId = 222, files = listOf(file("us-f1"), file("us-f2")))
+        val usB = entry("usB", "三体", "三体", tmdbId = 222, files = listOf(file("us-f3"), file("us-f4")))
+
+        val merged = mergeEntries(listOf(cnA, cnB, usA, usB))
+
+        assertEquals("两个 tmdbId 应各成一条", 2, merged.size)
+        assertEquals(
+            "合并后的条目 id 必须互不相同，否则海报墙 LazyColumn 撞 key 崩溃",
+            merged.size,
+            merged.map { it.id }.distinct().size,
+        )
+        // 每条各自把两份拷贝的文件都收进来了
+        assertTrue(merged.all { it.files.size == 4 })
+    }
+
+    @Test
+    fun `同名同年份不同拷贝的电影合并后 id 与其它电影不同`() {
+        // 《电锯惊魂》(2004) 两份 + (2005) 两份，且都被误刮成同一个 tmdbId 176。
+        // 年份签名把它们分成两组，合并后的 id 也必须跟着分开。
+        val a1 = movie("a1", "Saw", 176, "Saw.2004.1080p.mkv", 2004)
+        val a2 = movie("a2", "Saw", 176, "Saw.2004.BluRay.mkv", 2004)
+        val b1 = movie("b1", "Saw II", 176, "Saw.II.2005.1080p.mkv", 2005)
+        val b2 = movie("b2", "Saw II", 176, "Saw.II.2005.BluRay.mkv", 2005)
+
+        val merged = mergeEntries(listOf(a1, a2, b1, b2))
+
+        assertEquals(2, merged.size)
+        assertEquals(
+            "同年份的两份拷贝合并后，两条电影的 id 不能相同",
+            merged.size,
+            merged.map { it.id }.distinct().size,
+        )
+    }
+
+    @Test
+    fun `合并后的 id 稳定 同一批输入重复调用结果一致`() {
+        // id 由分组键派生（而不是「组里最后更新的那条」），所以同一批输入必须给出同一个 id：
+        // 否则每次扫描 id 都漂，播放记录要靠 remapPlayback 反复救
+        val a = entry("idA", "蓝色星球", "蓝色星球", tmdbId = 123, files = listOf(file("f1")))
+        val b = entry("idB", "蓝色星球2", "蓝色星球", tmdbId = 123, files = listOf(file("f2")))
+        val first = mergeEntries(listOf(a, b)).single().id
+        val second = mergeEntries(listOf(b, a)).single().id
+        assertEquals(first, second)
+    }
 }

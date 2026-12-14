@@ -1433,10 +1433,14 @@ class PlayerState(
                 bufferHint = null
             }
 
-            stallSince == 0L -> stallSince = System.currentTimeMillis()
+            stallSince == 0L -> stallSince = SystemClock.elapsedRealtime()
 
             else -> {
-                val waited = System.currentTimeMillis() - stallSince
+                // 计时口径必须是开机时长而不是墙钟（2.2.9，P1-9）。
+                // 电视盒子开机会 NTP 对时、用户也可能手动改时间：用 currentTimeMillis 时，
+                // 对时那一跳会让 waited 变负（永不触发超时）或暴涨（立刻误报「读取超时」）。
+                // 本文件 [HttpIoStats] 的注释里已经踩过并修过同一个坑（「把系统时钟当成了耗时」）。
+                val waited = SystemClock.elapsedRealtime() - stallSince
                 // 每 2 秒刷新一次统计：只在 6 秒那一刻取一次快照的话，屏幕上会一直挂着
                 // 「已读 1.2 MB」这种早已过时的数字，用户没法判断到底还在不在读
                 val now = System.currentTimeMillis()
@@ -1498,7 +1502,13 @@ class PlayerState(
     private var savedPositionMs = -1L
     private var savedDurationMs = -1L
 
-    /** 进入缓冲状态的时间点，0 表示当前不在缓冲 */
+    /**
+     * 进入缓冲状态的时间点，0 表示当前不在缓冲。
+     *
+     * 口径是 `SystemClock.elapsedRealtime()`（开机时长，含深睡），**不是墙钟**：
+     * 2.2.9 之前用的是 `System.currentTimeMillis()`，NTP 对时一跳就会把「缓冲了多久」
+     * 算成负数或几十小时，误报/漏报读取超时。见 [syncProgress] 里的说明。
+     */
     private var stallSince = 0L
 
     /** 上次刷新缓冲统计的时间，用于限制刷新频率（每 2 秒一次） */

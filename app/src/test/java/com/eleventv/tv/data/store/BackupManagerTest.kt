@@ -151,4 +151,70 @@ class BackupManagerTest {
         assertEquals("KEEP", File(data, "library.json").readText())
         assertFalse(bm.hasPendingRollback())
     }
+
+    // ---- 路径越界（P1-4）----
+
+    @Test
+    fun `manifest 里带路径穿越的条目被拒绝且数据目录外无文件产生`() {
+        val (bm, data) = manager()
+        seed(data, "library.json", "KEEP")
+        val backupDir = bm.backupPath("placeholder").parentFile
+
+        // 构造一个「sha256 全都对得上」的包，只是条目名是 ../evil.json。
+        // 校验和这道闸拦不住它——能拦住的只有「名字必须属于受管数据文件」这条规则。
+        val payload = "[]"
+        val evil = File(backupDir, "eleventv-backup-evil.zip")
+        ZipOutputStream(evil.outputStream()).use { z ->
+            z.putNextEntry(ZipEntry("manifest.json"))
+            z.write(
+                ("{\"format\":1,\"created\":\"20261211-000000\",\"files\":[" +
+                    "{\"name\":\"../evil.json\",\"size\":${payload.length},\"sha256\":\"${sha256(payload)}\"}]}")
+                    .toByteArray(),
+            )
+            z.closeEntry()
+            z.putNextEntry(ZipEntry("../evil.json"))
+            z.write(payload.toByteArray())
+            z.closeEntry()
+        }
+
+        val inspected = bm.inspect("eleventv-backup-evil.zip")
+        assertTrue("预览阶段就该拒绝", inspected is InspectResult.Bad)
+        val reason = (inspected as? InspectResult.Bad)?.reason.orEmpty()
+        assertTrue(
+            "原因应指向非法条目名：$reason",
+            reason.contains("未知条目") || reason.contains("非法"),
+        )
+
+        val restored = bm.restore("eleventv-backup-evil.zip")
+        assertTrue("恢复必须被拒绝", restored is RestoreResult.Failure)
+        assertEquals("原数据不能被改动", "KEEP", File(data, "library.json").readText())
+        assertFalse("绝不能写到数据目录之外", File(data.parentFile, "evil.json").exists())
+    }
+
+    @Test
+    fun `受管文件白名单之外的普通名字也被拒绝`() {
+        val (bm, data) = manager()
+        seed(data, "settings.json", "{}")
+        val backupDir = bm.backupPath("placeholder").parentFile
+        val payload = "x"
+        val zip = File(backupDir, "eleventv-backup-extra.zip")
+        ZipOutputStream(zip.outputStream()).use { z ->
+            z.putNextEntry(ZipEntry("manifest.json"))
+            z.write(
+                ("{\"format\":1,\"created\":\"20261211-000000\",\"files\":[" +
+                    "{\"name\":\"other.json\",\"size\":1,\"sha256\":\"${sha256(payload)}\"}]}").toByteArray(),
+            )
+            z.closeEntry()
+            z.putNextEntry(ZipEntry("other.json"))
+            z.write(payload.toByteArray())
+            z.closeEntry()
+        }
+        assertTrue(bm.restore("eleventv-backup-extra.zip") is RestoreResult.Failure)
+        assertFalse(File(data, "other.json").exists())
+    }
+
+    private fun sha256(text: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(text.toByteArray())
+            .joinToString("") { "%02x".format(it) }
 }

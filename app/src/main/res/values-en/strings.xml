@@ -451,6 +451,9 @@
     <string name="nav_search">Search</string>
     <string name="nav_settings">Settings</string>
     <string name="meta_runtime_fmt">%1$d min</string>
+    <string name="meta_season_fmt">Season %1$d</string>
+    <string name="meta_seasons_episodes_fmt">%1$d seasons · %2$d episodes</string>
+    <string name="meta_season_episodes_fmt">S%1$d · %2$d episodes</string>
     <string name="meta_seasons_fmt">%1$d seasons</string>
     <string name="common_watched">Watched</string>
     <string name="badge_dolby_vision">Dolby Vision</string>

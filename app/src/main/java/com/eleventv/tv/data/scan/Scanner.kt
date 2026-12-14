@@ -25,6 +25,13 @@ data class ScanProgress(
     val currentPath: String = "",
     /** 读不动的目录数：>0 说明这次结果是「不完整」的，必须告诉用户 */
     val failedDirs: Int = 0,
+    /**
+     * 因层级超过 [Scanner.MAX_DEPTH] 被跳过的目录数（2.2.9 新增）。
+     *
+     * 与 [failedDirs] 分开计数：超深目录是「主动放弃」，不是「读失败」，
+     * 见 [ScanResult.skippedDeepDirs]。
+     */
+    val skippedDeepDirs: Int = 0,
 )
 
 /**
@@ -44,6 +51,21 @@ data class ScanResult(
      * 排查全靠 logcat。[failedDirs] 保留作计数（`== failedDirPaths.size`），清单供 UI 直接列出。
      */
     val failedDirPaths: List<String> = emptyList(),
+    /**
+     * 因层级超过 [MAX_DEPTH] 被跳过的目录数（2.2.9 新增）。
+     *
+     * 以前这类目录被算进 [failedDirs]，后果是双重的：`LocalRepository.scan()` 用
+     * `failedDirs == 0` 决定要不要写增量快照，于是**库深超过 8 层时永远不写快照**
+     * （增量扫描形同关闭，每次全量）；同时任务栏**永远**报「N 个目录读取失败，
+     * 结果可能不完整」，真正的读失败淹没在这条噪声里没人看得见。
+     *
+     * 超深目录确实是「这部分片子没扫到」，所以它仍然要**出现在文案里**、也仍然让
+     * 上一轮的条目被保留（见 `LocalRepository.scan()` 的增量合并分支），
+     * 但它是**可预期的稳定状态**（层级不会自己变），不该阻止快照落盘。
+     */
+    val skippedDeepDirs: Int = 0,
+    /** 被跳过的超深目录路径清单（格式同 [failedDirPaths]） */
+    val skippedDeepDirPaths: List<String> = emptyList(),
     /** 本次扫描产生的新快照，调用方负责持久化；下次扫描时传入以跳过无变化的子树 */
     val newSnapshot: ScanSnapshot = ScanSnapshot(),
     /** 本次有多少个目录因指纹命中快照而跳过了子树遍历 */
@@ -137,6 +159,8 @@ class Scanner(private val pool: SmbPool) {
         val raw = ArrayList<RawFile>()
         val seenIds = HashSet<String>()
         val failedDirPaths = ArrayList<String>()
+        // 超深被跳过的目录单独收集：它不该阻止快照落盘，见 ScanResult.skippedDeepDirs
+        val skippedDeepPaths = ArrayList<String>()
         var scanned = 0
 
         for (server in servers.filter { it.enabled }) {
@@ -179,6 +203,7 @@ class Scanner(private val pool: SmbPool) {
                             found = raw.size,
                             currentPath = relPath,
                             failedDirs = failedDirPaths.size,
+                            skippedDeepDirs = skippedDeepPaths.size,
                         ),
                     )
                 }
@@ -187,21 +212,24 @@ class Scanner(private val pool: SmbPool) {
             val serverFailed = when (server.protocol) {
                 // SMB：连接由池管理，用完归还（不关闭）
                 StorageProtocol.SMB -> pool.with(server) { conn ->
-                    walkRoots(SmbStorage(conn), server, onFile, snap)
+                    walkRoots(SmbStorage(conn), server, onFile, snap, skippedDeepPaths)
                 }
                 // WebDAV：一次性客户端，用完即弃——它没有需要复用的长连接
                 StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
-                    walkRoots(dav, server, onFile, snap)
+                    walkRoots(dav, server, onFile, snap, skippedDeepPaths)
                 }
             }
             failedDirPaths += serverFailed.map { "${server.display} ${if (it.isBlank()) "/" else it}" }
 
             scanned += counter[0]
-            onProgress(ScanProgress(scanned, raw.size, server.display, failedDirPaths.size))
+            onProgress(ScanProgress(scanned, raw.size, server.display, failedDirPaths.size, skippedDeepPaths.size))
         }
 
         if (failedDirPaths.isNotEmpty()) {
             Log.w(TAG, "有 ${failedDirPaths.size} 个目录读取失败，本次扫描结果可能不完整：$failedDirPaths")
+        }
+        if (skippedDeepPaths.isNotEmpty()) {
+            Log.w(TAG, "有 ${skippedDeepPaths.size} 个目录层级超过 $MAX_DEPTH 被跳过：$skippedDeepPaths")
         }
 
         // 第二遍：先把「哪些目录靠文件名里的连续数字当集号」统计出来，再解析。
@@ -245,6 +273,8 @@ class Scanner(private val pool: SmbPool) {
             entries = groupEntries(found).sortedByDescending { it.addedAt },
             failedDirs = failedDirPaths.size,
             failedDirPaths = failedDirPaths,
+            skippedDeepDirs = skippedDeepPaths.size,
+            skippedDeepDirPaths = skippedDeepPaths,
             newSnapshot = ScanSnapshot(settingsSig = settingsSig, dirs = snap.next),
             skippedDirs = snap.skippedDirs,
         )
@@ -263,6 +293,8 @@ class Scanner(private val pool: SmbPool) {
         server: SmbServer,
         onFile: (RemoteEntry, String, MediaKind?) -> Unit,
         snap: SnapshotState? = null,
+        /** 收集「层级超限被跳过」的目录（与读失败分开，见 [ScanResult.skippedDeepDirs]） */
+        skippedDeep: MutableList<String> = ArrayList(),
     ): List<String> {
         val dirKeyPrefix = "${server.id}|${server.share}"
         val failed = ArrayList<String>()
@@ -273,7 +305,7 @@ class Scanner(private val pool: SmbPool) {
             val rootOnFile: (RemoteEntry, String) -> Unit = { entry, relPath ->
                 onFile(entry, relPath, root.kind)
             }
-            failed += walk(storage, root.path, 0, visited, rootOnFile, snap, dirKeyPrefix)
+            failed += walk(storage, root.path, 0, visited, rootOnFile, snap, dirKeyPrefix, skippedDeep)
         }
         return failed
     }
@@ -291,13 +323,22 @@ class Scanner(private val pool: SmbPool) {
         onFile: (RemoteEntry, String) -> Unit,
         snap: SnapshotState? = null,
         dirKeyPrefix: String = "",
+        skippedDeep: MutableList<String> = ArrayList(),
     ): List<String> {
         if (depth > MAX_DEPTH) {
-            // 超深目录必须计入失败：返回空清单会让「零结果保护」和「失败目录增量合并」
+            // 超深目录必须让用户知道：返回空清单会让「零结果保护」和「失败目录增量合并」
             // 两条兜底都不触发，深层目录里的片子被静默丢弃，界面还写着「扫描完成」。
             // 带上路径，任务栏能直接告诉用户是这一层被跳了。
+            //
+            // 2.2.9：但它**不再计入 failedDirs**。以前两类混在一个计数里，`failedDirs == 0`
+            // 是「写不写增量快照」的闸门，于是库深超过 8 层时每次扫描都「有失败」——
+            // 快照永远不写（增量扫描形同关闭，每次全量）、任务栏永远报「结果可能不完整」，
+            // 真正的读失败反而被这条固定噪声盖住。超深是**稳定的可预期状态**（层级不会
+            // 自己变），与「这次没读到」性质不同，所以拆成 skippedDeepDirs 单独上报：
+            // 文案照样说，上一轮的条目照样保留，只是不再阻止快照落盘。
             Log.w(TAG, "目录层级超过 $MAX_DEPTH，已跳过：$path")
-            return listOf(path)
+            skippedDeep += path
+            return emptyList()
         }
         // 服务器返回的 href 与请求 URL 编码形式不一致时，目录会把自己列成子项。
         // 不给环加一道闸，walk 会一路递归到深度上限并产生大量重复条目。
@@ -358,7 +399,7 @@ class Scanner(private val pool: SmbPool) {
         for (item in visible) {
             val child = if (path.isBlank()) item.name else "$path/${item.name}"
             if (item.isDirectory) {
-                failed += walk(storage, child, depth + 1, visited, onFile, snap, dirKeyPrefix)
+                failed += walk(storage, child, depth + 1, visited, onFile, snap, dirKeyPrefix, skippedDeep)
             } else {
                 onFile(item, child)
             }
@@ -547,7 +588,13 @@ class Scanner(private val pool: SmbPool) {
         // 全桶都没季号时才退回全量参与，防止两部同名裸文件剧被误并。
         val bucketHasKnownSeason = items.any { it.parsed.seasonKnown }
 
-        val clusters = known.groupBy { it.parsed.year!! }
+        // 按年分簇。原来是对 year 直接做非空断言再 groupBy：`known` 上的 filter 已经
+        // 保证了非空，但那个断言只在运行期兜底，编译期看不见这层保证——哪天上面的 filter
+        // 被改松（比如「年份缺失也留下」），这里就会在扫描时抛 NPE 而不是编译失败。
+        // 改成 mapNotNull 把判空写进数据流，编译器能跟着收窄，也不再需要那个断言。
+        val clusters = known
+            .mapNotNull { f -> f.parsed.year?.let { y -> y to f } }
+            .groupBy({ it.first }, { it.second })
             .toSortedMap()
             .map { (year, list) -> Cluster(year, list.toMutableList(), epKeys(list, bucketHasKnownSeason)) }
             .toMutableList()
@@ -782,12 +829,16 @@ fun mergeEntries(entries: List<LibraryEntry>): List<LibraryEntry> {
         groups.getOrPut(key) { ArrayList() } += e
     }
     val out = ArrayList<LibraryEntry>(groups.size)
-    for ((_, grp) in groups) {
+    for ((key, grp) in groups) {
         if (grp.size == 1) {
             out += grp.single()
             continue
         }
-        out += mergeOneGroup(grp)
+        // 分组键必须一起传下去：合并后的 id 由它派生（见 mergeOneGroup）。
+        // 以前这里写的是 `for ((_, grp) in groups)`，把唯一带区分因子的 key 丢掉了，
+        // 于是 id 只能退回 groupKeyOf(updated)——那一步会把 tmdbId / 年份签名全抹掉，
+        // 两个不同分组算出同一个 id（P0-1）。
+        out += mergeOneGroup(key, grp)
     }
     return out.sortedByDescending { it.addedAt }
 }
@@ -809,7 +860,18 @@ private fun movieYearSig(e: LibraryEntry): String {
     return if (years.isNotEmpty()) years.joinToString(",") else (e.year ?: 0).toString()
 }
 
-/** 多条同名条目 → 一条。updated 侧（scrapedAt 更大 / 相同取后者）作为主条目。 */private fun mergeOneGroup(grp: List<LibraryEntry>): LibraryEntry {
+/**
+ * 多条同名条目 → 一条。updated 侧（scrapedAt 更大 / 相同取后者）作为主条目。
+ *
+ * @param groupKey 这一组在 [mergeEntries] 里的分组键。**id 必须由它派生**：
+ *   分组键带区分因子（电影的年份签名、剧集的 tmdbId），而 `groupKeyOf` 会把它们抹掉。
+ *   2.2.9 之前 id 用的是 `stableIdForMerge("merged|" + groupKeyOf(updated))`，于是
+ *   《三体》国版(tmdb 111)/美版(tmdb 222) 合并后都变成 `merged|三体`，
+ *   《电锯惊魂》(2004)/(2005) 各两份拷贝也撞成同一个 id——`indexEntriesById` 静默丢后一条，
+ *   `LazyColumn(key = { it.id })` 直接抛 "Key ... was already used" 整页崩溃。
+ *   用分组键就天然「同组必同 id、异组必异 id」，与分组判同的口径永远一致。
+ */
+private fun mergeOneGroup(groupKey: String, grp: List<LibraryEntry>): LibraryEntry {
     val base = grp.minByOrNull { it.scrapedAt } ?: grp.first()
     val updated = grp.maxByOrNull { it.scrapedAt } ?: grp.first()
     val files = LinkedHashSet<MediaFile>()
@@ -825,7 +887,7 @@ private fun movieYearSig(e: LibraryEntry): String {
     val cast = LinkedHashSet<com.eleventv.tv.data.model.CastMember>()
     for (e in grp) cast += e.cast
     return base.copy(
-        id = stableIdForMerge("merged|" + groupKeyOf(updated)),
+        id = stableIdForMerge("merged|$groupKey"),
         rawTitle = base.rawTitle,
         title = updated.title ?: base.title,
         originalTitle = updated.originalTitle ?: base.originalTitle,

@@ -403,20 +403,21 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
         }
     }
 
+    /**
+     * 解析 `getlastmodified`（RFC 1123 为主，另兼容两种常见变体）。
+     *
+     * 2.2.9：`SimpleDateFormat` 提到 [DATE_FORMATS] 里按线程复用。原来每个条目都新建
+     * 3 个 `SimpleDateFormat`（外加 `TimeZone.getTimeZone` 查表），一个几千集的目录
+     * 就是上万次对象创建；而 PROPFIND 的每个 `<response>` 都会走到这里。
+     * `SimpleDateFormat` **不是线程安全的**，所以放 ThreadLocal 而不是 object 级常量。
+     */
     private fun parseHttpDate(text: String): Long {
         if (text.isBlank()) return 0L
-        val formats = listOf(
-            "EEE, dd MMM yyyy HH:mm:ss zzz",
-            "EEE, dd MMM yyyy HH:mm:ss Z",
-            "yyyy-MM-dd'T'HH:mm:ss'Z'",
-        )
-        for (pattern in formats) {
-            val value = runCatching {
-                SimpleDateFormat(pattern, Locale.US).apply {
-                    timeZone = TimeZone.getTimeZone("GMT")
-                    isLenient = false
-                }.parse(text)?.time
-            }.getOrNull()
+        // `ThreadLocal.get()` 是 Java 平台类型（可空），拿不到就当作「没有修改时间」：
+        // 返回 0 只会让增量扫描判定「这层不可回放」，是安全方向
+        val formats = DATE_FORMATS.get() ?: return 0L
+        for (format in formats) {
+            val value = runCatching { format.parse(text)?.time }.getOrNull()
             if (value != null) return value
         }
         return 0L
@@ -450,5 +451,24 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
               </d:prop>
             </d:propfind>
         """.trimIndent()
+
+        /**
+         * [parseHttpDate] 用的三种日期格式，按线程各备一套。
+         *
+         * `SimpleDateFormat` 有内部可变状态，跨线程共用一个实例会解析出错误结果
+         * （而且是偶发、不可复现的那种），所以必须 ThreadLocal。
+         */
+        val DATE_FORMATS: ThreadLocal<List<SimpleDateFormat>> = ThreadLocal.withInitial {
+            listOf(
+                "EEE, dd MMM yyyy HH:mm:ss zzz",
+                "EEE, dd MMM yyyy HH:mm:ss Z",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            ).map { pattern ->
+                SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("GMT")
+                    isLenient = false
+                }
+            }
+        }
     }
 }

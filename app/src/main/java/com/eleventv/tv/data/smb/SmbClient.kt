@@ -152,7 +152,15 @@ class SmbConnection internal constructor(
                 modifiedAt = runCatching { info.lastWriteTime.toEpochMillis() }.getOrDefault(0L),
                 createdAt = runCatching { info.creationTime.toEpochMillis() }.getOrDefault(0L),
             )
-        }.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+        }.sortedWith(
+            // 目录在前、同类按名字忽略大小写。以前写的是
+            // `compareBy({ !it.isDirectory }, { it.name.lowercase() })`：
+            // compareBy 的 selector 在**每次比较**时都会调用，1000 项的目录约 1 万次
+            // lowercase()（每次一个新字符串），纯浪费且放大 GC。
+            // CASE_INSENSITIVE_ORDER 是 String 自带的比较器，比较时不分配字符串。
+            compareBy<SmbEntry> { !it.isDirectory }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name },
+        )
     }
 
     /** 打开文件用于随机读。 */

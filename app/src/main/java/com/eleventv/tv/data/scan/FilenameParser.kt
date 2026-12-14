@@ -133,11 +133,11 @@ object FilenameParser {
             .toList()
         var s = BRACKETS.replace(base, " ")
         s = NOISE.replace(s, " ")
-        s = Regex("""(?i)\b(?:19|20)\d{2}\b""").replace(s, " ")   // 年份
-        s = Regex("""(?i)\b(?:2160p?|1080p?|720p?|480p?|4k|uhd|fhd)\b""").replace(s, " ")
-        s = Regex("""(?i)\bs\d{1,2}e\d{1,4}\b""").replace(s, " ") // 已有季集标记
-        s = Regex("""(?i)\b(?:ep|episode|第)\s*\d{1,4}\s*[集话話期]?\b""").replace(s, " ")
-        val fromText = Regex("""(?<![0-9])(\d{1,3})(?![0-9])""").findAll(s)
+        s = EP_NUM_YEAR.replace(s, " ")
+        s = EP_NUM_RESOLUTION.replace(s, " ")
+        s = EP_NUM_SE.replace(s, " ")
+        s = EP_NUM_MARKER.replace(s, " ")
+        val fromText = EP_NUM_BARE.findAll(s)
             .mapNotNull { it.groupValues[1].toIntOrNull() }
             .filter { it in 1..999 }
         return (bracketNumbers + fromText).distinct().sorted()
@@ -148,6 +148,25 @@ object FilenameParser {
     private val BRACKETS = Regex("""[\[\(\{【（][^\[\]\(\)\{\}【】（）]*[\]\)\}】）]""")
     /** 纯数字的方括号组：字幕组标准集号写法 `[04]` / `[06]` / `【12】` */
     private val BRACKET_NUMBER = Regex("""[\[\(\{【（]\s*(\d{1,3})\s*[\]\)\}】）]""")
+
+    /**
+     * [episodeNumbersInName] 里「先剥噪音、再提候选集号」用的 5 条正则。
+     *
+     * 2.2.9：从函数体里提到文件级。原来每次调用都 `Regex("""...""")` 新建一遍，
+     * 而这个函数会被 [Scanner.numericEpisodeDirs] 对**每个文件**调用一次——
+     * 5000 文件的库就是 2.5 万次正则编译（约 0.3–1.2 秒纯浪费，还全是短命对象）。
+     * 同一个文件里别的正则（[SE] / [NOISE] / [YEAR]…）本来就是这么写的，
+     * 只有这一处漏了；`M3UParser` 的注释里也记过同一个坑。
+     *
+     * 语义与原来逐字一致（正则文本没改），只是不再重复编译。
+     */
+    private val EP_NUM_YEAR = Regex("""(?i)\b(?:19|20)\d{2}\b""")
+    private val EP_NUM_RESOLUTION = Regex("""(?i)\b(?:2160p?|1080p?|720p?|480p?|4k|uhd|fhd)\b""")
+    private val EP_NUM_SE = Regex("""(?i)\bs\d{1,2}e\d{1,4}\b""")
+    private val EP_NUM_MARKER = Regex("""(?i)\b(?:ep|episode|第)\s*\d{1,4}\s*[集话話期]?\b""")
+    /** 剩下的 1–3 位独立数字就是候选集号（`xxx01xxx` 这种嵌在中间也能提出来） */
+    private val EP_NUM_BARE = Regex("""(?<![0-9])(\d{1,3})(?![0-9])""")
+
     private val SEPARATORS = Regex("""[._+\-–—|/\\]+""")
     private val SPACES = Regex("""\s+""")
     /** 结尾的 "-GROUP" 发布组标记 */

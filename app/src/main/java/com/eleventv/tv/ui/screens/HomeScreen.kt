@@ -43,6 +43,7 @@ import com.eleventv.tv.ui.HomeFocusRules
 import com.eleventv.tv.ui.HomeHero
 import com.eleventv.tv.ui.LocalNavFocus
 import com.eleventv.tv.ui.NavFocusState
+import com.eleventv.tv.ui.labelRes
 import com.eleventv.tv.ui.components.StateView
 import com.eleventv.tv.ui.components.TVHeroCarousel
 import com.eleventv.tv.ui.components.TVStatusBadge
@@ -343,8 +344,13 @@ fun HomeScreen(
                         // 「继续播放」行（横版卡）点进去按续播口径直接起播，不进详情页；
                         // 其余类型行仍进详情页
                         val isContinueRow = row.cardType == CardType.Wide
+                        // 类型行的标题在数据层是中文 kind.label；这里按 kind 重新取资源，
+                        // 让切英文/繁中时行标题（电影/Movies、剧集/TV Shows…）跟着换。
+                        val displayRow = row.kind?.let { kind ->
+                            row.copy(title = stringResource(kind.labelRes))
+                        } ?: row
                         TvRowSection(
-                            row = row,
+                            row = displayRow,
                             onItemClick = if (isContinueRow) {
                                 onPlayContinue
                             } else {

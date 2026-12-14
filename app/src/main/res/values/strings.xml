@@ -451,6 +451,9 @@
     <string name="nav_search">搜索</string>
     <string name="nav_settings">设置</string>
     <string name="meta_runtime_fmt">%1$d 分钟</string>
+    <string name="meta_season_fmt">第 %1$d 季</string>
+    <string name="meta_seasons_episodes_fmt">共 %1$d 季 · %2$d 集</string>
+    <string name="meta_season_episodes_fmt">第 %1$d 季 · %2$d 集</string>
     <string name="meta_seasons_fmt">共 %1$d 季</string>
     <string name="common_watched">已观看</string>
     <string name="badge_dolby_vision">杜比视界</string>

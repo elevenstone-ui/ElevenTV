@@ -32,6 +32,7 @@ import coil.compose.AsyncImage
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.CastMember
 import com.eleventv.tv.data.model.MediaKind
+import com.eleventv.tv.data.model.MetaItem
 import com.eleventv.tv.data.model.PosterBadge
 import com.eleventv.tv.data.model.TitleSummary
 import com.eleventv.tv.ui.design.C
@@ -39,6 +40,7 @@ import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.Media
 import com.eleventv.tv.ui.design.T
 import com.eleventv.tv.ui.design.focusRing
+import com.eleventv.tv.ui.labelRes
 
 /**
  * 图片类卡片的焦点放大倍数（规范 5.2：1.05–1.08）。
@@ -165,15 +167,46 @@ fun PosterCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        item.subtitle?.takeIf { it.isNotBlank() }?.let {
+        val cardSubtitle = subtitleOf(item)
+        if (cardSubtitle.isNotBlank()) {
             VSpace(2.dp)
             TvText(
-                text = it,
+                text = cardSubtitle,
                 style = T.Caption,
                 color = C.Text2,
                 maxLines = 1,
             )
         }
+    }
+}
+
+/**
+ * 海报卡副标题：优先按 [TitleSummary.meta] 的语言相关文案在 UI 层拼，
+ * 模型只带数值；没有 meta 的条目（系列入口卡）退回调用方给定的 [TitleSummary.subtitle]。
+ *
+ * 电影：年份 · 分钟（两者都缺才兜底「电影」）；多季剧：「共 N 季 · N 集」；单季剧：「第 N 季 · N 集」。
+ */
+@Composable
+private fun subtitleOf(item: TitleSummary): String {
+    if (item.meta.isEmpty()) {
+        return item.subtitle?.takeIf { it.isNotBlank() }.orEmpty()
+    }
+    val kind = item.meta.filterIsInstance<MetaItem.Kind>().firstOrNull()
+    if (kind != null && item.kind == MediaKind.MOVIE) {
+        val year = item.meta.filterIsInstance<MetaItem.Text>().firstOrNull()?.value
+        val minutes = item.meta.filterIsInstance<MetaItem.Minutes>().firstOrNull()?.value
+        val parts = buildList {
+            year?.let { add(it) }
+            minutes?.let { add(stringResource(R.string.meta_runtime_fmt, it)) }
+        }
+        return if (parts.isNotEmpty()) parts.joinToString(" · ")
+        else stringResource(kind.kind.labelRes)
+    }
+    val episodes = item.meta.filterIsInstance<MetaItem.Episodes>().firstOrNull()?.value
+    return when (val season = item.meta.firstOrNull()) {
+        is MetaItem.Seasons -> stringResource(R.string.meta_seasons_episodes_fmt, season.value, episodes ?: 0)
+        is MetaItem.Season -> stringResource(R.string.meta_season_episodes_fmt, season.value, episodes ?: 0)
+        else -> item.subtitle?.takeIf { it.isNotBlank() }.orEmpty()
     }
 }
 

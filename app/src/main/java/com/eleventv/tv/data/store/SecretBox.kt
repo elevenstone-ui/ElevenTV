@@ -55,11 +55,32 @@ object SecretBox {
      *
      * 返回 null 时调用方必须保留原始密文，绝不能把空串回写到 servers.json ——
      * Keystore 被重置后若再触发一次保存，原密文会被永久覆盖。
+     *
+     * ## 2.2.9：前缀的边界（P2-1）
+     *
+     * [seal] 对「本身就以 `enc1:` 开头的明文」是**原样返回**的（否则二次加密会无限套娃）。
+     * 于是这类密码在磁盘上就是一段以 `enc1:` 开头的明文，读回时却被当成密文去解 ——
+     * Base64 解不开就返回 null，调用方判定「Keystore 被重置」，密码永久丢失。
+     *
+     * 现在多一道判据：有前缀、但**明显不是合法密文**（Base64 解不开，或长度还不够
+     * IV + GCM tag）时，按明文原样返回。真正的密文（长度合法、能解开）行为完全不变；
+     * 真正解不开的密文（Keystore 重置）仍然返回 null，保留「等用户重填」的语义。
+     *
+     * 已知残留：明文形如 `enc1:<合法Base64且长度>12字节>` 时仍会被当密文试解，
+     * 失败后返回 null（用户需重填一次密码）。这类值不可能自然出现，
+     * 要彻底消掉得改存储格式（JSON 包装），那属于迁移而不是修 bug。
      */
     fun tryOpen(stored: String): String? {
         if (!stored.startsWith(PREFIX)) return stored
+        val raw = runCatching {
+            Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
+        }.getOrNull()
+        // IV(12) + 至少 1 字节密文 + GCM tag(16) 才可能是一段真密文
+        if (raw == null || raw.size <= IV_BYTES) {
+            Log.w(TAG, "字段以 $PREFIX 开头但不是合法密文（长度/编码不符），按明文处理")
+            return stored
+        }
         return runCatching {
-            val raw = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
             val cipher = Cipher.getInstance(TRANSFORM)
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, raw.copyOfRange(0, IV_BYTES)))
             String(cipher.doFinal(raw.copyOfRange(IV_BYTES, raw.size)), Charsets.UTF_8)

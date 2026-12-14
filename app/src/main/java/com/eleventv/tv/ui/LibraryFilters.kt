@@ -69,7 +69,7 @@ object LibraryFilters {
      */
     fun genres(items: List<TitleSummary>): List<String> {
         val counts = items.flatMap { it.genres }.groupingBy { it }.eachCount()
-        val collator = Collator.getInstance(Locale.CHINA)
+        val collator = collator()
         return counts.entries
             .sortedWith(
                 compareByDescending<Map.Entry<String, Int>> { it.value }
@@ -80,11 +80,31 @@ object LibraryFilters {
 
     /** 中文按拼音、其余按字典序；同标题再按 id 兜底 */
     private fun titleComparator(): Comparator<TitleSummary> {
-        val collator = Collator.getInstance(Locale.CHINA)
+        val collator = collator()
         return Comparator { a, b ->
             val byTitle = collator.compare(a.title, b.title)
             if (byTitle != 0) byTitle else a.id.compareTo(b.id)
         }
+    }
+
+    /**
+     * 取一个 [Collator]（2.2.9，P2-4）。
+     *
+     * `Collator.getInstance` 每次调用都要装载排序规则（中文 collation table 不小），
+     * 而 [apply] 每次改筛选条件都会走一遍 [titleComparator]。
+     *
+     * 用 ThreadLocal 而不是 object 级单例：**Collator 不是线程安全的**
+     * （内部有可变的比较状态）。目前调用都在 UI 单线程上，但 [apply] 是纯函数、
+     * 以后完全可能被挪到后台排序里跑——ThreadLocal 让「单线程也对、多线程也对」
+     * 这件事不依赖调用方记住一句约定。
+     */
+    private fun collator(): Collator =
+        // `ThreadLocal.get()` 是 Java 平台类型（可空）；`withInitial` 保证非空，
+        // 这里的兜底只是为了让类型确定，避免把平台类型一路传进比较器
+        COLLATOR.get() ?: Collator.getInstance(Locale.CHINA)
+
+    private val COLLATOR: ThreadLocal<Collator> = ThreadLocal.withInitial {
+        Collator.getInstance(Locale.CHINA)
     }
 
     private fun matchesWatch(item: TitleSummary, filter: WatchFilter): Boolean = when (filter) {

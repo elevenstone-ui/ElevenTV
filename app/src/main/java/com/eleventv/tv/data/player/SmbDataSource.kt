@@ -15,6 +15,7 @@ import com.eleventv.tv.data.smb.SmbException
 import com.eleventv.tv.data.smb.SmbFile
 import com.eleventv.tv.data.smb.SmbPool
 import com.eleventv.tv.R
+import java.io.IOException
 
 /**
  * 本次播放的 SMB 读取统计。
@@ -213,6 +214,16 @@ class SmbDataSource(
     /** transferStarted 是否已调用：成功才配对 transferEnded，否则监听链会拿到 null DataSpec */
     private var transferring = false
 
+    /**
+     * [close] 是否已经跑过。
+     *
+     * `@Volatile`：`read()` 在 ExoPlayer 的 loading 线程上跑，`close()` 可能来自另一线程
+     * （播放器释放 / 换片），必须让 read 侧看到最新值。
+     * 用途见 [reattach]：重连时新开的句柄在落库前要拿它判一次，否则就是句柄泄漏。
+     */
+    @Volatile
+    private var closed = false
+
     private var prefetch = ByteArray(0)
     private var prefetchStart = -1L
     private var prefetchLength = 0
@@ -239,6 +250,9 @@ class SmbDataSource(
 
         path = target
         openedUri = dataSpec.uri
+        // 同一个实例可以被重新 open（ExoPlayer 复用 DataSource 时会这样），
+        // 上一次的 close() 留下的标记必须清掉，否则第一次重连就会被当成「已关闭」
+        closed = false
         val file = openHandle(target)
         handle = file
 
@@ -329,9 +343,27 @@ class SmbDataSource(
                 // 0 / -1 = 服务器说没数据了。已知长度却还有剩余时先怀疑连接半死：
                 // 重连再读一次，两次都读不到才认 EOF（否则会把「断线」当成「播完」）。
                 if (bytesRemaining == Long.MAX_VALUE) {
+                    // 长度未知：没有「还剩多少」可以证明它没读完，连续两次 0 字节只能收尾。
+                    // 这条分支的语义保持不变。
                     if (zeroReadStreak >= 2) return eof()
                 } else if (attempt >= RECOVER_ATTEMPTS) {
-                    return eof()
+                    // 已知总长、且 bytesRemaining > 0（否则上面就 return 了）：
+                    // 文件**还没读完**，只是连接给不出数据。
+                    //
+                    // 这里以前 return eof()，而 eof() 把 bytesRemaining 置 0 并返回
+                    // C.RESULT_END_OF_INPUT —— 对 ExoPlayer 那是「流正常结束」的语义：
+                    //   STATE_ENDED → saveProgress() 落盘（断点过 95% 就标记已看）
+                    //   → autoNextEpisode 自动跳下一集。
+                    // 用户看到的是「看到一半自己跳到下一集，而且上一集显示已看完」，
+                    // 是 NAS 抖动时最容易复现、也最难解释的一类投诉。
+                    //
+                    // 现在如实上报成网络错误，交给上层处理（PlayerState.onPlayerError
+                    // 已有「自动重试一次」的逻辑）。先作废这条连接，避免重试时又拿到它。
+                    pool.invalidate(server)
+                    throw DataSourceException(
+                        IOException("连续 ${attempt + 1} 次读到 0 字节，剩余 $bytesRemaining 字节未读"),
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    )
                 }
                 reason = "读到 0 字节"
             } catch (e: Exception) {
@@ -432,7 +464,20 @@ class SmbDataSource(
         prefetchStart = -1L
         prefetchLength = 0
         pool.invalidate(server)
-        handle = openHandle(path)
+        val fresh = openHandle(path)
+        // 落库前必须再看一眼 closed（2.2.9，P1-3）。竞态窗口：
+        //   1) read() 捕获异常进来，这里刚 openHandle() 拿到一个**新句柄**；
+        //   2) 与此同时另一线程的 close() 已经执行过 handle?.close()（那时 handle 还是 null
+        //      或旧句柄）、随后把 path 置空、handle 置 null；
+        //   3) 这个新句柄直接赋给 handle 就再无引用 —— SMB 文件句柄泄漏，
+        //      SmbConnection.openHandles 计数不归零 → 连接被池判 busy → **永不回收**，
+        //      NAS 侧看到一条常驻会话（「连接池慢性泄漏」）。
+        // 关掉它并如实报错，让 ExoPlayer 走正常的「已释放」路径。
+        if (closed) {
+            runCatching { fresh.close() }
+            throw IOException("SMB 数据源已关闭，放弃重连")
+        }
+        handle = fresh
         SmbIoStats.incReconnect()
     }
 
@@ -450,6 +495,9 @@ class SmbDataSource(
     override fun getUri(): Uri? = openedUri
 
     override fun close() {
+        // 先立标记再关句柄：read() 侧的重连路径会拿它判断「这条数据源已经不要了」，
+        // 顺序反过来就又留出一个「新句柄刚建好、close 还没看到」的窗口
+        closed = true
         try {
             handle?.close()
         } finally {

@@ -70,6 +70,24 @@ internal object DavHttp {
 
     private val xmlMediaType = "application/xml; charset=utf-8".toMediaType()
 
+    /**
+     * 发一次 WebDAV 请求。
+     *
+     * ## 已知遗留（2.2.9，未修完）
+     *
+     * 这里仍然是阻塞的 `execute()`，协程取消**中断不了**它（`Http.executeCancellable`
+     * 那套 `enqueue + invokeOnCancellation { call.cancel() }` 才是正确解法）。
+     * 没有一起改的原因：把本函数变成 `suspend` 会顺着
+     * `RemoteStorage.list` → `SmbStorage.list` → `Scanner.walk/walkRoots` 一路传染，
+     * 而 `Scanner` 的遍历跑在 `SmbPool.with { }` 这个**阻塞 + synchronized** 的
+     * 回调里（`SmbDataSource` 也从 ExoPlayer 的阻塞回调里调它），
+     * 所以要么把连接池整个改成挂起，要么给 SMB 另开一条挂起通道——
+     * 那是重构而不是修 bug，风险远大于收益。
+     *
+     * 已做的收敛：`callTimeout` 从 130s 降到 `connect + read`（40s），
+     * 因此「停止扫描」最坏等待从两分多钟降到几十秒；残留风险是**取消后仍会
+     * 占住一个 IO 线程直到本次请求自己结束**（上限 40s，`list()` 重试则最坏 80s）。
+     */
     fun exchange(
         url: String,
         method: String,
@@ -85,9 +103,15 @@ internal object DavHttp {
             .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
             // readTimeout 只管「两次读之间的间隙」，不约束整通请求的总时长：NAS 以极慢速度
             // 吐 PROPFIND 响应时它会一直续命，扫描/播放就挂死在这一步。这里按调用方给的
-            // 超时留 4 倍余量兜住总时长——正常目录远到不了这个上限，只在「假活」时才触发。
+            // 超时兜住总时长——正常目录远到不了这个上限，只在「假活」时才触发。
+            //
+            // 2.2.9：从 `connect + read*4` 收到 `connect + read`。原来的 4 倍余量在
+            // WebDavStorage 的 10s/30s 下等于 **130 秒**：一个假活目录就能把整次扫描按住
+            // 两分多钟，`list()` 失败还会再重试一次；用户点「停止扫描」后，被取消的协程
+            // 也要等当前请求自己跑完才退出。40 秒仍然给慢 NAS 留了充分余量
+            // （正常局域网 PROPFIND 是几十到几百毫秒），超出这个量级基本就是假活。
             .callTimeout(
-                connectTimeoutMs.toLong() + readTimeoutMs.toLong() * 4L,
+                connectTimeoutMs.toLong() + readTimeoutMs.toLong(),
                 TimeUnit.MILLISECONDS,
             )
             .build()
@@ -108,16 +132,39 @@ internal object DavHttp {
                     // 同名头按规范逗号拼接，与旧实现的 readHeaders 行为一致
                     merged[name] = merged[name]?.let { "$it, $value" } ?: value
                 }
-                // OkHttp 已完成响应体读取与边界判定，这里一次取出并做上限检查
-                val bytes = resp.body?.bytes() ?: ByteArray(0)
-                if (bytes.size > MAX_BODY_BYTES) {
-                    throw IOException("响应体过大，超过 ${MAX_BODY_BYTES / 1024 / 1024}MB")
-                }
+                // 响应体读取必须**带边界**：以前是 `resp.body?.bytes()` 先整个读进内存、
+                // 再判 `bytes.size > MAX_BODY_BYTES`——上限检查发生在分配完之后，
+                // 服务器返回 200MB 的 PROPFIND 时低端盒子直接 OOM，
+                // 而 MAX_BODY_BYTES 的注释恰恰写着「不至于在低端盒子 OOM」（P1-10）。
+                val bytes = resp.body?.let { readBounded(it) } ?: ByteArray(0)
                 DavResponse(resp.code, merged, bytes)
             }
         } catch (e: IOException) {
             throw unwrap(e)
         }
+    }
+
+    /**
+     * 带上限读取响应体：先看 `Content-Length`，再按「缓冲里攒够多少」判定，
+     * 全程不会因为服务端谎报/不报长度而无限吃内存。
+     *
+     * `source.request(n)` 的语义是「保证缓冲里有 n 字节，不够就去读」——它不会把整个响应
+     * 读进来，也不会在不足 n 字节时抛异常（到 EOF 就返回 false）。所以：
+     * - 能攒够 `MAX + 1` 字节 → 响应体确实超限，抛错；
+     * - 攒不够 → 已经读到 EOF，缓冲里就是全部内容（且必然 ≤ MAX）。
+     */
+    private fun readBounded(body: okhttp3.ResponseBody): ByteArray {
+        val declared = body.contentLength()
+        if (declared > MAX_BODY_BYTES) {
+            throw IOException(
+                "响应体过大：Content-Length $declared 超过上限 ${MAX_BODY_BYTES / 1024 / 1024}MB",
+            )
+        }
+        val source = body.source()
+        if (source.request(MAX_BODY_BYTES.toLong() + 1L)) {
+            throw IOException("响应体过大，超过 ${MAX_BODY_BYTES / 1024 / 1024}MB")
+        }
+        return source.buffer.readByteArray()
     }
 
     /**

@@ -3,6 +3,7 @@ package com.eleventv.tv.ui
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.MediaKind
+import com.eleventv.tv.data.model.MetaItem
 import com.eleventv.tv.data.model.PlaybackRecord
 import com.eleventv.tv.data.model.PosterBadge
 import org.junit.Assert.assertEquals

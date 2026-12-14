@@ -195,18 +195,40 @@ object TmdbSource {
         params: List<Pair<String, String>> = emptyList(),
         settings: AppSettings,
     ): JsonObject? {
+        val outcome = tmdbGetOutcome(path, params, settings)
+        // 全局字段只为**诊断/设置页**保留（probe / probeSearch 读它），
+        // 与改动前完全一致：失败时写入本次原因，成功时不碰它。
+        // 批量刮削**不允许**读它——那是 3 个并发协程共享的字段（见 [tmdbGetOutcome]）。
+        if (outcome.error != null) lastErrorText = outcome.error
+        return outcome.json
+    }
+
+    /**
+     * 一次 TMDB 请求的结果：body + **本次**失败原因（2.2.9，P2-6）。
+     *
+     * 为什么不继续用 [lastErrorText]：那是进程级共享的 `@Volatile` 字段，
+     * 3 个并发刮削协程会互相覆盖——A 的 401 刚写进去，B 一次 2xx 就把它清掉，
+     * 于是「详情拉取失败」的原因永远显示成别人的、或者干脆是「数据源未给出原因」。
+     * 本文件上面几行（搜索那段）已经论证过同一个问题并改成了局部结果，
+     * 详情这条路当时漏了。
+     */
+    data class TmdbOutcome(val json: JsonObject?, val error: String?)
+
+    private suspend fun tmdbGetOutcome(
+        path: String,
+        params: List<Pair<String, String>> = emptyList(),
+        settings: AppSettings,
+    ): TmdbOutcome {
         val all = creds(settings)
         if (all.isEmpty()) {
-            lastErrorText = "未配置 TMDB 凭证"
-            return null
+            return TmdbOutcome(null, "未配置 TMDB 凭证")
         }
 
         // 连续 429 的退避窗口内直接短路：不发请求，也不消耗配额。
         val until = rateLimitUntil.get()
         if (System.currentTimeMillis() < until) {
             val waitMin = ((until - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1)
-            lastErrorText = "TMDB 请求过于频繁（HTTP 429），已退避，约 $waitMin 分钟后自动重试"
-            return null
+            return TmdbOutcome(null, "TMDB 请求过于频繁（HTTP 429），已退避，约 $waitMin 分钟后自动重试")
         }
 
         var lastReason: String? = null
@@ -237,12 +259,14 @@ object TmdbSource {
                         val parsed = body?.let {
                             runCatching { Http.json.parseToJsonElement(it) }.getOrNull()
                         }
-                        return parsed?.obj() ?: run {
+                        val obj = parsed?.obj()
+                        return if (obj != null) {
+                            TmdbOutcome(obj, null)
+                        } else {
                             // 2xx 但 body 不是 JSON 对象（空响应、被劫持的 HTML 等）也是失败。
                             // 以前只写局部变量 lastReason，直接 return 绕过了末尾的赋值，
                             // 于是失败原因永远为 null，整库刮削只报「检查网络」。
-                            lastErrorText = "TMDB 返回了无法解析的内容（HTTP $code）"
-                            null
+                            TmdbOutcome(null, "TMDB 返回了无法解析的内容（HTTP $code）")
                         }
                     }
 
@@ -270,22 +294,18 @@ object TmdbSource {
                     }
 
                     else -> {
-                        lastReason = "TMDB HTTP $code"
-                        lastErrorText = lastReason
-                        return null
+                        return TmdbOutcome(null, "TMDB HTTP $code")
                     }
                 }
             }
 
             // 凭证原因失败（401/429 耗尽）换域名也没用，直接结束；只有网络断才换域名
             if (!networkFail) {
-                lastErrorText = lastReason ?: "TMDB 无可用凭证"
-                return null
+                return TmdbOutcome(null, lastReason ?: "TMDB 无可用凭证")
             }
         }
 
-        lastErrorText = lastReason ?: "TMDB 无可用凭证"
-        return null
+        return TmdbOutcome(null, lastReason ?: "TMDB 无可用凭证")
     }
 
     /**
@@ -427,18 +447,36 @@ object TmdbSource {
     private fun String?.hasHan(): Boolean =
         this != null && any { it in '\u4e00'..'\u9fff' }
 
-    suspend fun detail(hit: ScrapeHit, kind: MediaKind, settings: AppSettings, seasons: List<Int>): ScrapeResult? {
+    /**
+     * 拉详情。失败返回 null。
+     *
+     * 2.2.9 起内部改走 [detailOutcome]：需要**失败原因**的调用方（批量刮削的未命中清单）
+     * 用那个版本，别去读全局 [lastError]——见 [TmdbOutcome] 的注释（P2-6）。
+     */
+    suspend fun detail(hit: ScrapeHit, kind: MediaKind, settings: AppSettings, seasons: List<Int>): ScrapeResult? =
+        detailOutcome(hit, kind, settings, seasons).result
+
+    /** 一次详情拉取的结果：正文 + **本次**失败原因 */
+    data class DetailOutcome(val result: ScrapeResult?, val error: String?)
+
+    suspend fun detailOutcome(
+        hit: ScrapeHit,
+        kind: MediaKind,
+        settings: AppSettings,
+        seasons: List<Int>,
+    ): DetailOutcome {
         val isTv = hit.mediaType == "tv"
         val path = if (isTv) "/tv/${hit.id}" else "/movie/${hit.id}"
         // credits 走 append_to_response 一起取：多一次请求就要多一次握手，
         // 整库刮削时这一跳的代价比多解析几十行 JSON 大得多。
         // alternative_titles / translations 一并带上：TMDB 中文翻译常「只翻简介、没翻标题」，
         // 中文名只能从别名/翻译里捞（见 chineseAlias），单独请求又是 331 次握手。
-        val o = tmdbGet(
+        val outcome = tmdbGetOutcome(
             path,
             listOf("append_to_response" to "external_ids,credits,alternative_titles,translations"),
             settings,
-        ) ?: return null
+        )
+        val o = outcome.json ?: return DetailOutcome(null, outcome.error)
 
         val genres = o.arr("genres").orEmpty().mapNotNull { it.obj()?.str("name") }
         val cast = o.obj("credits")?.arr("cast").orEmpty()
@@ -536,7 +574,7 @@ object TmdbSource {
             )
         }
 
-        return result
+        return DetailOutcome(result, null)
     }
 
     private suspend fun fetchSeason(

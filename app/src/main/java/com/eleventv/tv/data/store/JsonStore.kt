@@ -30,8 +30,16 @@ import java.util.Locale
  * 内核页缓存，此时 rename 先落盘、数据块后落盘是完全可能的。结果就是 rename 成功
  * 但文件是 0 字节——比截断更糟，因为长度合法、看起来「读到了空数组」。
  * 所以写完之后必须 `fd.sync()` 把数据真正刷到块设备，再 rename。
+ *
+ * @param openRead 读取实现的注入点，**只为单测**能构造「读盘抛异常」的场景
+ *   （P0-2 的回归用例：读失败不能把主文件当损坏挪走）。默认就是 `file.readText()`，
+ *   生产路径的行为与之前完全一致——这一点由「默认值不改变任何语义」保证，
+ *   不需要调用方配合改任何一行。
  */
-class JsonStore(private val file: File) {
+class JsonStore(
+    private val file: File,
+    private val openRead: (File) -> String = { it.readText() },
+) {
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -43,10 +51,29 @@ class JsonStore(private val file: File) {
 
     fun <T> read(deserializer: DeserializationStrategy<T>, fallback: T): T = synchronized(lock) {
         if (!file.exists()) return fallback
-        val text = runCatching { file.readText() }.getOrNull()
+        // 「读失败」和「读到了坏内容」必须分成两条路（2.2.9 修复 P0-2）。
+        //
+        // 以前是一句 `runCatching { file.readText() }.getOrNull()`，IO 异常和空内容
+        // 落到同一个 null 上，接着就 `quarantine()` —— 那是 `renameTo`，会把这个
+        // **唯一的好文件**挪走，再用可能几小时前的 `.bak` 顶上去并原子回写主文件。
+        // 于是一次瞬时 IO 错误（存储抖动、EBUSY、外置存储掉线、内存吃紧导致 OOM）
+        // 就等于「服务器配置 / 播放记录 / 刮削结果静默回退到上次备份」，
+        // 用户只看到「库变小了」。这是这份代码里后果最重的一处。
+        //
+        // 现在：读失败只返回 fallback，**一个字节都不动磁盘**，等下次读成功即可。
+        // 只有「确实读到了、但内容为空或解析不了」才算损坏——那才是真的没救了。
+        val text = try {
+            openRead(file)
+        } catch (e: Exception) {
+            // 日志本身用 runCatching 包住：留痕是次要的，「保住用户文件、本次用回退值」
+            // 才是这段代码的唯一职责，不该因为日志失败（比如 JVM 单测里 android.util.Log
+            // 是个会抛异常的桩）而把异常再抛给上层、让调用方以为数据没了。
+            runCatching { Log.w(TAG, "读取 ${file.name} 失败，保留原文件、本次使用回退值", e) }
+            return fallback
+        }
         // 空文件几乎没有可能是「合法的空数据」：写入路径永远是「先写 tmp 再整份 rename」，
         // 真正的空数据也会被序列化成 `[]`。所以 0 字节一律按损坏处理。
-        if (text.isNullOrBlank()) {
+        if (text.isBlank()) {
             quarantine("文件为空（疑似断电截断）")
             return restoreFromBackup(deserializer) ?: fallback
         }
@@ -107,6 +134,12 @@ class JsonStore(private val file: File) {
      *
      * 备份名带时间戳而不是固定 `.corrupt`：固定名在第二次损坏时会覆盖第一次的证据，
      * 而「连续两次损坏」恰恰是最需要看现场的情况。
+     *
+     * 2.2.9：只保留最近 [CORRUPT_KEEP] 份。文件名形如
+     * `library.json.20261214-061500.corrupt`，时间戳格式是定长的 `yyyyMMdd-HHmmss`，
+     * 所以**按名字倒序就等于按时间倒序**，不必解析时间（解析失败的老文件也能被排到后面）。
+     * 之前是只增不减：每次损坏留一份，用户库里几 MB 的 JSON 攒上几十份，
+     * 在 8GB 的电视盒子上是实打实的空间泄漏——而这些老现场早没人看了。
      */
     private fun quarantine(reason: String) {
         val stamp = runCatching {
@@ -115,6 +148,19 @@ class JsonStore(private val file: File) {
         val backup = File(file.parentFile, "${file.name}.$stamp.corrupt")
         val moved = runCatching { file.renameTo(backup) }.getOrDefault(false)
         Log.w(TAG, "${file.name} 已损坏（$reason），备份到 ${backup.name}：$moved")
+        pruneCorrupt()
+    }
+
+    /** 只留最近 [CORRUPT_KEEP] 份 `.corrupt`，其余删掉。失败静默——清理不该影响主流程 */
+    private fun pruneCorrupt() {
+        val dir = file.parentFile ?: return
+        runCatching {
+            val prefix = "${file.name}."
+            val olds = dir.listFiles { f ->
+                f != null && f.isFile && f.name.startsWith(prefix) && f.name.endsWith(CORRUPT_SUFFIX)
+            }?.sortedByDescending { it.name }.orEmpty()
+            olds.drop(CORRUPT_KEEP).forEach { it.delete() }
+        }
     }
 
     fun <T> write(serializer: SerializationStrategy<T>, value: T): Boolean = synchronized(lock) {
@@ -163,9 +209,23 @@ class JsonStore(private val file: File) {
         }.getOrDefault(false)
     }
 
-    fun delete() = synchronized(lock) { runCatching { file.delete() } }
+    /**
+     * 删除主文件。
+     *
+     * 2.2.9：连 `.bak` 一起删。只删主文件会留下一个孤儿备份，下次 [read] 发现主文件
+     * 不存在就直接返回 fallback，但 `backup()` 的 `.bak` 还在磁盘上——它既不会被用上，
+     * 也不会被清掉。用户执行「清空数据」后，那份旧库的完整副本还躺在私有目录里。
+     */
+    fun delete() = synchronized(lock) {
+        runCatching { file.delete() }
+        runCatching { File(file.parentFile, BACKUP_SUFFIX).delete() }
+    }
 
     private companion object {
         const val TAG = "ElevenTV"
+
+        /** `.corrupt` 现场文件保留份数：够定位「连续两次损坏」，又不至于把存储吃满 */
+        const val CORRUPT_KEEP = 3
+        const val CORRUPT_SUFFIX = ".corrupt"
     }
 }

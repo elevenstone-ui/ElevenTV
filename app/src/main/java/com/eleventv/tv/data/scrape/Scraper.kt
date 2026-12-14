@@ -88,16 +88,21 @@ class Scraper(private val settings: AppSettings) {
 
             // 候选重试：第一个候选的详情失败（下架、接口抖动、id 失效）不代表整条没救
             for (hit in ranked.take(3)) {
+                // 用 detailOutcome 拿「本次」的失败原因（2.2.9，P2-6）。
+                // 以前这里读的是全局 TmdbSource.lastError()：那是 3 个并发刮削协程
+                // 共享的字段，任意一条别的条目成功/失败都会把它改写，
+                // 于是清单里 71 条全是别人的原因、或者「数据源未给出原因」。
+                // 本文件上面（搜索那段）早就论证过同一个问题，详情这条路当时漏了。
                 val detail = runCatchingCancellable {
-                    TmdbSource.detail(hit, entry.kind, settings, seasons)
-                }.getOrNull()
-                if (detail != null) {
-                    return applyResult(entry, enrich(entry, detail, query))
+                    TmdbSource.detailOutcome(hit, entry.kind, settings, seasons)
+                }.getOrNull() ?: TmdbSource.DetailOutcome(null, "TMDB 请求异常")
+                if (detail.result != null) {
+                    return applyResult(entry, enrich(entry, detail.result, query))
                 }
                 // 把数据源记录的原因带上（429 / 401 / 连不上 / 解析失败）。
                 // 只写片名的话，清单里 71 条全是「详情拉取失败」，仍然分不出
                 // 「配额耗尽」和「接口抖动」，只能继续靠猜。
-                reason = "详情拉取失败（${hit.title}）：${TmdbSource.lastError() ?: "数据源未给出原因"}"
+                reason = "详情拉取失败（${hit.title}）：${detail.error ?: "数据源未给出原因"}"
             }
 
             // 详情全失败：用搜索结果自带的海报/评分/年份兜底，别让整条空着

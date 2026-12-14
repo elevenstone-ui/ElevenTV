@@ -4,6 +4,7 @@ import com.eleventv.tv.data.model.ImageSet
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.MediaKind
+import com.eleventv.tv.data.model.MetaItem
 import com.eleventv.tv.data.model.PlaybackHint
 import com.eleventv.tv.data.model.PlaybackRecord
 import com.eleventv.tv.data.model.PosterBadge
@@ -24,7 +25,7 @@ fun LibraryEntry.toSummary(record: PlaybackRecord? = null): TitleSummary {
     return TitleSummary(
         id = id,
         title = displayTitle,
-        subtitle = subtitleText(),
+        meta = subtitleMeta(),
         images = ImageSet(
             poster = posterUrl?.let { RemoteImage(it, 500, 750) },
             backdrop = backdropUrl?.let { RemoteImage(it, 1280, 720) },
@@ -64,16 +65,30 @@ fun LibraryEntry.continueFileFor(record: PlaybackRecord?): MediaFile? =
         ?: files.firstOrNull()
 
 /**
- * 电影显示年份，剧集显示「S1 · 12 集」。用 [LibraryEntry.kind] 而不是 effectiveKind：形态由扫描决定
+ * 电影副标题给「年份 + 分钟」，剧集给「季集信息」。
+ *
+ * 只产出**语义项**（[MetaItem]），不拼任何语言的文案——拼法（「166 分钟」/「166 min」、
+ * 「共 2 季」/「2 seasons」）由 UI 层按资源决定。2.2.8 之前这里直接返回中文 `String`，
+ * 切英文界面后海报卡副标题仍是「2024 · 166 分钟」。
+ *
+ * 用 [LibraryEntry.kind] 而不是 effectiveKind：形态由扫描决定。
  */
-private fun LibraryEntry.subtitleText(): String = when {
-    kind == MediaKind.MOVIE -> listOfNotNull(year?.toString(), runtimeMin?.let { "${it} 分钟" })
-        .joinToString(" · ")
-        .ifBlank { "电影" }
+private fun LibraryEntry.subtitleMeta(): List<MetaItem> = when {
+    kind == MediaKind.MOVIE -> buildList {
+        year?.let { add(MetaItem.Text(it.toString())) }
+        runtimeMin?.let { add(MetaItem.Minutes(it)) }
+        add(MetaItem.Kind(MediaKind.MOVIE))
+    }
 
-    seasons.size > 1 -> "共 ${seasons.size} 季 · ${files.size} 集"
+    seasons.size > 1 -> listOf(
+        MetaItem.Seasons(seasons.size),
+        MetaItem.Episodes(files.size),
+    )
     // 只下了最新一季（比如只有第 3 季）时，写死「第 1 季」是错的
-    else -> "第 ${seasons.firstOrNull() ?: 1} 季 · ${files.size} 集"
+    else -> listOf(
+        MetaItem.Season(seasons.firstOrNull() ?: 1),
+        MetaItem.Episodes(files.size),
+    )
 }
 
 /**
@@ -82,8 +97,63 @@ private fun LibraryEntry.subtitleText(): String = when {
  * 动态范围取所有文件里最好的那个（DV > HDR10+ > HDR10 > HDR）：同一部剧各集基本同规格，
  * 取最大值不会误导，也不会因为 S1 是 SDR、S2 是 HDR 就一个角标都不给。
  * 具体画成什么（矢量标识还是文字）由卡片决定，这里只给语义。
+ *
+ * ## 为什么要缓存（2.2.9，P1-6）
+ *
+ * 这个函数对**每个文件**跑 [FilenameParser.dynamicRangeOf] / [FilenameParser.qualityOf]
+ * 的正则。而 `homeRows` 是 `remember(library, playback)` 算出来的：播放中
+ * `saveProgress` 每 15 秒更新一次 `_playback`，于是整个首页（数百条 × 每部若干集）
+ * 每 15 秒把所有正则重跑一遍，滚动时还会与重组叠加。
+ *
+ * 缓存 key 由「条目标识 + 真正影响结果的那几样东西」派生（文件名集合、文件数、
+ * quality、tags、形态），所以**文件一有变化（增删集、改名、刮削补 quality）立刻失效**，
+ * 不依赖 `LibraryEntry` 的序列化结构——老 JSON 兼容性一点都不用动，
+ * 也不用给实体加持久化字段（那才是真正的行为变更）。
+ * 命中时只是一次 map 查找，代价可以忽略；结果 List 只读，共享安全。
  */
-private fun LibraryEntry.badgeList(): List<PosterBadge> = buildList {
+private fun LibraryEntry.badgeList(): List<PosterBadge> {
+    val key = badgeKey()
+    badgeCache[key]?.let { return it }
+    val computed = computeBadgeList()
+    // 条数上限只是防「长期运行 + 反复重建库」把 map 撑大：一旦超了就整表丢掉重来，
+    // 反正下一轮会按需重算，正确性不受影响
+    if (badgeCache.size >= BADGE_CACHE_MAX) badgeCache.clear()
+    badgeCache[key] = computed
+    return computed
+}
+
+/**
+ * 缓存 key。
+ *
+ * `fileSig` 只串「文件名 + quality」而不是整份 `MediaFile`：角标只由这两者
+ * （加 tags / 形态）决定，而 `MediaFile` 里还有 durationMs、episodeTitle 之类
+ * 与角标无关、却会被播放与刮削反复改写的字段——把它们算进 key 等于让缓存永远不命中。
+ * `String.hashCode()` 在 Java 里是缓存的，这里不会产生新的字符串分配。
+ */
+private fun LibraryEntry.badgeKey(): BadgeKey {
+    var fileSig = 0
+    for (f in files) {
+        fileSig = fileSig * 31 + f.fileName.hashCode()
+        fileSig = fileSig * 31 + (f.quality?.hashCode() ?: 0)
+    }
+    return BadgeKey(id, files.size, fileSig, tags.hashCode(), effectiveKind)
+}
+
+private data class BadgeKey(
+    val id: String,
+    val fileCount: Int,
+    val fileSig: Int,
+    val tagSig: Int,
+    val kind: MediaKind,
+)
+
+/** 角标缓存：进程内共享，key 见 [badgeKey] */
+private val badgeCache = java.util.concurrent.ConcurrentHashMap<BadgeKey, List<PosterBadge>>()
+
+/** 缓存条数上限：超过就整表清空（见 [badgeList]） */
+private const val BADGE_CACHE_MAX = 4096
+
+private fun LibraryEntry.computeBadgeList(): List<PosterBadge> = buildList {
     val quality = files.mapNotNull { it.quality ?: FilenameParser.qualityOf(it.fileName) }
     if (quality.any { it == "4K" }) add(PosterBadge.UHD)
 

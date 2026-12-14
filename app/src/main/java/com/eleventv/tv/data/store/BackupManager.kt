@@ -122,6 +122,10 @@ class BackupManager(
                 if (parsed.format > FORMAT_VERSION) {
                     return@use InspectResult.Bad("备份格式版本 ${parsed.format} 高于当前支持的 $FORMAT_VERSION，请升级应用")
                 }
+                // 条目名在**预览阶段**就先校验一遍（P1-4）：让用户点「恢复」之前就看到
+                // 「这个包不对」，而不是等覆盖到一半才发现。真正的把关仍在 restore()，
+                // 因为安全检查不能依赖调用方先调过 inspect()。
+                validateNames(parsed.files.map { it.name })?.let { return@use InspectResult.Bad(it) }
                 val problems = mutableListOf<String>()
                 parsed.files.forEach { item ->
                     val e = zip.getEntry(item.name)
@@ -159,6 +163,9 @@ class BackupManager(
         if (inspected !is InspectResult.Ok) {
             return RestoreResult.Failure((inspected as? InspectResult.Bad)?.reason ?: "备份校验失败")
         }
+        // 再校验一次条目名：这是「写文件」的唯一入口，不能指望调用方先调过 inspect()。
+        // 见 validateNames 的注释（P1-4：构造 manifest 里的 "../../x" 可越界写）。
+        validateNames(inspected.names)?.let { return RestoreResult.Failure(it) }
 
         val entries: Map<String, ByteArray> = runCatching {
             ZipFile(file).use { zip ->
@@ -210,6 +217,45 @@ class BackupManager(
     /** 是否存在上次导入失败留下的 `.preimport` 快照 */
     fun hasPendingRollback(): Boolean =
         dataDir.listFiles { f -> f?.name?.endsWith(PRE_IMPORT_SUFFIX) == true }?.isNotEmpty() == true
+
+    /**
+     * 校验 manifest 里的条目名。返回错误文案，`null` = 全部合法。
+     *
+     * ## 为什么必须校验（2.2.9，P1-4）
+     *
+     * [inspect] 原来只校验「条目在 zip 里取得到、大小与 sha256 对得上」，
+     * 从不检查名字本身。而 [restore] 是 `File(dataDir, name)` 直接拼路径再写出去：
+     * 一个 `"../../evil.json"` 或 `"sub/x.json"` 就能把字节写到 `dataDir` 之外
+     * （应用私有的其它文件、乃至外部专属目录里的任何东西）。
+     *
+     * manifest 确实是我们自己导出的，但**恢复入口接受任意 zip**：`backupDir` 是
+     * 外部专属目录，adb 就能往里丢一个构造好的包。破坏的是「只覆盖受管数据文件」
+     * 这个不变量——将来若把 dataDir 换成外部目录，风险只会更大。
+     *
+     * 三道闸：
+     * 1. 必须在 [DATA_FILES] 白名单里（这一条就足以挡住绝大多数构造包）；
+     * 2. 名字里不许出现分隔符与 `..`（快速给出更准确的文案，不依赖 canonicalFile 的行为）；
+     * 3. `canonicalFile` 的父目录必须**正好**是数据目录本身——防止符号链接、
+     *    以及「文件名本身合法但解析后跑出去」这类情况。
+     */
+    private fun validateNames(names: List<String>): String? {
+        val dataRoot = runCatching { dataDir.canonicalFile }.getOrNull()
+            ?: return "数据目录不可用，无法恢复"
+        for (n in names) {
+            if (n !in DATA_FILES) {
+                return "备份包含未知条目「$n」：只接受受管数据文件（${DATA_FILES.joinToString("/")}）"
+            }
+            if (n.contains('/') || n.contains('\\') || n.contains("..")) {
+                return "备份条目名非法「$n」"
+            }
+            val target = runCatching { File(dataDir, n).canonicalFile }.getOrNull()
+                ?: return "备份条目名无法解析「$n」"
+            if (target.parentFile != dataRoot) {
+                return "备份条目「$n」会写到数据目录之外，已拒绝"
+            }
+        }
+        return null
+    }
 
     // ---- 纯函数：manifest 解析（private，单测通过 inspect 间接覆盖） ----
 

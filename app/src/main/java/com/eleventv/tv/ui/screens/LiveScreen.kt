@@ -211,15 +211,26 @@ fun LiveScreen(
         fetchError = false
         if (tab == IptvTab.FAVORITES) return
         refreshing = true
-        refreshJob = scope.launch {
+        // 状态只允许「当前登记的那个 Job」改（2.2.9，P1-2）。
+        //
+        // 原来 try/finally 里的 `refreshing = false` 谁跑都生效：cancel() 只是打标记，
+        // 旧协程要等到下一个挂起点（repo.refreshIptv 内部）才恢复并执行 finally。
+        // 若它在新 Job 已经把 refreshing 置 true 之后才跑 finally，转圈就提前消失；
+        // 旧的 stale / fetchError 同样可能盖掉新结果——切栏目时表现为「明明在拉源却没转圈」，
+        // 或刚拉好的栏目被上一栏的错误状态顶成「刷新失败」。
+        // 判据用 Job 身份而不是代际计数：这里只有一个变量要守，多一个计数器就多一处可能不同步的状态。
+        val job = scope.launch {
             try {
                 val r = repo.refreshIptv(tab)
+                // 已被取消 / 已被新 Job 顶替：本次结果作废，一个状态都别写
+                if (refreshJob !== coroutineContext[Job]) return@launch
                 stale = r.stale
                 fetchError = r.error != 0 && r.channels.isEmpty()
             } finally {
-                refreshing = false
+                if (refreshJob === coroutineContext[Job]) refreshing = false
             }
         }
+        refreshJob = job
     }
 
     LaunchedEffect(tab) {

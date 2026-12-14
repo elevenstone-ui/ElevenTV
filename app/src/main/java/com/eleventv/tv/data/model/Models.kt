@@ -76,6 +76,13 @@ data class TitleSummary(
     val id: String,
     val title: String,
     val subtitle: String? = null,
+    /**
+     * 结构化元信息（年份 / 类型 / 分钟 / 季集数），展示名由 UI 层按资源拼。
+     *
+     * 海报卡副标题不再由数据层拼「166 分钟 / 共 2 季」这种语言相关的文案；
+     * `subtitle` 保留给「文案本就该由调用方定」的场景（系列卡的「N 部」）。
+     */
+    val meta: List<MetaItem> = emptyList(),
     val images: ImageSet = ImageSet(),
     val rating: Double? = null,
     /**
@@ -112,6 +119,8 @@ data class Row(
     val title: String,
     val cardType: CardType = CardType.Poster,
     val items: List<TitleSummary> = emptyList(),
+    /** 类型行带上 [MediaKind]，UI 层按资源翻译行标题；Wide 行与「最近添加」行为 null */
+    val kind: MediaKind? = null,
 )
 
 /**

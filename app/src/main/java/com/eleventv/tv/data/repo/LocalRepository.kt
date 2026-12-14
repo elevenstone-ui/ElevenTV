@@ -50,6 +50,7 @@ import com.eleventv.tv.data.webdav.WebDavStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -58,6 +59,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -162,6 +164,21 @@ class LocalRepository(
     private val scanMutex = Mutex()
     private val scrapeMutex = Mutex()
     private val settingsMutex = Mutex()
+
+    /**
+     * 保护 [_servers] 的「读 → 改 → 写回 → 落盘」整段（2.2.9 新增）。
+     *
+     * `saveServer` / `deleteServer` / `markServersScanned` 三者都是这个形状，而它们
+     * 会被不同协程触发：扫描收尾打时间戳（`markServersScanned`）与用户在设置页
+     * 「保存服务器」/「删除服务器」完全可能同时发生。后写者整份覆盖前者，于是
+     * 「新加的服务器不见了」或「lastScanAt 丢了」——用户只能看到「刚加的 NAS 又没了」。
+     * 设置那边早就有 [settingsMutex] 兜住同一类问题，服务器列表一直漏着。
+     *
+     * 用 [Mutex] 而不是 `_servers.update {}`：这三处都是「改完还要按同一份新值落盘」，
+     * 只做 CAS 会让「谁去写盘、写哪一份」变得不确定。持有锁期间做 IO 与
+     * [updateSettings] 的做法一致，且服务器列表变更频率极低。
+     */
+    private val serversMutex = Mutex()
 
     /** 两个文件的落盘闸门：同一份文件永远只有一个协程在写，旧快照不会覆盖新快照 */
     private val libraryGate = SaveGate()
@@ -454,11 +471,13 @@ class LocalRepository(
         }
 
     override suspend fun saveServer(server: SmbServer) = withContext(Dispatchers.IO) {
-        val list = _servers.value.filterNot { it.id == server.id } + server
-        _servers.value = list.sortedBy { it.name }
-        // 用户重新保存过该服务器（通常就是来重填密码的），原密文可以安全替换
-        passwordNeedsRefill -= server.id
-        persistServers()
+        serversMutex.withLock {
+            val list = _servers.value.filterNot { it.id == server.id } + server
+            _servers.value = list.sortedBy { it.name }
+            // 用户重新保存过该服务器（通常就是来重填密码的），原密文可以安全替换
+            passwordNeedsRefill -= server.id
+            persistServers()
+        }
         // 连接参数可能变了，旧连接作废
         pool.invalidate(server.id)
     }
@@ -468,9 +487,13 @@ class LocalRepository(
         libraryStore.backup()
         playbackStore.backup()
         trackPrefStore.backup()
-        passwordNeedsRefill -= id
-        _servers.value = _servers.value.filterNot { it.id == id }
-        persistServers()
+        // 服务器列表的读-改-写整段进锁：扫描收尾的 markServersScanned 可能正在打时间戳，
+        // 两边各自「读旧值、算新值、赋值」会让先写的那个人的改动凭空消失
+        serversMutex.withLock {
+            passwordNeedsRefill -= id
+            _servers.value = _servers.value.filterNot { it.id == id }
+            persistServers()
+        }
 
         // 该服务器的条目一并下架，否则首页会出现点不开的幽灵卡片。
         //
@@ -606,7 +629,12 @@ class LocalRepository(
             // 2) 有目录读失败时做增量合并：这次没见到的旧条目原样留着。
             //    「网络抖一下，库里少一半」和「真的删了几部片」在扫描结果里长得一模一样，
             //    而前者是可恢复的、后者下次干净扫描就能收敛——所以宁可多留一次。
-            val entries = if (result.failedDirs > 0) {
+            //
+            //    2.2.9：层级超限被跳过的目录（skippedDeepDirs）也走这条分支。它们里面的
+            //    片子这次确实没扫到，若照常整表重建，这些条目会凭空从库里消失；
+            //    这与「读失败」的后果一样，只是原因不同（一个是网络，一个是库太深）。
+            //    注意两者的**后续影响**不同：超深不该阻止快照落盘（见下面的写快照分支）。
+            val entries = if (result.failedDirs > 0 || result.skippedDeepDirs > 0) {
                 val seen = fresh.flatMapTo(HashSet()) { e -> e.files.map { it.id } }
                 // fresh.none { it.id == old.id } 是 O(F×P)，换成一次建索引的 O(1) 查找
                 val freshIds = fresh.mapTo(HashSet()) { it.id }
@@ -614,7 +642,11 @@ class LocalRepository(
                     old.id !in freshIds && old.files.none { it.id in seen }
                 }
                 if (kept.isNotEmpty()) {
-                    Log.w(TAG, "${result.failedDirs} 个目录读取失败，保留 ${kept.size} 条上次扫描的条目")
+                    Log.w(
+                        TAG,
+                        "${result.failedDirs} 个目录读取失败、${result.skippedDeepDirs} 个目录层级超限，" +
+                            "保留 ${kept.size} 条上次扫描的条目",
+                    )
                 }
                 (fresh + kept).sortedByDescending { it.addedAt }
             } else {
@@ -628,9 +660,18 @@ class LocalRepository(
 
             libraryStore.backup()
             publishLibrary(mergedEntries)
-            saveLibrary()
+            // 三份落盘各拿一个 Job，置 Done 之前 join 一次（见 saveLibrary 的注释）。
+            // 只 join 自己发起的这三个：remapPlayback / remapTrackPrefs 内部按需触发的
+            // 那几笔走同一个 SaveGate 与同一份最新快照，这里最后这笔一定会把它们覆盖掉，
+            // 版本号闸门保证「磁盘上不会留下更旧的一份」。
+            val saves = ArrayList<Job>(3)
+            saves += saveLibrary()
             remapPlayback(mergedEntries)
             remapTrackPrefs(mergedEntries)
+            saves += savePlayback()
+            saves += saveTrackPrefs()
+            // 代价是几十毫秒；换来「Done 即已持久化」，杀进程不再丢整表重建的结果
+            saves.joinAll()
 
             val scraped = mergedEntries.count { it.scraped }
             _scanJob.value = JobState(
@@ -644,6 +685,14 @@ class LocalRepository(
                     if (result.failedDirs > 0) {
                         append("；${result.failedDirs} 个目录读取失败，结果可能不完整（已保留上次的结果）")
                     }
+                    // 层级超限单独报，且措辞不同：这是「库比 App 能翻的层数深」，不是故障。
+                    // 以前混进上面那句里，库深 >8 的用户每次扫描都看到「结果可能不完整」，
+                    // 真出故障时反而看不出区别。
+                    if (result.skippedDeepDirs > 0) {
+                        append(
+                            "；${result.skippedDeepDirs} 个目录层级超过 8 层已跳过（已保留上次的结果）",
+                        )
+                    }
                     append("，耗时 ${(System.currentTimeMillis() - startedAt) / 1000} 秒")
                 },
                 details = result.failedDirPaths,
@@ -653,6 +702,10 @@ class LocalRepository(
             // 只在「没有目录读取失败」时写：快照代表「此刻的完整目录树」，
             // 一旦有失败目录（网络抖、权限变更），结果不完整，写进去会让下次
             // 误判这些目录「没变」而漏扫新片——宁可让下次全量，不拿残缺快照冒险。
+            //
+            // 2.2.9：层级超限被跳过的目录**不**阻止写快照。它们的子树本来就没被遍历过，
+            // 快照里压根没有那些目录的条目，下次扫描会照旧走到同一层再跳过——
+            // 既不漏扫，也不会把「库太深」这件事固化成「每次全量」。
             if (result.failedDirs == 0) {
                 scanSnapshotStore.write(scanSnapshotSerializer, result.newSnapshot)
             }
@@ -662,7 +715,11 @@ class LocalRepository(
             // 那些「没真正扫到内容」的轮次不该更新这个时间。
             markServersScanned()
 
-            if (_settings.value.autoScrapeAfterScan && entries.isNotEmpty()) {
+            // 判据用 mergedEntries 而不是合并前的 entries（2.2.9）：合并后的列表才是
+            // 真正入库的那份，和上面「扫描完成：N 部」的口径也一致。合并前为空而合并后
+            // 非空虽不可能，但反过来（合并前非空、合并后也非空）只是巧合地一致——
+            // 这里统一成同一份数据，避免以后改归并规则时又出现两个口径。
+            if (_settings.value.autoScrapeAfterScan && mergedEntries.isNotEmpty()) {
                 scrapeAll(force = false)
             }
         } catch (e: CancellationException) {
@@ -686,13 +743,15 @@ class LocalRepository(
      * 写盘复用 [persistServers]（含密码 seal 逻辑），保证和手动保存服务器的路径一致。
      */
     private suspend fun markServersScanned() = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val marked = _servers.value.map { server ->
-            if (server.enabled && server.lastScanAt != now) server.copy(lastScanAt = now) else server
-        }
-        if (marked != _servers.value) {
-            _servers.value = marked
-            persistServers()
+        serversMutex.withLock {
+            val now = System.currentTimeMillis()
+            val marked = _servers.value.map { server ->
+                if (server.enabled && server.lastScanAt != now) server.copy(lastScanAt = now) else server
+            }
+            if (marked != _servers.value) {
+                _servers.value = marked
+                persistServers()
+            }
         }
     }
 
@@ -1006,15 +1065,21 @@ class LocalRepository(
      * 每次都会起一个独立的写盘任务。若它们各自 `write`，后拿到锁的那个未必是更新的快照
      * ——协程 A 取到 30 条的旧快照、B 取到 55 条的新快照，B 先写、A 后写，磁盘上就只剩
      * 30 条。用户看到的现象是「刮了一晚上，重启少一半海报」。
+     *
+     * 2.2.9 起返回 [Job]：调用方**需要**「返回即已存盘」时可以 `join()`。扫描收尾必须这么做
+     * （见 [scan]）——以前这里是 fire-and-forget，`scan()` 不等写盘就把状态置成 Done，
+     * 用户看到「扫描完成」立刻按 Home 杀进程，整表重建的库根本没落盘，
+     * 下次启动回到旧库（而旧库已被 [JsonStore.backup] 覆盖过一次）。
+     * 日常的刮削/进度保存仍然忽略返回值：那些是高频写，等它没有意义（下一笔就补上了）。
      */
-    private fun saveLibrary() {
+    private fun saveLibrary(): Job {
         // 取快照和领版本号必须在同一个临界区里：先取快照、后领号的话，
         // 中间可能插进另一份更新的快照并拿到更小的号，于是「旧数据带着更大的版本号」
         // 写进去，把新的覆盖掉
         val (entries, version) = synchronized(saveLock) {
             _library.value.entries to libraryGate.next()
         }
-        scope.launch(Dispatchers.IO) {
+        return scope.launch(Dispatchers.IO) {
             // 返回 false 只代表「这次真的写失败了」，磁盘上仍是旧内容；版本号没推进，
             // 下一次任意保存都会把最新整份快照补上。这里留痕，便于从日志看出重启回退的根因。
             val ok = libraryGate.write(version) { libraryStore.write(entriesSerializer, entries) }
@@ -1022,21 +1087,21 @@ class LocalRepository(
         }
     }
 
-    private fun savePlayback() {
+    private fun savePlayback(): Job {
         val (list, version) = synchronized(saveLock) {
             _playback.value to playbackGate.next()
         }
-        scope.launch(Dispatchers.IO) {
+        return scope.launch(Dispatchers.IO) {
             val ok = playbackGate.write(version) { playbackStore.write(playbackSerializer, list) }
             if (!ok) Log.w(TAG, "播放记录落盘失败（版本 $version），下次保存会重试")
         }
     }
 
-    private fun saveTrackPrefs() {
+    private fun saveTrackPrefs(): Job {
         val (list, version) = synchronized(saveLock) {
             _trackPrefs.value to trackPrefGate.next()
         }
-        scope.launch(Dispatchers.IO) {
+        return scope.launch(Dispatchers.IO) {
             val ok = trackPrefGate.write(version) { trackPrefStore.write(trackPrefSerializer, list) }
             if (!ok) Log.w(TAG, "音轨偏好落盘失败（版本 $version），下次保存会重试")
         }
@@ -1089,6 +1154,7 @@ class LocalRepository(
                     title = kind.label,
                     cardType = CardType.Poster,
                     items = items,
+                    kind = kind,
                 )
             }
         }
@@ -1206,25 +1272,16 @@ class LocalRepository(
         // 否则续播与「继续播放」行对这类片源完全失效。
         // PlaybackRecord.progress / finished 已按 duration<=0 兜底为 0 / false。
         if (positionMs <= 0L) return
-        val clampedPosition = if (durationMs > 0L) positionMs.coerceAtMost(durationMs) else positionMs
-        val progress = if (durationMs > 0L) {
-            clampedPosition.toFloat() / durationMs
-        } else {
-            0f
+        val now = System.currentTimeMillis()
+        // 必须是 update{}（CAS 循环）而不是 `_playback.value = f(_playback.value)`：
+        // 本方法既被播放器 ticker（主线程）调，也被 onPause / 退出（可能另一线程）调，
+        // `remapPlayback` 还会在 IO 协程里整份写 _playback。两次并发「读-改-写」会互相覆盖，
+        // 丢掉其中一条记录（甚至丢掉 watchedFiles 的累积）。
+        // 同文件的 toggleLiveFavorite 早就改成了 CAS，这里一直漏着。
+        // 变换体抽成 [playbackWithProgress] 纯函数，便于单测钉住「并发写不丢记录」。
+        _playback.update { current ->
+            playbackWithProgress(current, entryId, file, positionMs, durationMs, now)
         }
-        // 「看过哪些集」要累积：这条记录本身只存最后播放的那一个文件，
-        // 不累积的话换集之后上一集的「已观看」标记就没了
-        val previousWatched = _playback.value.firstOrNull { it.entryId == entryId }?.watchedFiles.orEmpty()
-        val record = PlaybackRecord(
-            entryId = entryId,
-            fileId = file.id,
-            positionMs = clampedPosition,
-            durationMs = durationMs,
-            updatedAt = System.currentTimeMillis(),
-            watchedFiles = PlaybackRecord.mergeWatched(previousWatched, file.id, progress),
-        )
-        val next = _playback.value.filterNot { it.entryId == entryId } + record
-        _playback.value = next
         savePlayback()
     }
 
@@ -1232,7 +1289,8 @@ class LocalRepository(
         _trackPrefs.value.lastOrNull { it.fileId == fileId }
 
     override fun saveTrackPref(fileId: String, audioLabel: String?, subtitleLabel: String?, subtitleOff: Boolean) {
-        // 同一文件只留一条：新的选择直接覆盖旧的
+        // 同一文件只留一条：新的选择直接覆盖旧的。
+        // 同样走 update{}：音轨/字幕选择会在切轨时连发几次，读-改-写会互相覆盖。
         val pref = TrackPref(
             fileId = fileId,
             audioLabel = audioLabel,
@@ -1240,7 +1298,7 @@ class LocalRepository(
             subtitleOff = subtitleOff,
             updatedAt = System.currentTimeMillis(),
         )
-        _trackPrefs.value = _trackPrefs.value.filterNot { it.fileId == fileId } + pref
+        _trackPrefs.update { current -> current.filterNot { it.fileId == fileId } + pref }
         saveTrackPrefs()
     }
 
@@ -1495,3 +1553,51 @@ private fun String.trailingNumber(): Int {
 }
 
 private val TRAILING_NUMBER_REGEX = Regex("\\d+$")
+
+/**
+ * 「把一次播放进度合并进播放记录列表」的纯函数——[LocalRepository.saveProgress] 里
+ * `_playback.update { }` 的变换体。
+ *
+ * ## 为什么抽出来
+ *
+ * 这个变换有两条容易写错的约束，都只能在并发下才暴露：
+ * 1. `previousWatched` 与返回值必须**取自同一份快照**。原实现读了两次
+ *    `_playback.value`（先取 watchedFiles、再 filterNot 拼新列表），两次之间若有
+ *    并发写（换集、另一路 saveProgress、remapPlayback），累积的「已看」就丢了；
+ * 2. 整体必须是 `update {}` 的 CAS 循环，不能 `value = f(value)`。
+ *
+ * 抽成纯函数后，单测可以直接用多个线程对同一个 `MutableStateFlow` 跑 `update`，
+ * 断言「N 条不同条目的进度并发写入后一条都不少」——这正是 P1-1 要钉住的行为。
+ *
+ * @param current 变换前的整份播放记录（由 `update` 传入，调用方不得再读第二遍 StateFlow）
+ * @param now 记录时间戳，由调用方传入而不是在这里取：便于单测断言
+ */
+internal fun playbackWithProgress(
+    current: List<PlaybackRecord>,
+    entryId: String,
+    file: MediaFile,
+    positionMs: Long,
+    durationMs: Long,
+    now: Long,
+): List<PlaybackRecord> {
+    val clampedPosition = if (durationMs > 0L) positionMs.coerceAtMost(durationMs) else positionMs
+    val progress = if (durationMs > 0L) {
+        clampedPosition.toFloat() / durationMs
+    } else {
+        0f
+    }
+    // 「看过哪些集」要累积：这条记录本身只存最后播放的那一个文件，
+    // 不累积的话换集之后上一集的「已观看」标记就没了
+    val previousWatched = current.firstOrNull { it.entryId == entryId }?.watchedFiles.orEmpty()
+    val record = PlaybackRecord(
+        entryId = entryId,
+        fileId = file.id,
+        positionMs = clampedPosition,
+        durationMs = durationMs,
+        updatedAt = now,
+        watchedFiles = PlaybackRecord.mergeWatched(previousWatched, file.id, progress),
+    )
+    // 同一条目只留最新那条记录（filterNot + 追加 = 「替换或插入」），
+    // 其它条目的记录原样保留——这正是并发下最容易被整体覆盖掉的部分
+    return current.filterNot { it.entryId == entryId } + record
+}

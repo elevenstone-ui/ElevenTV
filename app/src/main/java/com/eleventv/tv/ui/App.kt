@@ -427,6 +427,11 @@ fun AppRoot(
      *
      * 两者都由真实媒体库推导（[HomeFeed]），不放在仓储里：它们只在首页出现，
      * 且不涉及扫描、播放或落盘。播放记录先建索引，避免每条目录都线性查找一遍。
+     *
+     * 2.2.9：下面 browseItems / collectionMovies / collectionSeries / franchiseDetailItems
+     * 四处也改用这张表（原来是 `playback.firstOrNull { it.entryId == entry.id }`）。
+     * 500 条目 × 300 条记录 = 每次切页 15 万次比较，而且这段跑在**主线程的组合阶段**；
+     * SearchScreen 早就用索引查了，这里显然是漏改。
      */
     val playbackByEntry = remember(playback) { playback.associateBy { it.entryId } }
     val homeHeroes = remember(library, playbackByEntry) {
@@ -446,7 +451,7 @@ fun AppRoot(
     val browseItems = remember(library, playback, current) {
         (current as? Screen.Browse)?.let { screen ->
             repo.titlesOf(screen.kind).map { entry ->
-                entry.toSummary(playback.firstOrNull { it.entryId == entry.id })
+                entry.toSummary(playbackByEntry[entry.id])
             }
         }.orEmpty()
     }
@@ -456,14 +461,14 @@ fun AppRoot(
     val collectionMovies = remember(library, playback, collection) {
         collection?.let { filter ->
             repo.titlesOfCollection(filter, moviesOnly = true).map { entry ->
-                entry.toSummary(playback.firstOrNull { it.entryId == entry.id })
+                entry.toSummary(playbackByEntry[entry.id])
             }
         }.orEmpty()
     }
     val collectionSeries = remember(library, playback, collection) {
         collection?.let { filter ->
             repo.titlesOfCollection(filter, moviesOnly = false).map { entry ->
-                entry.toSummary(playback.firstOrNull { it.entryId == entry.id })
+                entry.toSummary(playbackByEntry[entry.id])
             }
         }.orEmpty()
     }
@@ -474,7 +479,7 @@ fun AppRoot(
     val franchiseDetailItems = remember(library, playback, franchiseDetail) {
         franchiseDetail?.let { screen ->
             repo.titlesOfFranchise(screen.name).map { entry ->
-                entry.toSummary(playback.firstOrNull { it.entryId == entry.id })
+                entry.toSummary(playbackByEntry[entry.id])
             }
         }.orEmpty()
     }

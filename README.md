@@ -4,16 +4,74 @@
 
 ## 当前版本
 
-- **2.2.8-webdav**（versionCode 113）
+- **2.2.9-webdav**（versionCode 114）
 - 交付文件：
-  - `ElevenTV-2.2.8-webdav-debug.apk` — 可安装的 debug 包（`-debug` 后缀由构建自动追加，用于和同号 release 包区分）
-  - `ElevenTV-2.0-src-fixed.zip` — 完整源码与构建配置（不含审查记录）
+  - `ElevenTV-2.2.9-webdav-debug.apk` — 可安装的 debug 包（`-debug` 后缀由构建自动追加，用于和同号 release 包区分）
+  - `ElevenTV-2.0-src-2.2.9.zip` — 完整源码与构建配置（不含审查记录）
 
 > 每次升版都要同步更新本文件的版本号、交付文件名与新增功能，别让 README 落到代码后面。
 
 ## 功能
 
-### 2.2.8（本版改动）
+### 2.2.9（本版改动）
+
+本版是**缺陷修复版**，按《ElevenTV-2.2.8-源码审查报告》逐条落地：4 个 P0 全部修复（其中 1 个为部分修复，见「已知遗留」）、13 个 P1 全部修复、P2 取其中影响正确性、资源占用与共享可变状态的 10 条。用户可见的变化有两处（海报卡副标题与首页类型行标题随语言切换，见文末）。
+
+**P0（会导致崩溃 / 数据回退 / 播放行为错误）**
+
+- **合并后的条目 id 撞车导致海报墙整页崩溃**（`Scanner.kt`）：`mergeEntries` 的分组键带区分因子（电影带年份签名、剧集带 tmdbId），但合并后 id 用的是 `stableIdForMerge("merged|" + groupKeyOf(updated))`——`groupKeyOf` 走 `normalizeDisplayName`，把区分因子全抹掉了。《三体》国版(tmdb 111) / 美版(tmdb 222) 各两份拷贝时，两条合并结果算出同一个 id；`indexEntriesById` 静默丢后一条，`LazyColumn(key = { it.id })` 直接抛 `Key "..." was already used`。现在 id 由**分组键**派生，与分组判同的口径永远一致（同组必同 id、异组必异 id）。
+- **一次瞬时 IO 错误就把用户数据回退到几小时前**（`JsonStore.kt`）：原来 `runCatching { file.readText() }.getOrNull()` 把「读盘抛异常」和「读到空内容」压成同一个 `null`，接着 `quarantine()` 用 `renameTo` 把**唯一的好文件**挪走，再用 `.bak` 顶上去并原子回写。存储抖动、EBUSY、外置存储掉线都等于「服务器配置 / 播放记录 / 刮削结果静默回退」，用户只看到「库变小了」。现在读失败**一个字节都不动磁盘**，只返回 fallback 等下次读成功；只有「确实读到了但内容为空/解析不了」才算损坏。
+- **SMB 断线被当成「播完」，自动跳下一集**（`SmbDataSource.kt`）：已知总长、`bytesRemaining > 0` 时，连续读到 0 字节会走 `eof()`，而 `eof()` 返回 `C.RESULT_END_OF_INPUT`——对 ExoPlayer 那是「流正常结束」：`STATE_ENDED` → 落盘进度（过 95% 就标记已看）→ 自动连播。NAS 抖动时表现为「看到一半自己跳下一集，上一集还显示已看完」。现在如实抛 `DataSourceException(ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)`，先 `pool.invalidate` 作废这条连接，交给 `onPlayerError` 的重试逻辑。
+- **WebDAV 请求不可取消**（`DavHttp.kt`）：**部分修复**，见下方「已知遗留」。
+
+**P1（并发覆盖 / 状态错乱 / 越界写 / 资源泄漏）**
+
+- **播放进度并发写互相覆盖**（`LocalRepository.kt`）：`saveProgress` 读了两次 `_playback.value`（先取 `watchedFiles`、再 `filterNot` 拼新列表），两次之间若有并发写就丢累积的「已看」；整体又是 `value = f(value)` 而不是 CAS。现在抽出纯函数 `playbackWithProgress` 交给 `_playback.update {}`，`saveTrackPref` 同样改 CAS。
+- **服务器列表读-改-写无锁**（`LocalRepository.kt`）：`saveServer` / `deleteServer` / `markServersScanned` 三处同形状，扫描收尾打时间戳与用户「保存/删除服务器」可能同时发生，后写者整份覆盖前者——「刚加的 NAS 又没了」。新增 `serversMutex` 把整段（含落盘）串起来。
+- **扫描「完成」时库还没落盘**（`LocalRepository.kt`）：`saveLibrary` / `savePlayback` / `saveTrackPrefs` 是 fire-and-forget，`scan()` 不等写盘就把状态置 Done。用户看到「扫描完成」立刻按 Home 杀进程，整表重建的库根本没写进磁盘。三处改为返回 `Job`，扫描收尾 `joinAll()`（代价几十毫秒）。
+- **超深目录被计入「读取失败」**（`Scanner.kt`）：层级超过 `MAX_DEPTH` 的目录 `return listOf(path)` 被算进 `failedDirs`，后果是双重的——`failedDirs == 0` 是「写不写增量快照」的闸门，于是库深超过 8 层时**快照永远不写**（增量扫描形同关闭，每次全量）；同时任务栏**永远**报「N 个目录读取失败，结果可能不完整」，真故障被噪声盖住。现在拆成 `skippedDeepDirs`：文案照样说、上一轮条目照样保留，但不阻止快照落盘。
+- **备份恢复可越界写**（`BackupManager.kt`）：`restore` 是 `File(dataDir, name)` 直接拼路径，manifest 里一个 `"../../evil.json"` 就能写到数据目录之外。新增 `validateNames` 三道闸：必须在 `DATA_FILES` 白名单、名字不许含分隔符与 `..`、`canonicalFile` 的父目录必须正好是数据目录本身。`inspect()` 预览阶段也先校验一遍，让用户在点「恢复」之前就看到包不对。
+- **直播刷新状态被旧 Job 复位**（`LiveScreen.kt`）：`cancel()` 只是打标记，旧协程要到下一个挂起点才恢复并执行 `finally { refreshing = false }`；若它在新 Job 已置 `true` 之后才跑，转圈提前消失、旧 `stale` / `fetchError` 还会盖掉新结果。改为按 **Job 身份**判归属：`refreshJob === coroutineContext[Job]` 才允许写状态。
+- **缓冲计时用墙钟**（`PlayerState.kt`）：`stallSince` 用 `System.currentTimeMillis()`，电视盒子 NTP 对时一跳就会把「缓冲了多久」算成负数（永不超时）或暴涨（立刻误报读取超时）。改用 `SystemClock.elapsedRealtime()`。同文件 `HttpIoStats` 早就踩过并修过同一个坑。
+- **响应体上限检查发生在分配之后**（`DavHttp.kt`）：先 `resp.body?.bytes()` 整个读进内存、再判 `bytes.size > MAX_BODY_BYTES`，而那个常量的注释恰恰写着「不至于在低端盒子 OOM」。改为 `readBounded`：先看 `Content-Length`，再 `source.request(MAX + 1)` 按缓冲判定，全程不会因服务端谎报长度而无限吃内存。
+- **`callTimeout` 过长**（`DavHttp.kt`）：从 `connect + read*4`（10s + 120s = **130 秒**）收到 `connect + read`（40 秒）。一个假活目录原来能把整次扫描按住两分多钟，`list()` 还会再重试一次。
+- **`.corrupt` 现场文件只增不减**（`JsonStore.kt`）：每次损坏留一份，几 MB 的 JSON 攒上几十份，在 8GB 的盒子上是实打实的空间泄漏。现在只保留最近 3 份（时间戳定长，按名字倒序即按时间倒序）。`delete()` 同时清掉 `.bak`，不再留孤儿备份。
+- **SMB 重连的句柄泄漏**（`SmbDataSource.kt`）：`read()` 侧 `reattach()` 新开的句柄在落库前不判 `close()` 是否已经跑过，竞态下这个新句柄再无引用——`openHandles` 计数不归零 → 连接被池判 busy → **永不回收**，NAS 侧看到常驻会话。新增 `@Volatile closed` 标记，`close()` 先立标记再关句柄。
+- **`known.groupBy { it.parsed.year!! }`**（`Scanner.kt`）：`!!` 只在运行期兜底，编译期看不见 `known` 上的 filter 保证。改成 `mapNotNull` 把判空写进数据流，编译器能跟着收窄。
+- **`autoScrapeAfterScan` 判据口径不一**（`LocalRepository.kt`）：用的是合并前的 `entries`，与「扫描完成：N 部」的 `mergedEntries` 是两个口径。统一成 `mergedEntries`。
+
+**P2（重复计算 / 无谓分配 / 共享可变状态，取 10 条）**
+
+- `FilenameParser` 的 5 条正则（年份 / 分辨率 / SxxExx / EP 标记 / 裸数字）从函数体提到文件级常量——`episodeNumbersInName` 被 `numericEpisodeDirs` 对**每个文件**调一次，5000 文件的库就是 2.5 万次正则编译（约 0.3–1.2 秒纯浪费）。
+- `SmbClient` 目录排序的 `compareBy({ it.name.lowercase() })` 改成 `thenBy(String.CASE_INSENSITIVE_ORDER)`——selector 在每次比较时都调用，1000 项的目录约 1 万次 `lowercase()`（每次一个新字符串）。
+- `Mappers.badgeList()` 加记忆化：以 `(id, 文件数, 文件名+quality 哈希, tags, effectiveKind)` 为 key 缓存结果（key 覆盖了 `computeBadgeList` 的全部输入），超过上限整表清空。
+- `App.kt` 的 `browseItems` / `collectionMovies` / `collectionSeries` / `franchiseDetailItems` 四处改用已建的 `playbackByEntry` 索引，不再 `playback.firstOrNull { it.entryId == entry.id }`——500 条目 × 300 条记录 = 每次切页 15 万次比较，而且跑在主线程的组合阶段。
+- `LibraryFilters` 的 `Collator.getInstance(Locale.CHINA)` 改 `ThreadLocal` 复用：每次改筛选条件都要装载一次中文排序规则表。用 ThreadLocal 而不是单例是因为 `Collator` 不是线程安全的。
+- `WebDavStorage` 的 `SimpleDateFormat` 同样改 `ThreadLocal` 复用（原来每个响应头都要新建 3 个 formatter）。
+- `SecretBox` 修 `enc1:` 前缀的边界：`seal` 对「本身以 `enc1:` 开头的明文」原样返回，读回时却被当密文解，Base64 解不开就判「Keystore 被重置」——密码永久丢失。现在多一道判据：有前缀但明显不是合法密文（Base64 解不开，或长度不够 IV + GCM tag）时按明文返回。
+- `ScrapeSources` / `Scraper` 的 `lastErrorText` 从「共享可变字段 + 事后读」改成 `TmdbOutcome` / `DetailOutcome` 随返回值带出：并发刮削时 A 的请求会把 B 读到的错误原因覆盖掉，诊断文案指向错误的片子。
+- `SearchMatcher.charInitial` 删掉 `isLetterOrDigit` 分支——两个分支返回的是同一个 `ch.toString()`，纯死代码。
+- `Scanner` 按年分簇改为单次遍历（`mapNotNull` + `groupBy`），并把 `!!` 换成编译期可收窄的写法。
+
+**本版另外顺手做完的一块（属 2.2.8「仍待迁移」清单）**
+
+`MetaItem` 从 `ui/HomeFeed.kt` 下沉到 `data/model/MetaItem.kt`（数据层也要产出它了，留在 ui 包里会形成 data → ui 的反向依赖），新增 `MetaItem.Season`；`Mappers.subtitleText(): String` 改为 `subtitleMeta(): List<MetaItem>`，海报卡副标题不再由数据层拼中文。配套新增 3 条资源键（`meta_season_fmt` / `meta_seasons_episodes_fmt` / `meta_season_episodes_fmt`）三语齐备。**这是本版第一处用户可见变化**：英文 / 繁中界面下，海报卡副标题从「2024 · 166 分钟」「共 2 季 · 12 集」变成 `2024 · 166 min`、`2 seasons · 12 episodes`。
+
+**第二处用户可见变化——首页类型行标题本地化**：`Row` 新增 `val kind: MediaKind? = null`，类型行由 `LocalRepository` 带上对应 `MediaKind`（「最近添加」与横版「继续播放」行为 null）；`HomeScreen` 对 `kind != null` 的行按 `stringResource(kind.labelRes)` 重取资源、替换 `row.title` 后再传给 `TvRowSection`（`data/repo/LocalRepository.kt` 的 `Row(title = ...)` 构造处补 `kind = kind`）。此前数据层 `Row.title` 取自中文 `MediaKind.label`，切英文 / 繁中后「电影 / 剧集 / 综艺 / 动画」行标题仍不跟换，现在跟随 `MediaKind.labelRes` 同步切换。
+
+**验证**：`./gradlew clean :app:compileDebugKotlin :app:testDebugUnitTest :app:assembleDebug` 全绿，单测 **427 / 0 / 0 跳过**（2.2.8 为 411，本版新增 16 条回归用例，均能在旧代码上复现失败）：
+
+- `ScannerMergeTest` +3：同名不同 tmdbId 两部剧各带两份拷贝合并后 id 互不相同；同名同年份不同拷贝的电影合并后 id 与其他电影不同；合并后 id 稳定（同一批输入重复调用结果一致）。
+- `JsonStoreTest`（新建，5 条）：读盘抛异常时保留主文件、不产生 `.corrupt`、返回 fallback；读盘抛异常时不会用旧 `.bak` 覆盖主文件；正常读取照旧；文件不存在时返回 fallback 且不创建文件；`delete` 一并删掉 `.bak`。
+- `PlaybackProgressTest`（新建，6 条）：并发写入不同条目的进度后一条都不丢；同一条目重复写入只留最新一条；`watchedFiles` 在同一份快照里累积、换集不丢上一集；其它条目的记录不受影响；位置超出时长时按时长截断；时长为 0 时仍保存位置但不算进度。
+- `BackupManagerTest` +2：manifest 里带 `../` 的条目被拒绝；未知条目名被拒绝。
+
+**已知遗留（本版未修，已在代码里注明原因）**
+
+- **WebDAV 请求仍是阻塞 `execute()`**（`DavHttp.exchange`）：协程取消中断不了它。正确解法是 `enqueue + suspendCancellableCoroutine + invokeOnCancellation { call.cancel() }`，但那会把 `exchange` 变成 `suspend`，顺着 `RemoteStorage.list` → `SmbStorage.list` → `Scanner.walk/walkRoots` 一路传染，而 `Scanner` 的遍历跑在 `SmbPool.with { }` 这个**阻塞 + synchronized** 的回调里（`SmbDataSource` 也从 ExoPlayer 的阻塞回调里调它）。要么把连接池整个改成挂起，要么给 SMB 另开一条挂起通道——那是重构而不是修 bug。已做的收敛是 `callTimeout` 降到 40s（见上），「停止扫描」最坏等待从两分多钟降到几十秒；残留风险是取消后仍会占住一个 IO 线程直到本次请求自己结束（上限 40s，`list()` 重试则最坏 80s）。
+- **数据层面向用户的提示文案仍硬编码中文**（`LocalRepository` / `SmbClient` / `WebDavStorage` / `BackupManager` / `Diagnostics`），即 2.2.8 里记的「下一批」。本版是缺陷修复版，未扩大改动面。
+
+### 2.2.8
 
 - **导航菜单进资源**：`NavItem` 由 `label: String` 改成 `labelRes: Int`，九个菜单项（首页 / 电影 / 剧集 / 动漫 / 综艺 / 系列 / 直播 / 搜索 / 设置）随界面语言切换。`DefaultNavItems` 是顶层 val，没法在定义处调 `stringResource`，所以只存资源 id、由 `NavTab` 解析。
 - **首页主视觉元信息不再由纯函数产语言**：新增 `sealed interface MetaItem`（`Text` / `Kind` / `Minutes` / `Seasons` / `Episodes`），`HomeFeed.metaOf` 只返回「有哪些项、数值多少」，`HeroBanner` 按资源拼成「2023 · 剧集 · 共 2 季」。此前 `metaOf` 直接读数据层中文 `MediaKind.label` 并写死「N 分钟 / 共 N 季」，切英文后主视觉仍是中文。

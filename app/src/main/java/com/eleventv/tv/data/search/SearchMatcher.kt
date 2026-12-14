@@ -133,9 +133,13 @@ fun decadeChoices(entries: List<LibraryEntry>): List<Int> {
  * 这里给个纯函数默认实现：拉丁字母/数字取自身小写，其余（汉字等）原样保留。
  * 纯函数版对汉字无法转拼音，所以设备上必须换成 [IcuCharInitial] 才有意义。
  */
-fun charInitial(ch: Char): String = when {
-    ch.isLetterOrDigit() -> ch.toString()
-    else -> ch.toString()
+fun charInitial(ch: Char): String {
+    // 纯函数版**不做任何转换**：字母数字取自身，其余（汉字等）原样保留。
+    // 2.2.9 删掉了原来的 when 分支——`isLetterOrDigit() -> ch.toString()` 与
+    // `else -> ch.toString()` 两条返回值完全相同，是死分支（P2-8）。
+    // 这不是「漏了大小写转换」：转换由设备侧的 [IcuCharInitial] 负责（见其注释），
+    // 这个纯函数只作为单测与降级用的默认实现。
+    return ch.toString()
 }
 
 /** 标题的首字母串：逐字取首字母并拼接，便于「SMTS」匹配「三体」(san ti san?) 之类的输入。 */
