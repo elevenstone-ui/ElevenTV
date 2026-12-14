@@ -34,6 +34,7 @@ import com.eleventv.tv.R
 import kotlinx.coroutines.launch
 import com.eleventv.tv.data.model.CardType
 import com.eleventv.tv.data.model.JobState
+import com.eleventv.tv.ui.resolve
 import com.eleventv.tv.data.model.JobStatus
 import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.Row
@@ -289,7 +290,7 @@ fun HomeScreen(
                     stringResource(R.string.home_empty_title)
                 },
                 description = buildString {
-                    val base = scanning.error ?: emptyScanDesc
+                    val base = scanning.error?.resolve() ?: emptyScanDesc
                     append(base)
                     // 失败目录路径清单：让「N 个目录读取失败」能落到具体哪条路径
                     if (scanning.details.isNotEmpty()) {
@@ -414,7 +415,7 @@ private fun ScanProgressView(job: JobState, onStopScan: () -> Unit) {
             TvText(stringResource(R.string.home_scanning_title), style = T.PageTitle, color = C.Text1)
             VSpace(D.Md)
             TvText(
-                text = job.message.ifBlank { connecting },
+                text = job.message.resolve().ifBlank { connecting },
                 style = T.Body2,
                 color = C.Text2,
                 maxLines = 1,
@@ -481,7 +482,7 @@ private fun JobBanner(
         )
         TvText(
             text = buildString {
-                append(active.message.ifBlank { preparing })
+                append(active.message.resolve().ifBlank { preparing })
                 if (active.total > 0) append(progressSep).append("${active.current}/${active.total}")
             },
             style = T.Caption,

@@ -34,6 +34,9 @@ import com.eleventv.tv.R
 import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.Decoder
 import com.eleventv.tv.data.model.JobState
+import com.eleventv.tv.data.model.userText
+import com.eleventv.tv.ui.resolve
+import com.eleventv.tv.ui.resolveWith
 import com.eleventv.tv.data.model.JobStatus
 import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.MediaRoot
@@ -164,7 +167,7 @@ fun JobLine(job: JobState, label: String, color: androidx.compose.ui.graphics.Co
                         // 以前无条件拼 `/${job.total}`，电视上会显示「扫描 2300/0」。
                         if (job.total > 0) append(" ${job.current}/${job.total}") else append(" ").append(filesText)
                     }
-                    val detail = job.error ?: job.message
+                    val detail = (job.error ?: job.message).resolve()
                     if (detail.isNotBlank()) append("　").append(detail)
                 },
                 style = T.Caption,
@@ -426,6 +429,8 @@ fun ServerEditorDialog(
     val emptyWord = stringResource(R.string.settings_correction_empty)
     val joinSep = stringResource(R.string.common_list_sep)
     val pathSep = stringResource(R.string.common_enum_sep)
+    // 测试结果在协程里组装，拿不到组合上下文：先取当前语言的 Resources
+    val res = LocalResources.current
 
     // 多目录的类型映射在引导页完成；弹窗里只维护路径的快速编辑，
     // 路径没变的目录保留原有类型
@@ -510,7 +515,7 @@ fun ServerEditorDialog(
                             val draft = build()
                             val r = onTest(draft)
                             testing = false
-                            error = r.exceptionOrNull()?.message
+                            error = r.exceptionOrNull()?.let { it.userText()?.resolveWith(res) ?: it.message }
                             // 保存的是**测通的那份**，不是手里这份草稿：WebDAV 会在 404 时
                             // 自动把路径大小写改成服务器实际写法，存草稿等于白测。
                             r.onSuccess { ok ->

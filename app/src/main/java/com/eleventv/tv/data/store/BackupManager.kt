@@ -1,5 +1,8 @@
 package com.eleventv.tv.data.store
 
+import com.eleventv.tv.data.model.AppText
+import com.eleventv.tv.data.model.TextId
+import com.eleventv.tv.data.model.text
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -96,11 +99,11 @@ class BackupManager(
             }
             if (!tmp.renameTo(out)) {
                 out.delete()
-                if (!tmp.renameTo(out)) error("备份文件重命名失败")
+                if (!tmp.renameTo(out)) throw BackupFailure(text(TextId.BACKUP_RENAME_FAILED))
             }
         }.onFailure {
             tmp.delete()
-            return ExportResult.Failure(it.message ?: "导出失败")
+            return ExportResult.Failure(it.asText(TextId.BACKUP_EXPORT_FAILED))
         }
         return ExportResult.Success(name, out.length(), present.size)
     }
@@ -111,44 +114,46 @@ class BackupManager(
      */
     fun inspect(name: String): InspectResult {
         val file = backupPath(name)
-        if (!file.exists()) return InspectResult.Bad("备份文件不存在")
+        if (!file.exists()) return InspectResult.Bad(text(TextId.BACKUP_NOT_FOUND))
         return runCatching {
             ZipFile(file).use { zip ->
                 val manifestEntry = zip.getEntry(MANIFEST)
-                    ?: return@use InspectResult.Bad("缺少 $MANIFEST，不是 ElevenTV 备份")
+                    ?: return@use InspectResult.Bad(text(TextId.BACKUP_NO_MANIFEST, MANIFEST))
                 val text = zip.getInputStream(manifestEntry).readBytes().toString(Charsets.UTF_8)
                 val parsed = parseManifest(text)
-                    ?: return@use InspectResult.Bad("备份清单损坏，无法读取")
+                    ?: return@use InspectResult.Bad(text(TextId.BACKUP_MANIFEST_CORRUPT))
                 if (parsed.format > FORMAT_VERSION) {
-                    return@use InspectResult.Bad("备份格式版本 ${parsed.format} 高于当前支持的 $FORMAT_VERSION，请升级应用")
+                    return@use InspectResult.Bad(
+                        text(TextId.BACKUP_FORMAT_NEWER, parsed.format, FORMAT_VERSION),
+                    )
                 }
                 // 条目名在**预览阶段**就先校验一遍（P1-4）：让用户点「恢复」之前就看到
                 // 「这个包不对」，而不是等覆盖到一半才发现。真正的把关仍在 restore()，
                 // 因为安全检查不能依赖调用方先调过 inspect()。
                 validateNames(parsed.files.map { it.name })?.let { return@use InspectResult.Bad(it) }
-                val problems = mutableListOf<String>()
+                val problems = mutableListOf<AppText>()
                 parsed.files.forEach { item ->
                     val e = zip.getEntry(item.name)
                     if (e == null) {
-                        problems += "缺少 ${item.name}"
+                        problems += text(TextId.BACKUP_MISSING_ITEM, item.name)
                         return@forEach
                     }
                     zip.getInputStream(e).use { input ->
                         val bytes = input.readBytes()
                         if (bytes.size.toLong() != item.size) {
-                            problems += "${item.name} 大小不符"
+                            problems += text(TextId.BACKUP_SIZE_MISMATCH, item.name)
                         } else if (sha256(bytes) != item.sha256) {
-                            problems += "${item.name} 校验和不符（文件可能损坏）"
+                            problems += text(TextId.BACKUP_SHA_MISMATCH, item.name)
                         }
                     }
                 }
                 if (problems.isNotEmpty()) {
-                    InspectResult.Bad(problems.joinToString("；"))
+                    InspectResult.Bad(AppText.Join(problems, TextId.SENTENCE_SEP))
                 } else {
                     InspectResult.Ok(parsed.created, parsed.files.map { it.name })
                 }
             }
-        }.getOrElse { InspectResult.Bad(it.message ?: "备份读取失败") }
+        }.getOrElse { InspectResult.Bad(it.asText(TextId.BACKUP_READ_FAILED)) }
     }
 
     /**
@@ -157,11 +162,13 @@ class BackupManager(
      */
     fun restore(name: String): RestoreResult {
         val file = backupPath(name)
-        if (!file.exists()) return RestoreResult.Failure("备份文件不存在")
+        if (!file.exists()) return RestoreResult.Failure(text(TextId.BACKUP_NOT_FOUND))
 
         val inspected = inspect(name)
         if (inspected !is InspectResult.Ok) {
-            return RestoreResult.Failure((inspected as? InspectResult.Bad)?.reason ?: "备份校验失败")
+            return RestoreResult.Failure(
+                (inspected as? InspectResult.Bad)?.reason ?: text(TextId.BACKUP_VERIFY_FAILED),
+            )
         }
         // 再校验一次条目名：这是「写文件」的唯一入口，不能指望调用方先调过 inspect()。
         // 见 validateNames 的注释（P1-4：构造 manifest 里的 "../../x" 可越界写）。
@@ -171,10 +178,10 @@ class BackupManager(
             ZipFile(file).use { zip ->
                 inspected.names.associateWith { n ->
                     zip.getEntry(n)?.let { zip.getInputStream(it).readBytes() }
-                        ?: error("读取 $n 失败")
+                        ?: throw BackupFailure(text(TextId.BACKUP_READ_ITEM_FAILED, n))
                 }
             }
-        }.getOrElse { return RestoreResult.Failure(it.message ?: "备份读取失败") }
+        }.getOrElse { return RestoreResult.Failure(it.asText(TextId.BACKUP_READ_FAILED)) }
 
         dataDir.mkdirs()
         // 只备份"将被覆盖"的文件，且用固定的 .preimport 后缀：断电后下次进来还能认出来
@@ -185,7 +192,7 @@ class BackupManager(
                 if (target.exists()) {
                     val snap = File(dataDir, target.name + PRE_IMPORT_SUFFIX)
                     target.copyTo(snap, overwrite = true)
-                    if (!snap.exists()) error("备份 ${target.name} 失败")
+                    if (!snap.exists()) throw BackupFailure(text(TextId.BACKUP_SNAPSHOT_FAILED, target.name))
                     snapshots += target to snap
                 }
             }
@@ -200,7 +207,7 @@ class BackupManager(
                 }
                 if (!tmp.renameTo(target)) {
                     target.delete()
-                    if (!tmp.renameTo(target)) error("写入 $n 失败")
+                    if (!tmp.renameTo(target)) throw BackupFailure(text(TextId.BACKUP_WRITE_FAILED, n))
                 }
             }
             snapshots.forEach { it.second.delete() }
@@ -210,7 +217,14 @@ class BackupManager(
             val rolled = snapshots.count { (target, snap) ->
                 runCatching { snap.copyTo(target, overwrite = true); snap.delete() }.isSuccess
             }
-            RestoreResult.Failure("${e.message ?: "恢复失败"}；已回滚 $rolled/${snapshots.size} 个文件")
+            RestoreResult.Failure(
+                text(
+                    TextId.BACKUP_RESTORE_FAILED_ROLLED,
+                    e.asText(TextId.BACKUP_RESTORE_FAILED),
+                    rolled,
+                    snapshots.size,
+                ),
+            )
         }
     }
 
@@ -238,20 +252,20 @@ class BackupManager(
      * 3. `canonicalFile` 的父目录必须**正好**是数据目录本身——防止符号链接、
      *    以及「文件名本身合法但解析后跑出去」这类情况。
      */
-    private fun validateNames(names: List<String>): String? {
+    private fun validateNames(names: List<String>): AppText? {
         val dataRoot = runCatching { dataDir.canonicalFile }.getOrNull()
-            ?: return "数据目录不可用，无法恢复"
+            ?: return text(TextId.BACKUP_DIR_UNAVAILABLE)
         for (n in names) {
             if (n !in DATA_FILES) {
-                return "备份包含未知条目「$n」：只接受受管数据文件（${DATA_FILES.joinToString("/")}）"
+                return text(TextId.BACKUP_UNKNOWN_ENTRY, n, DATA_FILES.joinToString("/"))
             }
             if (n.contains('/') || n.contains('\\') || n.contains("..")) {
-                return "备份条目名非法「$n」"
+                return text(TextId.BACKUP_BAD_NAME, n)
             }
             val target = runCatching { File(dataDir, n).canonicalFile }.getOrNull()
-                ?: return "备份条目名无法解析「$n」"
+                ?: return text(TextId.BACKUP_UNPARSABLE_NAME, n)
             if (target.parentFile != dataRoot) {
-                return "备份条目「$n」会写到数据目录之外，已拒绝"
+                return text(TextId.BACKUP_ESCAPE_PATH, n)
             }
         }
         return null
@@ -313,15 +327,28 @@ data class BackupFile(val name: String, val size: Long, val stamp: String)
 sealed interface ExportResult {
     data class Success(val name: String, val size: Long, val fileCount: Int) : ExportResult
     data object Empty : ExportResult
-    data class Failure(val reason: String) : ExportResult
+    data class Failure(val reason: AppText) : ExportResult
 }
 
 sealed interface InspectResult {
     data class Ok(val created: String, val names: List<String>) : InspectResult
-    data class Bad(val reason: String) : InspectResult
+    data class Bad(val reason: AppText) : InspectResult
 }
 
 sealed interface RestoreResult {
     data class Success(val fileCount: Int) : RestoreResult
-    data class Failure(val reason: String) : RestoreResult
+    data class Failure(val reason: AppText) : RestoreResult
+}
+
+/**
+ * 备份流程内部的失败。带上 [AppText] 而不是拼好的中文串，
+ * 这样 `catch` 里能原样交给界面按当前语言渲染（见 [AppText]）。
+ */
+private class BackupFailure(val text: AppText) : Exception()
+
+/** 把 catch 到的异常转成用户可见文案：自己的失败直接取，系统异常带上原文兜底。 */
+private fun Throwable.asText(fallback: TextId): AppText {
+    (this as? BackupFailure)?.let { return it.text }
+    val detail = message?.takeIf { it.isNotBlank() } ?: return text(fallback)
+    return AppText.Join(listOf(text(fallback), AppText.Raw(": $detail")))
 }

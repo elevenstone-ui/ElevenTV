@@ -4,6 +4,9 @@ import android.util.Base64
 import android.util.Log
 import com.eleventv.tv.BuildConfig
 import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.AppText
+import com.eleventv.tv.data.model.TextId
+import com.eleventv.tv.data.model.text
 import com.eleventv.tv.data.model.CastMember
 import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.scrape.Http.arr
@@ -61,7 +64,7 @@ data class EpisodeScrape(
 data class SearchOutcome(
     val hits: List<ScrapeHit>,
     val requestFailed: Boolean,
-    val error: String?,
+    val error: AppText?,
 )
 
 /** 搜索命中的候选 */
@@ -107,9 +110,9 @@ object TmdbSource {
 
     /** 最近一次 TMDB 请求失败的human-readable原因（供任务栏与网络诊断展示） */
     @Volatile
-    private var lastErrorText: String? = null
+    private var lastErrorText: AppText? = null
 
-    fun lastError(): String? = lastErrorText
+    fun lastError(): AppText? = lastErrorText
 
     /**
      * 是否至少有一把可用凭证。
@@ -212,7 +215,7 @@ object TmdbSource {
      * 本文件上面几行（搜索那段）已经论证过同一个问题并改成了局部结果，
      * 详情这条路当时漏了。
      */
-    data class TmdbOutcome(val json: JsonObject?, val error: String?)
+    data class TmdbOutcome(val json: JsonObject?, val error: AppText?)
 
     private suspend fun tmdbGetOutcome(
         path: String,
@@ -221,17 +224,17 @@ object TmdbSource {
     ): TmdbOutcome {
         val all = creds(settings)
         if (all.isEmpty()) {
-            return TmdbOutcome(null, "未配置 TMDB 凭证")
+            return TmdbOutcome(null, text(TextId.TMDB_NO_CRED))
         }
 
         // 连续 429 的退避窗口内直接短路：不发请求，也不消耗配额。
         val until = rateLimitUntil.get()
         if (System.currentTimeMillis() < until) {
             val waitMin = ((until - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1)
-            return TmdbOutcome(null, "TMDB 请求过于频繁（HTTP 429），已退避，约 $waitMin 分钟后自动重试")
+            return TmdbOutcome(null, text(TextId.TMDB_RATE_LIMITED, waitMin))
         }
 
-        var lastReason: String? = null
+        var lastReason: AppText? = null
 
         for (base in BASES) {
             var networkFail = false
@@ -266,13 +269,13 @@ object TmdbSource {
                             // 2xx 但 body 不是 JSON 对象（空响应、被劫持的 HTML 等）也是失败。
                             // 以前只写局部变量 lastReason，直接 return 绕过了末尾的赋值，
                             // 于是失败原因永远为 null，整库刮削只报「检查网络」。
-                            TmdbOutcome(null, "TMDB 返回了无法解析的内容（HTTP $code）")
+                            TmdbOutcome(null, text(TextId.TMDB_BAD_BODY, code))
                         }
                     }
 
                     code == 401 -> {
                         blockedUntil[cred.value] = System.currentTimeMillis() + AUTH_COOLDOWN_MS
-                        lastReason = "TMDB 凭证无效（HTTP 401），已切换备用凭证"
+                        lastReason = text(TextId.TMDB_BAD_CRED)
                     }
 
                     code == 429 -> {
@@ -282,30 +285,29 @@ object TmdbSource {
                         val backoff = arrayOf(60_000L, 120_000L, 480_000L, 1_800_000L)[n - 1]
                         rateLimitUntil.set(System.currentTimeMillis() + backoff)
                         blockedUntil[cred.value] = System.currentTimeMillis() + backoff
-                        lastReason = "TMDB 请求过于频繁（HTTP 429），已退避，" +
-                            "约 ${backoff / 60_000L} 分钟后自动重试"
+                        lastReason = text(TextId.TMDB_RATE_LIMITED, backoff / 60_000L)
                     }
 
                     code == 0 -> {
                         // 网络层失败：换凭证无意义，换下一个域名试试
                         networkFail = true
-                        lastReason = "连不上 TMDB（网络不通），可稍后重试或运行「网络诊断」"
+                        lastReason = text(TextId.TMDB_UNREACHABLE)
                         break
                     }
 
                     else -> {
-                        return TmdbOutcome(null, "TMDB HTTP $code")
+                        return TmdbOutcome(null, text(TextId.TMDB_HTTP, code))
                     }
                 }
             }
 
             // 凭证原因失败（401/429 耗尽）换域名也没用，直接结束；只有网络断才换域名
             if (!networkFail) {
-                return TmdbOutcome(null, lastReason ?: "TMDB 无可用凭证")
+                return TmdbOutcome(null, lastReason ?: text(TextId.TMDB_NO_USABLE_CRED))
             }
         }
 
-        return TmdbOutcome(null, lastReason ?: "TMDB 无可用凭证")
+        return TmdbOutcome(null, lastReason ?: text(TextId.TMDB_NO_USABLE_CRED))
     }
 
     /**
@@ -350,10 +352,10 @@ object TmdbSource {
         return SearchOutcome(swapped.filter { it.strongMatch(query) }, false, null)
     }
 
-    private fun failed(reason: String?): SearchOutcome = SearchOutcome(
+    private fun failed(reason: AppText?): SearchOutcome = SearchOutcome(
         hits = emptyList(),
         requestFailed = true,
-        error = reason ?: "TMDB 请求失败（未拿到响应）",
+        error = reason ?: text(TextId.TMDB_REQUEST_FAILED),
     )
 
     /** 标题强匹配（忽略空格与标点）：仅用于「换端点」这种高风险兜底。 */
@@ -457,7 +459,7 @@ object TmdbSource {
         detailOutcome(hit, kind, settings, seasons).result
 
     /** 一次详情拉取的结果：正文 + **本次**失败原因 */
-    data class DetailOutcome(val result: ScrapeResult?, val error: String?)
+    data class DetailOutcome(val result: ScrapeResult?, val error: AppText?)
 
     suspend fun detailOutcome(
         hit: ScrapeHit,
@@ -589,11 +591,11 @@ object TmdbSource {
         java.net.URLEncoder.encode(this, "UTF-8")
 
     /** 网络诊断用：实发一次 /configuration。成功返回 null，失败返回原因。 */
-    suspend fun probe(settings: AppSettings): String? {
+    suspend fun probe(settings: AppSettings): AppText? {
         // 诊断是单发、无并发，先清掉上一次批量刮削残留的旧原因；
         // 批量路径故意不清空（并发下会把真实失败冲成 null），语义各管各的。
         lastErrorText = null
-        tmdbGet("/configuration", settings = settings) ?: return lastErrorText ?: "请求失败"
+        tmdbGet("/configuration", settings = settings) ?: return lastErrorText ?: text(TextId.TMDB_REQUEST_FAILED)
         return null
     }
 
@@ -608,13 +610,13 @@ object TmdbSource {
      *
      * @return (是否成功拿到命中, 人话结论)
      */
-    suspend fun probeSearch(settings: AppSettings): Pair<Boolean, String> {
+    suspend fun probeSearch(settings: AppSettings): Pair<Boolean, AppText> {
         lastErrorText = null
         val outcome = search("Inception", 2010, MediaKind.MOVIE, settings)
         return when {
-            outcome.requestFailed -> false to (outcome.error ?: "请求失败")
-            outcome.hits.isEmpty() -> false to "请求成功但 0 命中（凭证权限或搜索词问题）"
-            else -> true to "正常（Inception 命中 ${outcome.hits.size} 条）"
+            outcome.requestFailed -> false to (outcome.error ?: text(TextId.TMDB_REQUEST_FAILED))
+            outcome.hits.isEmpty() -> false to text(TextId.TMDB_PROBE_ZERO_HITS)
+            else -> true to text(TextId.TMDB_PROBE_HITS, outcome.hits.size)
         }
     }
 

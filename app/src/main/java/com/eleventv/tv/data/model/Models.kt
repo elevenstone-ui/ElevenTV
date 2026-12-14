@@ -654,10 +654,14 @@ enum class JobStatus { Idle, Running, Done, Failed }
 
 data class JobState(
     val status: JobStatus = JobStatus.Idle,
-    val message: String = "",
+    /**
+     * 进度 / 结果文案。存的是「资源键 + 参数」而不是成品串（见 [AppText]）：
+     * 界面语言一切换，正在显示的这条状态跟着换语言。
+     */
+    val message: AppText = AppText.None,
     val current: Int = 0,
     val total: Int = 0,
-    val error: String? = null,
+    val error: AppText? = null,
     /**
      * 失败目录路径清单（形如「客厅NAS /TV/进击的巨人」）。扫描结果不完整时带回，
      * 让「N 个目录读取失败」不再是句没头没尾的提示——用户能直接知道是哪条路径读不动。

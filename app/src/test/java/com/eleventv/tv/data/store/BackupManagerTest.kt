@@ -1,5 +1,7 @@
 package com.eleventv.tv.data.store
 
+import com.eleventv.tv.data.model.AppText
+import com.eleventv.tv.data.model.TextId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -89,7 +91,10 @@ class BackupManagerTest {
         }
         val result = bm.inspect("eleventv-backup-bad.zip")
         assertTrue(result is InspectResult.Bad)
-        assertTrue((result as InspectResult.Bad).reason.contains("manifest"))
+        assertTrue(
+            "原因应指向缺少清单文件",
+            TextId.BACKUP_NO_MANIFEST in (result as InspectResult.Bad).reason.ids(),
+        )
     }
 
     @Test
@@ -118,7 +123,10 @@ class BackupManagerTest {
 
         val result = bm.inspect(name)
         assertTrue("篡改包应被拒绝", result is InspectResult.Bad)
-        assertTrue((result as InspectResult.Bad).reason.contains("校验和"))
+        assertTrue(
+            "原因应指向校验和不符",
+            TextId.BACKUP_SHA_MISMATCH in (result as InspectResult.Bad).reason.ids(),
+        )
     }
 
     @Test
@@ -139,7 +147,10 @@ class BackupManagerTest {
         }
         val result = bm.inspect(name)
         assertTrue(result is InspectResult.Bad)
-        assertTrue((result as InspectResult.Bad).reason.contains("版本"))
+        assertTrue(
+            "原因应指向备份格式版本过新",
+            TextId.BACKUP_FORMAT_NEWER in (result as InspectResult.Bad).reason.ids(),
+        )
     }
 
     @Test
@@ -179,10 +190,11 @@ class BackupManagerTest {
 
         val inspected = bm.inspect("eleventv-backup-evil.zip")
         assertTrue("预览阶段就该拒绝", inspected is InspectResult.Bad)
-        val reason = (inspected as? InspectResult.Bad)?.reason.orEmpty()
+        val reason = (inspected as? InspectResult.Bad)?.reason
+        val ids = reason?.ids().orEmpty()
         assertTrue(
             "原因应指向非法条目名：$reason",
-            reason.contains("未知条目") || reason.contains("非法"),
+            TextId.BACKUP_UNKNOWN_ENTRY in ids || TextId.BACKUP_BAD_NAME in ids,
         )
 
         val restored = bm.restore("eleventv-backup-evil.zip")
@@ -217,4 +229,18 @@ class BackupManagerTest {
         java.security.MessageDigest.getInstance("SHA-256")
             .digest(text.toByteArray())
             .joinToString("") { "%02x".format(it) }
+
+    /**
+     * 把 [AppText] 里出现的所有 [TextId] 摊平（含嵌套参数与拼接段）。
+     *
+     * 断言用「键」而不是「中文原文」：文案随语言变，键不变；而且这样断言
+     * 不会因为改了措辞就误报。
+     */
+    private fun AppText.ids(): List<TextId> = when (this) {
+        is AppText.Of -> listOf(id) + args.filterIsInstance<AppText>().flatMap { it.ids() }
+        is AppText.Count -> listOf(id) + args.filterIsInstance<AppText>().flatMap { it.ids() }
+        is AppText.Join -> parts.flatMap { it.ids() }
+        is AppText.Raw -> emptyList()
+        AppText.None -> emptyList()
+    }
 }

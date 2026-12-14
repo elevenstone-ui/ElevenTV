@@ -3,12 +3,15 @@ package com.eleventv.tv.data.repo
 import android.util.Log
 import com.eleventv.tv.BuildConfig
 import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.CardType
 import com.eleventv.tv.data.model.JobState
 import com.eleventv.tv.data.model.Franchise
 import com.eleventv.tv.data.model.JobStatus
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.LibrarySnapshot
+import com.eleventv.tv.data.model.TextId
+import com.eleventv.tv.data.model.countText
 import com.eleventv.tv.data.model.indexEntriesById
 import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.MediaKind
@@ -18,6 +21,8 @@ import com.eleventv.tv.data.model.TrackPref
 import com.eleventv.tv.data.model.ThroughputSample
 import com.eleventv.tv.data.model.SmbServer
 import com.eleventv.tv.data.model.StorageProtocol
+import com.eleventv.tv.data.model.text
+import com.eleventv.tv.data.model.userText
 import com.eleventv.tv.data.scan.Scanner
 import com.eleventv.tv.data.scan.ScanSnapshot
 import com.eleventv.tv.data.scan.FilenameParser
@@ -30,7 +35,9 @@ import com.eleventv.tv.data.iptv.LiveProbe
 import com.eleventv.tv.data.iptv.LiveProbeService
 import com.eleventv.tv.data.scrape.Http
 import com.eleventv.tv.data.scrape.ScrapeHit
+import com.eleventv.tv.data.scrape.ScrapeFailure
 import com.eleventv.tv.data.scrape.Scraper
+import com.eleventv.tv.data.scrape.text
 import com.eleventv.tv.data.scrape.TmdbSource
 import com.eleventv.tv.data.util.runCatchingCancellable
 import com.eleventv.tv.data.smb.SmbEntry
@@ -120,7 +127,7 @@ class LocalRepository(
     private val _trackPrefs = MutableStateFlow<List<TrackPref>>(emptyList())
     private val _scanJob = MutableStateFlow(JobState())
     private val _scrapeJob = MutableStateFlow(JobState())
-    private val _scrapeFailures = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val _scrapeFailures = MutableStateFlow<Map<String, ScrapeFailure>>(emptyMap())
     private val _ready = MutableStateFlow(false)
     private val _iptvDomestic = MutableStateFlow<List<LiveChannel>>(emptyList())
     private val _iptvWorld = MutableStateFlow<List<LiveChannel>>(emptyList())
@@ -154,7 +161,7 @@ class LocalRepository(
     override val playback: StateFlow<List<PlaybackRecord>> = _playback.asStateFlow()
     override val scanJob: StateFlow<JobState> = _scanJob.asStateFlow()
     override val scrapeJob: StateFlow<JobState> = _scrapeJob.asStateFlow()
-    override val scrapeFailures: StateFlow<Map<String, String>> = _scrapeFailures.asStateFlow()
+    override val scrapeFailures: StateFlow<Map<String, ScrapeFailure>> = _scrapeFailures.asStateFlow()
     override val ready: StateFlow<Boolean> = _ready.asStateFlow()
     override val iptvDomestic: StateFlow<List<LiveChannel>> = _iptvDomestic.asStateFlow()
     override val iptvWorld: StateFlow<List<LiveChannel>> = _iptvWorld.asStateFlow()
@@ -283,17 +290,14 @@ class LocalRepository(
                         // 从 SMB 切过来最常见的坑：SMB 不区分大小写，WebDAV 区分
                         val fixed = server.davRepairCase()
                         if (fixed == null) {
-                            throw DavException(e.message.orEmpty() + server.davNotFoundHint(), e)
+                            throw e.withHint(server.davNotFoundHint())
                         }
                         // 修完必须整根再验一遍：只是「某一段碰巧能列」不算通
                         try {
                             listDavRoots(fixed)
                         } catch (again: DavException) {
                             if (!again.notFound) throw again
-                            throw DavException(
-                                again.message.orEmpty() + fixed.davNotFoundHint(),
-                                again,
-                            )
+                            throw again.withHint(fixed.davNotFoundHint())
                         }
                         Log.i(TAG, "已按服务器实际写法修正路径：${server.basePath} → ${fixed.basePath}")
                         fixed
@@ -553,7 +557,7 @@ class LocalRepository(
             val startedAt = System.currentTimeMillis()
             val servers = _servers.value
             if (servers.isEmpty()) {
-                _scanJob.value = JobState(JobStatus.Failed, error = "尚未添加 NAS 服务器")
+                _scanJob.value = JobState(JobStatus.Failed, error = text(TextId.SCAN_NO_SERVER))
                 return
             }
             // 2.1.89 起服务器可以单独停用（同一台 NAS 只留 SMB 或只留 WebDAV）。
@@ -562,12 +566,12 @@ class LocalRepository(
             if (servers.none { it.enabled }) {
                 _scanJob.value = JobState(
                     JobStatus.Failed,
-                    error = "所有服务器都已停用，扫描会清空媒体库，已中止。请先启用至少一个服务器。",
+                    error = text(TextId.SCAN_ALL_DISABLED),
                 )
                 return
             }
 
-            _scanJob.value = JobState(JobStatus.Running, "正在连接服务器…")
+            _scanJob.value = JobState(JobStatus.Running, text(TextId.SCAN_CONNECTING))
             val previous = _library.value.entries
             // 用「共享文件」而不是 id 来认领上一轮的刮削结果：文件路径是稳定的，
             // 而 id 依赖归并结果（季数、命名写法一变，历史实现算出的 id 就会漂移）
@@ -583,7 +587,7 @@ class LocalRepository(
             val onScanProgress: (com.eleventv.tv.data.scan.ScanProgress) -> Unit = { p ->
                 _scanJob.value = JobState(
                     status = JobStatus.Running,
-                    message = "扫描中：${p.currentPath.takeLast(48)}",
+                    message = text(TextId.SCAN_PROGRESS_PATH, p.currentPath.takeLast(48)),
                     current = p.scanned,
                     total = 0,
                 )
@@ -611,16 +615,22 @@ class LocalRepository(
             if (fresh.isEmpty()) {
                 _scanJob.value = JobState(
                     status = JobStatus.Failed,
-                    error = buildString {
-                        append("这次扫描一个视频都没读到")
-                        if (result.failedDirs > 0) append("（${result.failedDirs} 个目录读取失败）")
-                        if (previous.isNotEmpty()) {
-                            append("，已保留上一次的媒体库")
-                        } else {
-                            append("，媒体库保持为空（暂无可保留的旧数据）")
-                        }
-                        append("。请确认 NAS 在线、共享名与媒体库根目录是否正确。")
-                    },
+                    error = AppText.Join(
+                        buildList {
+                            add(text(TextId.SCAN_EMPTY_BASE))
+                            if (result.failedDirs > 0) {
+                                add(countText(TextId.SCAN_EMPTY_FAILED_DIRS, result.failedDirs))
+                            }
+                            add(
+                                if (previous.isNotEmpty()) {
+                                    text(TextId.SCAN_EMPTY_KEPT)
+                                } else {
+                                    text(TextId.SCAN_EMPTY_NO_KEPT)
+                                },
+                            )
+                            add(text(TextId.SCAN_EMPTY_TAIL))
+                        },
+                    ),
                     details = result.failedDirPaths,
                 )
                 return
@@ -676,25 +686,30 @@ class LocalRepository(
             val scraped = mergedEntries.count { it.scraped }
             _scanJob.value = JobState(
                 status = JobStatus.Done,
-                message = buildString {
-                    // 条数必须取合并后的：mergeEntries 会把「同名多季 / 同一部剧的多个版本」
-                    // 收成一条，用合并前的 entries.size 报总数，就和界面「已识别条目」
-                    // （= library.entries.size）对不上，看着像扫描丢了片子（实测 349 vs 338）
-                    append("扫描完成：${mergedEntries.size} 部（已刮削 $scraped）")
-                    // 目录读失败必须说出来：以前静默跳过，用户只看到「片子少了」
-                    if (result.failedDirs > 0) {
-                        append("；${result.failedDirs} 个目录读取失败，结果可能不完整（已保留上次的结果）")
-                    }
-                    // 层级超限单独报，且措辞不同：这是「库比 App 能翻的层数深」，不是故障。
-                    // 以前混进上面那句里，库深 >8 的用户每次扫描都看到「结果可能不完整」，
-                    // 真出故障时反而看不出区别。
-                    if (result.skippedDeepDirs > 0) {
-                        append(
-                            "；${result.skippedDeepDirs} 个目录层级超过 8 层已跳过（已保留上次的结果）",
+                message = AppText.Join(
+                    buildList {
+                        // 条数必须取合并后的：mergeEntries 会把「同名多季 / 同一部剧的多个版本」
+                        // 收成一条，用合并前的 entries.size 报总数，就和界面「已识别条目」
+                        // （= library.entries.size）对不上，看着像扫描丢了片子（实测 349 vs 338）
+                        add(text(TextId.SCAN_DONE_BASE, mergedEntries.size, scraped))
+                        // 目录读失败必须说出来：以前静默跳过，用户只看到「片子少了」
+                        if (result.failedDirs > 0) {
+                            add(countText(TextId.SCAN_DONE_FAILED_DIRS, result.failedDirs))
+                        }
+                        // 层级超限单独报，且措辞不同：这是「库比 App 能翻的层数深」，不是故障。
+                        // 以前混进上面那句里，库深 >8 的用户每次扫描都看到「结果可能不完整」，
+                        // 真出故障时反而看不出区别。
+                        if (result.skippedDeepDirs > 0) {
+                            add(countText(TextId.SCAN_DONE_DEEP_DIRS, result.skippedDeepDirs))
+                        }
+                        add(
+                            text(
+                                TextId.SCAN_DONE_ELAPSED,
+                                (System.currentTimeMillis() - startedAt) / 1000,
+                            ),
                         )
-                    }
-                    append("，耗时 ${(System.currentTimeMillis() - startedAt) / 1000} 秒")
-                },
+                    },
+                ),
                 details = result.failedDirPaths,
             )
 
@@ -726,11 +741,14 @@ class LocalRepository(
             // 用户点「停止扫描」触发的取消不是失败：置 Idle 而不是 Failed，
             // 否则首页空库分支会把「扫描失败」四个字甩给用户，像出了故障。
             // 这里也不写盘（取消发生在 backup/saveLibrary 之前），媒体库保持不变。
-            _scanJob.value = JobState(JobStatus.Idle, message = "扫描已停止")
+            _scanJob.value = JobState(JobStatus.Idle, message = text(TextId.SCAN_STOPPED))
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "扫描失败", e)
-            _scanJob.value = JobState(JobStatus.Failed, error = e.message ?: "扫描失败")
+            _scanJob.value = JobState(
+                JobStatus.Failed,
+                error = e.userText() ?: e.message?.let { AppText.Raw(it) } ?: text(TextId.SCAN_FAILED),
+            )
         } finally {
             scanMutex.unlock()
         }
@@ -767,7 +785,7 @@ class LocalRepository(
             if (!TmdbSource.hasCredentials(_settings.value)) {
                 _scrapeJob.value = JobState(
                     JobStatus.Failed,
-                    error = "未配置 TMDB API Key：请到「设置 → 刮削」填写 TMDB API Key 或读访问令牌",
+                    error = text(TextId.SCRAPE_NO_KEY),
                 )
                 return
             }
@@ -775,11 +793,11 @@ class LocalRepository(
             // 手动锁定匹配的条目跳过：它们的元数据由用户决定，force 也不该覆盖
             val targets = _library.value.entries.filter { (force || !it.scraped) && !it.matchLocked }
             if (targets.isEmpty()) {
-                _scrapeJob.value = JobState(JobStatus.Done, "全部条目已刮削")
+                _scrapeJob.value = JobState(JobStatus.Done, text(TextId.SCRAPE_ALL_DONE))
                 return
             }
 
-            _scrapeJob.value = JobState(JobStatus.Running, "准备刮削…", 0, targets.size)
+            _scrapeJob.value = JobState(JobStatus.Running, text(TextId.SCRAPE_PREPARING), 0, targets.size)
             val scraper = Scraper(_settings.value)
             val done = AtomicInteger(0)
             val merged = ConcurrentHashMap<String, LibraryEntry>()
@@ -803,7 +821,7 @@ class LocalRepository(
                             val n = done.incrementAndGet()
                             _scrapeJob.value = JobState(
                                 status = JobStatus.Running,
-                                message = "刮削中：${result.displayTitle}",
+                                message = text(TextId.SCRAPE_PROGRESS, result.displayTitle),
                                 current = n,
                                 total = targets.size,
                             )
@@ -839,35 +857,46 @@ class LocalRepository(
             // top.value 恒为 1 —— 209 条失败会被显示成「未命中 1 条」。
             val failed = (targets.size - success).coerceAtLeast(0)
             // 按「原因类别」分组，把片名等动态部分抹掉，才能统计出最主要的那类问题
-            val top = reasons.groupingBy { reasonCategory(it) }.eachCount()
+            val top = reasons.groupingBy { it.category }.eachCount()
                 .maxByOrNull { it.value }
             _scrapeJob.value = if (success == 0) {
                 JobState(
                     JobStatus.Failed,
-                    error = "没有条目刮削成功" + when {
-                        top != null -> "：$failed 条失败，主要因为「${top.key}」（可到设置 → 刮削 → 网络诊断进一步确认）"
-                        else -> "：$failed 条失败（可到设置 → 刮削 → 网络诊断进一步确认）"
+                    error = if (top != null) {
+                        text(TextId.SCRAPE_NONE_OK_TOP, failed, top.key.text())
+                    } else {
+                        text(TextId.SCRAPE_NONE_OK, failed)
                     },
                 )
             } else {
                 JobState(
                     JobStatus.Done,
-                    message = buildString {
-                        append("刮削完成：成功 $success / ${targets.size}")
-                        if (failed > 0) {
-                            append("；失败 $failed 条")
-                            if (top != null) append("，主要因为「${top.key}」")
-                        }
-                        append("，耗时 ${(System.currentTimeMillis() - startedAt) / 1000} 秒")
-                    },
+                    message = AppText.Join(
+                        buildList {
+                            add(text(TextId.SCRAPE_DONE, success, targets.size))
+                            if (failed > 0) {
+                                add(text(TextId.SCRAPE_DONE_FAILED, failed))
+                                if (top != null) add(text(TextId.SCRAPE_DONE_TOP, top.key.text()))
+                            }
+                            add(
+                                text(
+                                    TextId.SCAN_DONE_ELAPSED,
+                                    (System.currentTimeMillis() - startedAt) / 1000,
+                                ),
+                            )
+                        },
+                    ),
                 )
             }
         } catch (e: CancellationException) {
-            _scrapeJob.value = JobState(JobStatus.Failed, error = "刮削已取消")
+            _scrapeJob.value = JobState(JobStatus.Failed, error = text(TextId.SCRAPE_CANCELLED))
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "刮削失败", e)
-            _scrapeJob.value = JobState(JobStatus.Failed, error = e.message ?: "刮削失败")
+            _scrapeJob.value = JobState(
+                JobStatus.Failed,
+                error = e.userText() ?: e.message?.let { AppText.Raw(it) } ?: text(TextId.SCRAPE_FAILED),
+            )
         } finally {
             scrapeMutex.unlock()
         }
@@ -906,7 +935,7 @@ class LocalRepository(
         publishLibrary(cleared)
         saveLibrary()
         _scrapeFailures.value = emptyMap()
-        _scrapeJob.value = JobState(JobStatus.Idle, "已清除刮削结果")
+        _scrapeJob.value = JobState(JobStatus.Idle, text(TextId.SCRAPE_CLEARED))
     }
 
     override suspend fun lockMatch(entryId: String, hit: ScrapeHit?): LibraryEntry? =
@@ -953,21 +982,6 @@ class LocalRepository(
             )
         }
         saveLibrary()
-    }
-
-    /**
-     * 把带片名的失败原因归成类别，供任务栏聚合。
-     *
-     * 「TMDB 搜不到「Resident Evil 2026 AMZN KyoGo」」每部片都不一样，
-     * 直接按整串分组，209 条失败会散成 209 组、top.value=1，
-     * 用户看到「未命中 1 条」根本不知道有 208 条也挂了。
-     */
-    private fun reasonCategory(reason: String): String = when {
-        reason.startsWith("网络/凭证问题") -> "网络/凭证问题"
-        reason.startsWith("TMDB 搜不到") -> "TMDB 搜不到（片名/命名问题）"
-        reason.startsWith("详情拉取失败") -> "TMDB 详情拉取失败"
-        reason.startsWith("TMDB 命中") -> "TMDB 命中但无海报或评分"
-        else -> reason.substringBefore('（').substringBefore('「').trim()
     }
 
     /**
@@ -1115,23 +1129,10 @@ class LocalRepository(
 
         val rows = ArrayList<Row>()
 
-        // 继续播放：只看「看了但没看完」的，无记录则整行隐藏
-        val continueItems = entries.mapNotNull { entry ->
-            val record = records[entry.id] ?: return@mapNotNull null
-            if (record.finished || record.positionMs < 10_000L) return@mapNotNull null
-            entry to record
-        }.sortedByDescending { it.second.updatedAt }
-            .take(12)
-            .map { (entry, record) -> entry.toSummary(record) }
-
-        if (continueItems.isNotEmpty()) {
-            rows += Row(
-                id = ROW_CONTINUE,
-                title = "继续播放",
-                cardType = CardType.Wide,
-                items = continueItems,
-            )
-        }
+        // 「继续播放」不再由这里产出：2.2 定版把它升格成首页主视觉轮播
+        // （`HomeFeed.continueHeroes`），首页那行横版卡已被过滤掉。
+        // 这里再算一遍是纯浪费——`homeRows()` 以 `playback` 为 key，
+        // 播放中每 15 秒就要对整库重跑一次排序。
 
         // 五个类型行，空则隐藏。
         // 归类用 effectiveKind：刮削到的类型标签（动漫/纪录片/综艺）优先于扫描时按目录猜的类型。
@@ -1519,7 +1520,6 @@ class LocalRepository(
         const val MAX_SCRAPE_CONCURRENCY = 3
         /** 刮削期间批量落盘间隔（条）；结束时另有一次无条件兜底写 */
         const val SAVE_BATCH = 20
-        const val ROW_CONTINUE = "continue"
 
         /** 测速读取量：8MB 够摊平首包抖动；太大会让用户干等好几秒 */
         const val SPEED_SAMPLE_BYTES = 8L * 1024 * 1024
@@ -1601,3 +1601,17 @@ internal fun playbackWithProgress(
     // 其它条目的记录原样保留——这正是并发下最容易被整体覆盖掉的部分
     return current.filterNot { it.entryId == entryId } + record
 }
+
+/**
+ * 把 404 的自诊断提示挂到异常上：日志里保留原文，界面显示「原因 + 提示」。
+ *
+ * 提示本身也是 [AppText]（里面带真实子目录名、大小写修正建议），
+ * 所以不能在这里拼成字符串——拼了就只剩中文。
+ */
+private fun DavException.withHint(hint: AppText?): DavException = DavException(
+    message.orEmpty(),
+    this,
+    retryable = retryable,
+    notFound = notFound,
+    text = if (text == null) hint else AppText.Join(listOfNotNull(text, hint)),
+)

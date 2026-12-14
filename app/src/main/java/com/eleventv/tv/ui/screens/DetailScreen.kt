@@ -553,8 +553,15 @@ fun DetailScreen(
                                     entry.files.size,
                                     entry.files.size,
                                 ) +
-                                    (entry.scrapeSource?.let {
-                                        " · " + stringResource(R.string.detail_source_fmt, it)
+                                    (entry.scrapeSource?.let { source ->
+                                        // 数据层存的是源的名字（TMDB / 豆瓣）。豆瓣是中文名，
+                                        // 英文界面下要按资源显示成 Douban；TMDB 各处写法一致，原样用。
+                                        val shown = if (source == "豆瓣") {
+                                            stringResource(R.string.source_douban)
+                                        } else {
+                                            source
+                                        }
+                                        " · " + stringResource(R.string.detail_source_fmt, shown)
                                     } ?: ""),
                                 style = T.Caption,
                                 color = C.Text3,

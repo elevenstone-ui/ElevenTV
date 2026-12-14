@@ -734,21 +734,21 @@ fun AppRoot(
                         scrapeJob = scrapeJob,
                         entryCount = library.entries.size,
                         scrapedCount = library.entries.count { it.scraped },
-                        unmatched = library.entries.filterNot { it.scraped }.map { e ->
-                            // 失败原因放最前、并按它排序：同类原因会连成一片，
-                            // 一眼看出这轮是 429、详情失败还是真搜不到，各占多少。
-                            val dir = e.files.firstOrNull()?.path
-                                ?.substringBeforeLast('/', "")
-                                ?.substringAfterLast('/')
-                                ?.takeIf { it.isNotBlank() }
-                                ?: stringResource(R.string.diag_root_dir)
-                            "${scrapeFailures[e.id] ?: stringResource(R.string.diag_no_reason)}  ｜ " +
-                                "${e.rawTitle}  ｜ 目录：$dir  ｜ ${e.kind}"
-                        }.sortedBy { line ->
-                            // 只按「原因类别」排：抹掉片名/具体错误，同类失败才连成一片
-                            line.substringBefore("｜")
-                                .substringBefore("（").substringBefore("「").substringBefore("：")
-                        },
+                        unmatched = library.entries.filterNot { it.scraped }
+                            // 按失败**类别**排（枚举序），同类原因连成一片：一眼看出这轮是
+                            // 429、详情失败还是真搜不到，各占多少。以前是按中文前缀切串，
+                            // 切英文界面就失效了。
+                            .sortedBy { e -> scrapeFailures[e.id]?.category?.ordinal ?: Int.MAX_VALUE }
+                            .map { e ->
+                                val dir = e.files.firstOrNull()?.path
+                                    ?.substringBeforeLast('/', "")
+                                    ?.substringAfterLast('/')
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: stringResource(R.string.diag_root_dir)
+                                val reason = scrapeFailures[e.id]?.text()?.resolve()
+                                    ?: stringResource(R.string.diag_no_reason)
+                                "$reason  ｜ ${e.rawTitle}  ｜ 目录：$dir  ｜ ${e.kind}"
+                            },
                         onTest = { server -> repo.testServer(server) },
                         onMeasureThroughput = { server -> repo.measureThroughput(server) },
                         onSaveServer = { server -> scope.launch { repo.saveServer(server) } },

@@ -558,4 +558,173 @@
     <string name="app_exit_text">將回到電視桌面。媒體庫與播放進度都已儲存。</string>
     <string name="diag_no_reason">（本輪未記錄原因）</string>
     <string name="diag_root_dir">（根目錄/散放）</string>
+
+    <!-- ===== 資料層文案（掃描 / 刮削 / 傳輸 / 備份 / 診斷），由 AppText 渲染 ===== -->
+
+    <!-- 掃描 -->
+    <string name="job_scan_no_server">尚未新增 NAS 伺服器</string>
+    <string name="job_scan_all_disabled">所有伺服器都已停用，掃描會清空媒體庫，已中止。請先啟用至少一個伺服器。</string>
+    <string name="job_scan_connecting">正在連線伺服器…</string>
+    <string name="job_scan_progress_fmt">掃描中：%1$s</string>
+    <string name="job_scan_done_base_fmt">掃描完成：%1$d 部（已刮削 %2$d）</string>
+    <string name="job_scan_done_elapsed_fmt">，耗時 %1$d 秒</string>
+    <string name="job_scan_empty_base">這次掃描一個影片都沒讀到</string>
+    <string name="job_scan_empty_kept">，已保留上一次的媒體庫</string>
+    <string name="job_scan_empty_no_kept">，媒體庫保持為空（暫無可保留的舊資料）</string>
+    <string name="job_scan_empty_tail">。請確認 NAS 在線、共享名稱與媒體庫根目錄是否正確。</string>
+    <string name="job_scan_stopped">掃描已停止</string>
+    <string name="job_scan_failed">掃描失敗</string>
+
+    <!-- 刮削 -->
+    <string name="job_scrape_no_key">未設定 TMDB API Key：請到「設定 → 刮削」填寫 TMDB API Key 或讀取權杖</string>
+    <string name="job_scrape_all_done">全部條目已刮削</string>
+    <string name="job_scrape_preparing">準備刮削…</string>
+    <string name="job_scrape_progress_fmt">刮削中：%1$s</string>
+    <string name="job_scrape_none_ok_top_fmt">沒有條目刮削成功：%1$d 條失敗，主要因為「%2$s」（可到設定 → 刮削 → 網路診斷進一步確認）</string>
+    <string name="job_scrape_none_ok_fmt">沒有條目刮削成功：%1$d 條失敗（可到設定 → 刮削 → 網路診斷進一步確認）</string>
+    <string name="job_scrape_done_fmt">刮削完成：成功 %1$d / %2$d</string>
+    <string name="job_scrape_done_failed_fmt">；失敗 %1$d 條</string>
+    <string name="job_scrape_done_top_fmt">，主要因為「%1$s」</string>
+    <string name="job_scrape_cancelled">刮削已取消</string>
+    <string name="job_scrape_failed">刮削失敗</string>
+    <string name="job_scrape_cleared">已清除刮削結果</string>
+
+    <!-- 未命中清單 -->
+    <string name="miss_cat_network">網路/憑證問題</string>
+    <string name="miss_cat_not_found">TMDB 搜不到（片名/命名問題）</string>
+    <string name="miss_cat_detail">TMDB 詳情讀取失敗</string>
+    <string name="miss_cat_no_metadata">TMDB 命中但無海報或評分</string>
+    <string name="miss_no_title">檔名裡沒有可用作搜尋的標題</string>
+    <string name="miss_network_fmt">網路/憑證問題：%1$s</string>
+    <string name="miss_not_found_fmt">TMDB 搜不到「%1$s」</string>
+    <string name="miss_detail_fmt">詳情讀取失敗（%1$s）：%2$s</string>
+    <string name="miss_no_poster_fmt">TMDB 命中「%1$s」但沒有海報或評分</string>
+    <string name="miss_none">未命中</string>
+
+    <!-- TMDB 傳輸層 -->
+    <string name="tmdb_no_cred">未設定 TMDB 憑證</string>
+    <string name="tmdb_rate_limited_fmt">TMDB 請求過於頻繁（HTTP 429），已退避，約 %1$d 分鐘後自動重試</string>
+    <string name="tmdb_bad_body_fmt">TMDB 回傳了無法解析的內容（HTTP %1$d）</string>
+    <string name="tmdb_bad_cred">TMDB 憑證無效（HTTP 401），已切換備用憑證</string>
+    <string name="tmdb_unreachable">連不上 TMDB（網路不通），可稍後重試或執行「網路診斷」</string>
+    <string name="tmdb_http_fmt">TMDB HTTP %1$d</string>
+    <string name="tmdb_no_usable_cred">TMDB 無可用憑證</string>
+    <string name="tmdb_request_failed">TMDB 請求失敗（未取得回應）</string>
+    <string name="tmdb_request_error">TMDB 請求異常</string>
+    <string name="tmdb_probe_ok">正常（憑證有效）</string>
+    <string name="tmdb_probe_zero_hits">請求成功但 0 命中（憑證權限或搜尋詞問題）</string>
+    <string name="tmdb_probe_hits_fmt">正常（Inception 命中 %1$d 條）</string>
+
+    <!-- 網路診斷 -->
+    <string name="netdiag_doh_name_fmt">DoH 解析 %1$s</string>
+    <string name="netdiag_doh_fail">失敗：DoH 與系統 DNS 都沒取得位址</string>
+    <string name="netdiag_tmdb_api">TMDB API</string>
+    <string name="netdiag_tmdb_search">TMDB 搜尋（刮削第一步）</string>
+    <string name="netdiag_tmdb_poster">TMDB 海報 CDN</string>
+    <string name="netdiag_ok">正常</string>
+    <string name="netdiag_connect_sni">連不上（SNI 阻斷的典型表現，DNS 正常也沒用）</string>
+    <string name="netdiag_http_fmt">HTTP %1$d</string>
+    <string name="netdiag_no_proxy">；未設定反向代理</string>
+    <string name="netdiag_proxy_fmt">；已走反向代理 %1$s</string>
+    <string name="netdiag_proxy_hint">。可開啟「豆瓣海報優先」，或在「圖片反向代理前綴」填入可達位址</string>
+    <string name="netdiag_douban_img">豆瓣圖片 CDN</string>
+    <string name="netdiag_douban_img_ok">正常（豆瓣海報備援可用）</string>
+    <string name="netdiag_connect_fail">連不上</string>
+    <string name="netdiag_http_418_fmt">HTTP %1$d（418 = 反爬攔截）</string>
+    <string name="netdiag_fanart">fanart.tv</string>
+    <string name="netdiag_fanart_skip">未設定 Key，該來源已略過</string>
+    <string name="netdiag_http_401_fmt">HTTP %1$d（401 = Key 無效）</string>
+    <string name="netdiag_douban">豆瓣</string>
+    <string name="netdiag_douban_ok">可達（反爬限流時會回傳空結果）</string>
+
+    <!-- 備份 / 還原 -->
+    <string name="backup_rename_failed">備份檔案重新命名失敗</string>
+    <string name="backup_export_failed">匯出失敗</string>
+    <string name="backup_not_found">備份檔案不存在</string>
+    <string name="backup_no_manifest_fmt">缺少 %1$s，不是 ElevenTV 備份</string>
+    <string name="backup_manifest_corrupt">備份清單損毀，無法讀取</string>
+    <string name="backup_format_newer_fmt">備份格式版本 %1$d 高於目前支援的 %2$d，請更新應用程式</string>
+    <string name="backup_missing_item_fmt">缺少 %1$s</string>
+    <string name="backup_size_mismatch_fmt">%1$s 大小不符</string>
+    <string name="backup_sha_mismatch_fmt">%1$s 校驗碼不符（檔案可能損毀）</string>
+    <string name="backup_read_failed">備份讀取失敗</string>
+    <string name="backup_verify_failed">備份校驗失敗</string>
+    <string name="backup_read_item_failed_fmt">讀取 %1$s 失敗</string>
+    <string name="backup_snapshot_failed_fmt">備份 %1$s 失敗</string>
+    <string name="backup_write_failed_fmt">寫入 %1$s 失敗</string>
+    <string name="backup_restore_rolled_fmt">%1$s；已回復 %2$d/%3$d 個檔案</string>
+    <string name="backup_restore_failed">還原失敗</string>
+    <string name="backup_dir_unavailable">資料目錄不可用，無法還原</string>
+    <string name="backup_unknown_entry_fmt">備份包含未知條目「%1$s」：只接受受管資料檔案（%2$s）</string>
+    <string name="backup_bad_name_fmt">備份條目名稱不合法「%1$s」</string>
+    <string name="backup_unparsable_name_fmt">備份條目名稱無法解析「%1$s」</string>
+    <string name="backup_escape_path_fmt">備份條目「%1$s」會寫到資料目錄之外，已拒絕</string>
+
+    <!-- SMB -->
+    <string name="smb_closed">檔案控制代碼已關閉</string>
+    <string name="smb_read_failed_fmt">讀取失敗：%1$s</string>
+    <string name="smb_open_share_failed_fmt">無法開啟共享「%1$s」：%2$s</string>
+    <string name="smb_list_dir_failed_fmt">無法讀取目錄 %1$s</string>
+    <string name="smb_open_path_failed_fmt">無法開啟 %1$s：%2$s</string>
+    <string name="smb_auth_failed_fmt">驗證失敗：請檢查使用者名稱與密碼（%1$s）</string>
+    <string name="smb_connect_failed_fmt">無法連線到 %1$s，請檢查位址、連接埠與網路</string>
+    <string name="smb_share_not_found_fmt">找不到共享「%1$s」，請確認共享名稱</string>
+    <string name="smb_connect_failed_reason_fmt">連線 %1$s 失敗：%2$s</string>
+    <string name="smb_no_server">尚未設定伺服器</string>
+
+    <!-- WebDAV -->
+    <string name="dav_ssl">HTTPS 憑證校驗失敗：NAS 多為自簽憑證，改用 HTTP（關閉 TLS）即可</string>
+    <string name="dav_timeout_fmt">WebDAV 連線逾時（%1$d 秒無回應）：位址或連接埠不通；請求 %2$s</string>
+    <string name="dav_connect_failed_fmt">連不上 %1$s:%2$d：檢查 NAS 是否在線、該連接埠是否有服務在監聽（或被防火牆阻擋）</string>
+    <string name="dav_dns_fmt">網域名稱解析失敗（%1$s）：區域網路裡直接填 IP 更穩</string>
+    <string name="dav_interrupted_fmt">WebDAV 連線中斷：%1$s；請求 %2$s</string>
+    <string name="dav_303_fmt">WebDAV 回傳 303（要求改用 GET），PROPFIND 無法繼續跟隨；檢查路徑前綴與結尾斜線；請求 %1$s</string>
+    <string name="dav_401_fmt">WebDAV 驗證失敗（401）：檢查使用者名稱與密碼；請求 %1$s</string>
+    <string name="dav_401_no_user_fmt">WebDAV 驗證失敗（401）：檢查使用者名稱與密碼——目前未填寫使用者名稱；請求 %1$s</string>
+    <string name="dav_403_root">WebDAV 拒絕列出根目錄（403）：「路徑前綴」必須填共享名稱（如 media），留空會去列 NAS 根，任何帳號都會被拒</string>
+    <string name="dav_403_path_fmt">WebDAV 無權限（403）：該帳號不能存取 %1$s。威聯通要在「控制台 → 權限設定 → 共享資料夾」給該共享開 WebDAV 權限</string>
+    <string name="dav_404_fmt">WebDAV 路徑不存在（404）：檢查%1$s；請求 %2$s</string>
+    <string name="dav_405_fmt">該位址不支援 WebDAV（405）：連接埠很可能填成了管理後台。威聯通在「控制台 → 網路和檔案服務 → Win/Mac/NFS/WebDAV」勾選「啟用 WebDAV」，連接埠以那個頁面顯示的為準（常見 5005/5006，可自訂）；請求 %1$s</string>
+    <string name="dav_409_fmt">WebDAV 衝突（409）：路徑不是目錄；請求 %1$s</string>
+    <string name="dav_423_fmt">WebDAV 資源被鎖定（423）；請求 %1$s</string>
+    <string name="dav_5xx_fmt">WebDAV 服務暫時無法使用（HTTP %1$d）；請求 %2$s</string>
+    <string name="dav_other_fmt">WebDAV 請求失敗（HTTP %1$d %2$s）；請求 %3$s</string>
+    <string name="dav_path_hint">「路徑前綴」與結尾斜線</string>
+    <string name="dav_dirs_more_fmt">%1$s 等 %2$d 個</string>
+    <string name="dav_hint_no_subdir_fmt">；共享目錄「%1$s」下沒有子目錄，「起始目錄」應該留空</string>
+    <string name="dav_hint_dirs_ok_fmt">；共享目錄「%1$s」可存取，子目錄：%2$s</string>
+    <string name="dav_hint_dirs_missing_fmt">；共享目錄「%1$s」可存取，但沒有 %2$s。實際的子目錄：%3$s</string>
+    <string name="dav_hint_case_fmt">；但「%1$s」可以連上——WebDAV 路徑區分大小寫（SMB 不區分），把路徑前綴改成「%1$s」即可</string>
+    <string name="dav_hint_qnap_fmt">；共享目錄「%1$s」無法透過 WebDAV 存取：威聯通需在「控制台 → 權限 → 共享資料夾 → 編輯共享資料夾 → WebDAV 存取權限」勾選該共享（只開 WebDAV 服務、不給共享授權，表現出來就是 404）</string>
+    <string name="dav_status_400">請求有誤</string>
+    <string name="dav_status_405">方法不被允許</string>
+    <string name="dav_status_406">伺服器無法滿足 Accept</string>
+    <string name="dav_status_408">伺服器讀取逾時</string>
+    <string name="dav_status_413">請求內容過大</string>
+    <string name="dav_status_414">URL 過長</string>
+    <string name="dav_status_422">無法處理</string>
+    <string name="dav_status_429">請求過於頻繁</string>
+    <string name="dav_status_501">伺服器不支援 PROPFIND</string>
+    <string name="dav_status_507">儲存空間不足</string>
+    <string name="dav_status_redirect">重新導向</string>
+    <string name="dav_status_server_error">伺服器錯誤</string>
+
+    <!-- 播放器資料來源 -->
+    <string name="player_smb_uri_no_path_fmt">SMB URI 缺少路徑：%1$s</string>
+    <string name="player_smb_open_failed_fmt">無法開啟 %1$s</string>
+    <string name="player_smb_zero_read_fmt">連續 %1$d 次讀到 0 位元組，剩餘 %2$d 位元組未讀</string>
+    <string name="player_smb_closed">SMB 資料來源已關閉，放棄重連</string>
+
+    <!-- 通用 -->
+    <plurals name="job_scan_done_failed_dirs">
+        <item quantity="other">；%1$d 個目錄讀取失敗，結果可能不完整（已保留上次的結果）</item>
+    </plurals>
+    <plurals name="job_scan_done_deep_dirs">
+        <item quantity="other">；%1$d 個目錄層級超過 8 層已略過（已保留上次的結果）</item>
+    </plurals>
+    <plurals name="job_scan_empty_failed_dirs">
+        <item quantity="other">（%1$d 個目錄讀取失敗）</item>
+    </plurals>
+    <string name="dav_other_plain_fmt">WebDAV 請求失敗（HTTP %1$d）；請求 %2$s</string>
+    <string name="source_douban">豆瓣</string>
 </resources>

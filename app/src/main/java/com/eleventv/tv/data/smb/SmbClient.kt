@@ -15,6 +15,9 @@ import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.DiskShare
 import java.io.Closeable
 import java.io.IOException
+import com.eleventv.tv.data.model.AppText
+import com.eleventv.tv.data.model.TextId
+import com.eleventv.tv.data.model.text
 import java.util.EnumSet
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -32,6 +35,11 @@ class SmbException(
      * 就重连一次，一个改名的文件能把整条连接反复拆了重建，旁边的扫描跟着抖。
      */
     val notFound: Boolean = false,
+    /**
+     * 用户可见文案（[AppText]）。`message` 仍留给日志——它短、技术向，
+     * 不带「请检查用户名与密码」这类给用户看的话。
+     */
+    val text: AppText? = null,
 ) : IOException(message, cause)
 
 /** 目录项 */
@@ -70,14 +78,18 @@ class SmbFile internal constructor(
         // 句柄被关掉时必须**抛异常**而不是返回 -1：-1 的语义是「文件读完」，
         // ExoPlayer 收到后会判定流结束，把「连接没了」显示成「播完了」。
         // 抛异常才能让上层识别成「连接失效、可以重连续读」。
-        if (closed) throw SmbException("文件句柄已关闭")
+        if (closed) throw SmbException("handle closed", text = text(TextId.SMB_CLOSED))
         return try {
             file.read(target, offset, targetOffset, length)
         } catch (e: Exception) {
             // 不能只接 IOException：SMBJ 解析异常响应时会抛 BufferException（受检的
             // Exception，不是 IOException）。漏掉它就会有一个裸异常从这里穿到 ExoPlayer，
             // 上层那套「识别成连接失效」的逻辑全部失效。
-            throw SmbException("读取失败：${e.message ?: e.javaClass.simpleName}", e)
+            throw SmbException(
+                "read failed: ${e.message ?: e.javaClass.simpleName}",
+                e,
+                text = text(TextId.SMB_READ_FAILED, e.message ?: e.javaClass.simpleName),
+            )
         }
     }
 
@@ -122,9 +134,10 @@ class SmbConnection internal constructor(
             session.connectShare(server.share) as DiskShare
         } catch (e: Exception) {
             throw SmbException(
-                "无法打开共享「${server.share}」：${e.message}",
+                "open share failed: ${server.share}: ${e.message}",
                 e,
                 notFound = isNotFound(e),
+                text = text(TextId.SMB_OPEN_SHARE_FAILED, server.share, e.message.orEmpty()),
             )
         }
     }
@@ -137,9 +150,10 @@ class SmbConnection internal constructor(
             // 目录刚被删掉/改名也会抛异常，那不是连接的问题：标上 notFound，
             // 否则扫描每遇到一个消失的目录就要把整条连接拆了重建一次
             throw SmbException(
-                "无法读取目录 ${server.share}\\${toSmbPath(path)}",
+                "list failed: ${server.share}\\${toSmbPath(path)}",
                 e,
                 notFound = isNotFound(e),
+                text = text(TextId.SMB_LIST_DIR_FAILED, "${server.share}\\${toSmbPath(path)}"),
             )
         }
         return infos.mapNotNull { info ->
@@ -180,7 +194,12 @@ class SmbConnection internal constructor(
                 EnumSet.of(SMB2CreateOptions.FILE_SEQUENTIAL_ONLY),
             )
         } catch (e: Exception) {
-            throw SmbException("无法打开 $smbPath：${e.message}", e, notFound = isNotFound(e))
+            throw SmbException(
+                "open failed: $smbPath: ${e.message}",
+                e,
+                notFound = isNotFound(e),
+                text = text(TextId.SMB_OPEN_PATH_FAILED, smbPath, e.message.orEmpty()),
+            )
         }
         val size = runCatching { file.length }.getOrDefault(-1L)
         openHandles.incrementAndGet()
@@ -244,7 +263,7 @@ class SmbConnection internal constructor(
                 )
             } catch (e: Exception) {
                 runCatching { client.close() }
-                throw SmbException(friendly(e, server), e)
+                throw SmbException(e.toString(), e, text = friendly(e, server))
             }
         }
 
@@ -270,24 +289,28 @@ class SmbConnection internal constructor(
             return false
         }
 
-        /** 把 SMBJ 的技术异常翻译成用户能看懂的话。 */
-        private fun friendly(e: Exception, server: SmbServer): String {
+        /** 把 SMBJ 的技术异常翻译成用户能看懂的话（结构化，随界面语言渲染）。 */
+        private fun friendly(e: Exception, server: SmbServer): AppText {
             val text = buildString {
                 append(e.toString())
                 e.cause?.let { append(' ').append(it.toString()) }
             }.lowercase()
             return when {
                 "status_logon_failure" in text || "auth" in text || "access_denied" in text ->
-                    "认证失败：请检查用户名与密码（${server.display}）"
+                    text(TextId.SMB_AUTH_FAILED, server.display)
 
                 "unknownhost" in text || "connect" in text || "timed out" in text ||
                     "timeout" in text || "refused" in text ->
-                    "无法连接到 ${server.display}，请检查地址、端口与网络"
+                    text(TextId.SMB_CONNECT_FAILED, server.display)
 
                 "bad_network_name" in text || "object_name_not_found" in text ->
-                    "找不到共享「${server.share}」，请确认共享名"
+                    text(TextId.SMB_SHARE_NOT_FOUND, server.share)
 
-                else -> "连接 ${server.display} 失败：${e.message ?: e.javaClass.simpleName}"
+                else -> text(
+                    TextId.SMB_CONNECT_FAILED_REASON,
+                    server.display,
+                    e.message ?: e.javaClass.simpleName,
+                )
             }
         }
     }
@@ -413,7 +436,8 @@ class SmbPool {
         withContext(Dispatchers.IO) { with(server, block) }
 
     suspend fun <T> io(servers: List<SmbServer>, block: (SmbConnection) -> T): T {
-        val server = servers.firstOrNull() ?: throw SmbException("尚未配置服务器")
+        val server = servers.firstOrNull()
+            ?: throw SmbException("no server", text = text(TextId.SMB_NO_SERVER))
         return io(server, block)
     }
 

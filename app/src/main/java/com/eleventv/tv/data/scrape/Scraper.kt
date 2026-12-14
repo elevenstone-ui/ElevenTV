@@ -2,6 +2,9 @@ package com.eleventv.tv.data.scrape
 
 import android.util.Log
 import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.AppText
+import com.eleventv.tv.data.model.TextId
+import com.eleventv.tv.data.model.text
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.scan.FilenameParser
@@ -35,8 +38,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class Scraper(private val settings: AppSettings) {
 
-    /** 本次刮削的失败原因（entryId → 人话原因），供任务栏汇总展示 */
-    val failures = ConcurrentHashMap<String, String>()
+    /** 本次刮削的失败原因（entryId → 结构化原因），供任务栏汇总与「未命中清单」展示 */
+    val failures = ConcurrentHashMap<String, ScrapeFailure>()
 
     suspend fun scrape(entry: LibraryEntry): LibraryEntry {
         if (!settings.scrapeEnabled) return entry
@@ -50,7 +53,7 @@ class Scraper(private val settings: AppSettings) {
 
         val queries = searchQueries(entry)
         if (queries.isEmpty()) {
-            failures[entry.id] = "文件名里没有可用作搜索的标题"
+            failures[entry.id] = ScrapeFailure.NoTitle
             return entry
         }
 
@@ -60,13 +63,13 @@ class Scraper(private val settings: AppSettings) {
             entry.seasons.ifEmpty { listOf(1) }
         }
 
-        var reason: String? = null
+        var reason: ScrapeFailure? = null
 
         for (query in queries) {
             val outcome = runCatchingCancellable {
                 TmdbSource.search(query, entry.year, entry.kind, settings)
             }.getOrNull() ?: SearchOutcome(
-                hits = emptyList(), requestFailed = true, error = "TMDB 请求异常",
+                hits = emptyList(), requestFailed = true, error = text(TextId.TMDB_REQUEST_ERROR),
             )
             val hits = outcome.hits
 
@@ -75,9 +78,9 @@ class Scraper(private val settings: AppSettings) {
                 // 那个全局字段会被并发协程的 2xx 冲成 null，401/429/连不上因此
                 // 全被误报成「检查网络」，整库失败时用户根本不知道该修什么。
                 reason = if (outcome.requestFailed) {
-                    "网络/凭证问题：${outcome.error}"
+                    ScrapeFailure.RequestFailed(outcome.error)
                 } else {
-                    "TMDB 搜不到「$query」"
+                    ScrapeFailure.NotFound(query)
                 }
                 // 网络层问题换搜索词也没用，别把每个搜索词都拖一个超时
                 if (outcome.requestFailed) break
@@ -95,14 +98,14 @@ class Scraper(private val settings: AppSettings) {
                 // 本文件上面（搜索那段）早就论证过同一个问题，详情这条路当时漏了。
                 val detail = runCatchingCancellable {
                     TmdbSource.detailOutcome(hit, entry.kind, settings, seasons)
-                }.getOrNull() ?: TmdbSource.DetailOutcome(null, "TMDB 请求异常")
+                }.getOrNull() ?: TmdbSource.DetailOutcome(null, text(TextId.TMDB_REQUEST_ERROR))
                 if (detail.result != null) {
                     return applyResult(entry, enrich(entry, detail.result, query))
                 }
                 // 把数据源记录的原因带上（429 / 401 / 连不上 / 解析失败）。
                 // 只写片名的话，清单里 71 条全是「详情拉取失败」，仍然分不出
                 // 「配额耗尽」和「接口抖动」，只能继续靠猜。
-                reason = "详情拉取失败（${hit.title}）：${detail.error ?: "数据源未给出原因"}"
+                reason = ScrapeFailure.DetailFailed(hit.title, detail.error)
             }
 
             // 详情全失败：用搜索结果自带的海报/评分/年份兜底，别让整条空着
@@ -114,11 +117,11 @@ class Scraper(private val settings: AppSettings) {
 
             // 这个搜索词命中了却拿不到可用字段，不代表换个词也拿不到。
             // 以前直接 break，等于把「命中但无海报」当成整条放弃，连豆瓣降级都不给机会。
-            reason = "TMDB 命中「${ranked.first().title}」但没有海报或评分"
+            reason = ScrapeFailure.NoPosterOrScore(ranked.first().title)
             continue
         }
 
-        failures[entry.id] = reason ?: "未命中"
+        failures[entry.id] = reason ?: ScrapeFailure.Unknown
 
         // TMDB 完全没救时才降级豆瓣：它只能给中文标题/简介/评分，没有分集元数据
         val doubanQuery = queries.first()

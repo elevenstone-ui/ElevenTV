@@ -8,9 +8,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.userText
 import com.eleventv.tv.data.model.SmbServer
 import com.eleventv.tv.ui.components.ConfirmDialog
 import com.eleventv.tv.ui.components.MessageDialog
@@ -22,6 +24,7 @@ import com.eleventv.tv.ui.components.VSpace
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
+import com.eleventv.tv.ui.resolveWith
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -58,6 +61,8 @@ fun StorageSettings(
     val okTitle = stringResource(R.string.settings_test_ok)
     val failTitle = stringResource(R.string.settings_test_fail)
     val unknownError = stringResource(R.string.common_unknown_error)
+    // 测速/测试在协程里跑，拿不到组合上下文：先取当前语言的 Resources
+    val res = LocalResources.current
     val speedFail = stringResource(R.string.settings_test_speed_fail)
     val speedTpl = stringResource(R.string.settings_test_speed_fmt)
     val okBodyTpl = stringResource(R.string.settings_test_ok_body_fmt)
@@ -122,7 +127,11 @@ fun StorageSettings(
                                             speedText,
                                         )
                                     } else {
-                                        failTitle to (r.exceptionOrNull()?.message ?: unknownError)
+                                        failTitle to (
+                                            r.exceptionOrNull()?.let {
+                                                it.userText()?.resolveWith(res) ?: it.message
+                                            } ?: unknownError
+                                            )
                                     }
                                 } finally {
                                     testingServerId = null

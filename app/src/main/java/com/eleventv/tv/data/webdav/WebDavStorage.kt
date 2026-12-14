@@ -3,7 +3,10 @@ package com.eleventv.tv.data.webdav
 import android.util.Base64
 import android.util.Log
 import android.util.Xml
+import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.SmbServer
+import com.eleventv.tv.data.model.TextId
+import com.eleventv.tv.data.model.text
 import com.eleventv.tv.data.storage.RemoteEntry
 import com.eleventv.tv.data.storage.RemoteStorage
 import org.xmlpull.v1.XmlPullParser
@@ -20,6 +23,11 @@ class DavException(
     cause: Throwable? = null,
     val retryable: Boolean = false,
     val notFound: Boolean = false,
+    /**
+     * 用户可见文案（[AppText]）。`message` 只留给日志：它短、技术向，
+     * 不带「检查用户名与密码」这类给用户看的话。
+     */
+    val text: AppText? = null,
 ) : IOException(message, cause)
 
 /** Basic 认证头；用户名为空表示匿名访问（不少 NAS 的 WebDAV 允许） */
@@ -108,21 +116,32 @@ private fun SmbServer.probeShareCase(wanted: String): String? {
  *
  * 只在「测试并保存」失败时调用，扫描路径上不做这些额外请求。
  */
-fun SmbServer.davNotFoundHint(): String {
+fun SmbServer.davNotFoundHint(): AppText? {
     val base = basePath.trim('/')
-    if (base.isBlank()) return ""
+    if (base.isBlank()) return null
 
     // 第一种：共享目录本身能列 → 错的只是「起始目录」。把真实子目录摊给用户
     val children = runCatching { WebDavStorage(this).use { it.list("") } }.getOrNull()
     if (children != null) {
         val dirs = children.filter { it.isDirectory }.map { it.name }.sorted()
-        if (dirs.isEmpty()) return "；共享目录「$base」下没有子目录，「起始目录」应该留空"
-        val shown = dirs.take(8).joinToString("、") + if (dirs.size > 8) " 等 ${dirs.size} 个" else ""
+        if (dirs.isEmpty()) return text(TextId.DAV_HINT_NO_SUBDIR, base)
+        // 目录名用「列表连接符」拼（中文「、」/ 英文 ", "），不写死标点
+        val head = AppText.Join(dirs.take(8).map { AppText.Raw(it) }, TextId.LIST_SEP)
+        val shown = if (dirs.size > 8) {
+            text(TextId.DAV_DIRS_MORE, head, dirs.size)
+        } else {
+            head
+        }
         val wrong = roots.map { it.path }.filter { it.isNotBlank() && dirs.none { d -> d == it } }
         return if (wrong.isEmpty()) {
-            "；共享目录「$base」可访问，子目录：$shown"
+            text(TextId.DAV_HINT_DIRS_OK, base, shown)
         } else {
-            "；共享目录「$base」可访问，但没有 ${wrong.joinToString("、")}。实际的子目录：$shown"
+            text(
+                TextId.DAV_HINT_DIRS_MISSING,
+                base,
+                AppText.Join(wrong.map { AppText.Raw(it) }, TextId.LIST_SEP),
+                shown,
+            )
         }
     }
 
@@ -138,15 +157,12 @@ fun SmbServer.davNotFoundHint(): String {
         val probe = copy(basePath = base.replaceFirst(first, candidate))
         val ok = runCatching { WebDavStorage(probe).use { it.list("") } }.isSuccess
         if (ok) {
-            return "；但「$candidate」可以连上——WebDAV 路径区分大小写（SMB 不区分），" +
-                "把路径前缀改成「$candidate」即可"
+            return text(TextId.DAV_HINT_CASE, candidate)
         }
     }
 
     // 第三种：同名的都连不上 → 共享没开 WebDAV 访问权
-    return "；共享目录「$first」无法通过 WebDAV 访问：威联通需在" +
-        "「控制台 → 权限 → 共享文件夹 → 编辑共享文件夹 → WebDAV 访问权限」勾选该共享" +
-        "（只开 WebDAV 服务、不给共享授权，表现出来就是 404）"
+    return text(TextId.DAV_HINT_QNAP, first)
 }
 
 /**
@@ -214,26 +230,38 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
             throw e
         } catch (e: javax.net.ssl.SSLHandshakeException) {
             throw DavException(
-                "HTTPS 证书校验失败：NAS 多为自签证书，改用 HTTP（关掉 TLS）即可",
+                "TLS handshake failed",
                 e,
+                text = text(TextId.DAV_SSL),
             )
         } catch (e: java.net.SocketTimeoutException) {
             throw DavException(
-                "WebDAV 连接超时（${READ_TIMEOUT_MS / 1000} 秒无响应）：地址或端口不通；请求 $safeUrl",
+                "PROPFIND timeout ${READ_TIMEOUT_MS / 1000}s $safeUrl",
                 e,
                 retryable = true,
+                text = text(TextId.DAV_TIMEOUT, READ_TIMEOUT_MS / 1000, safeUrl),
             )
         } catch (e: java.net.ConnectException) {
             throw DavException(
-                "连不上 ${server.host}:${server.port}：检查 NAS 是否在线、该端口是否有服务在监听（或被防火墙拦了）",
+                "connect failed ${server.host}:${server.port}",
                 e,
                 retryable = true,
+                text = text(TextId.DAV_CONNECT_FAILED, server.host, server.port),
             )
         } catch (e: java.net.UnknownHostException) {
-            throw DavException("域名解析失败（${server.host}）：局域网里直接填 IP 更稳", e)
+            throw DavException(
+                "DNS failed ${server.host}",
+                e,
+                text = text(TextId.DAV_DNS, server.host),
+            )
         } catch (e: IOException) {
             // 服务器把连接掐了、或者返回了半截响应。局域网抖动居多，值得重试一次
-            throw DavException("WebDAV 连接中断：${e.message ?: "连接被关闭"}；请求 $safeUrl", e, retryable = true)
+            throw DavException(
+                "connection dropped: ${e.message} $safeUrl",
+                e,
+                retryable = true,
+                text = text(TextId.DAV_INTERRUPTED, e.message ?: "", safeUrl),
+            )
         }
 
         // PROPFIND 不是 GET，Java 的自动跳转不会生效；补 `/` 或 http→https 的跳转得自己跟
@@ -248,43 +276,62 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
         // 报错必须带上真实请求的 URL：用户拿这一行直接粘到电脑浏览器里，
         // 就能把「App 参数错」和「NAS 没开 WebDAV / 端口不对」区分开，
         // 否则只能在电视上反复试，一次一条猜测。
-        val where = "；请求 $safeUrl"
         when (response.code) {
             in 200..299 -> Unit
             // 303 语义要求改用 GET，不能继续用 PROPFIND 跟随；给明确提示而不是绕圈
             303 -> throw DavException(
-                "WebDAV 返回 303（要求改用 GET），PROPFIND 无法继续跟随；检查路径前缀与末尾斜杠$where",
+                "PROPFIND 303 $safeUrl",
+                text = text(TextId.DAV_303, safeUrl),
             )
             401 -> throw DavException(
-                "WebDAV 认证失败（401）：检查用户名与密码" +
-                    (if (server.username.isBlank()) "——当前未填写用户名" else "") + where,
-            )
-            403 -> throw DavException(
-                if (server.basePath.isBlank()) {
-                    // 浏览器打开 `http://NAS:5005/` 看到 Forbidden 就是这个：服务是通的，
-                    // 只是 NAS 一律不允许列出根目录。它不代表账号没权限。
-                    val hint = "WebDAV 拒绝列出根目录（403）：「路径前缀」必须填共享名（如 media），" +
-                        "留空会去列 NAS 根，任何账号都会被拒"
-                    hint + where
+                "PROPFIND 401 $safeUrl",
+                text = if (server.username.isBlank()) {
+                    text(TextId.DAV_401_NO_USER, safeUrl)
                 } else {
-                    val hint = "WebDAV 无权限（403）：该账号不能访问 ${server.basePath}。" +
-                        "威联通要在「控制台 → 权限设定 → 共享文件夹」给该共享开 WebDAV 权限"
-                    hint + where
+                    text(TextId.DAV_401, safeUrl)
                 },
             )
-            404 -> throw DavException("WebDAV 路径不存在（404）：检查${PATH_HINT}$where", notFound = true)
-            405 -> throw DavException(
-                "该地址不支持 WebDAV（405）：端口很可能填成了管理后台。"
-                    + "威联通在「控制台 → 网络和文件服务 → Win/Mac/NFS/WebDAV」勾选「启用 WebDAV」，"
-                    + "端口以那个页面显示的为准（常见 5005/5006，可自定义）" + where,
+            403 -> throw DavException(
+                "PROPFIND 403 $safeUrl",
+                text = if (server.basePath.isBlank()) {
+                    // 浏览器打开 `http://NAS:5005/` 看到 Forbidden 就是这个：服务是通的，
+                    // 只是 NAS 一律不允许列出根目录。它不代表账号没权限。
+                    text(TextId.DAV_403_ROOT)
+                } else {
+                    text(TextId.DAV_403_PATH, server.basePath)
+                },
             )
-            409 -> throw DavException("WebDAV 冲突（409）：路径不是目录" + where)
-            423 -> throw DavException("WebDAV 资源被锁定（423）" + where)
-            500, 502, 503, 504 -> throw DavException("WebDAV 服务暂不可用（HTTP ${response.code}）$where", retryable = true)
+            404 -> throw DavException(
+                "PROPFIND 404 $safeUrl",
+                notFound = true,
+                text = text(TextId.DAV_404, text(TextId.DAV_PATH_HINT), safeUrl),
+            )
+            405 -> throw DavException(
+                "PROPFIND 405 $safeUrl",
+                text = text(TextId.DAV_405, safeUrl),
+            )
+            409 -> throw DavException(
+                "PROPFIND 409 $safeUrl",
+                text = text(TextId.DAV_409, safeUrl),
+            )
+            423 -> throw DavException(
+                "PROPFIND 423 $safeUrl",
+                text = text(TextId.DAV_423, safeUrl),
+            )
+            500, 502, 503, 504 -> throw DavException(
+                "PROPFIND ${response.code} $safeUrl",
+                retryable = true,
+                text = text(TextId.DAV_5XX, response.code, safeUrl),
+            )
             else -> {
                 val desc = statusText(response.code)
                 throw DavException(
-                    "WebDAV 请求失败（HTTP ${response.code}${if (desc.isEmpty()) "" else " $desc"}）$where",
+                    "PROPFIND ${response.code} $safeUrl",
+                    text = if (desc === AppText.None) {
+                        text(TextId.DAV_OTHER_PLAIN, response.code, safeUrl)
+                    } else {
+                        text(TextId.DAV_OTHER, response.code, desc, safeUrl)
+                    },
                 )
             }
         }
@@ -293,20 +340,20 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
     }
 
     /** 只给报错文案用的粗粒度状态描述，避免用户对着一个裸数字查文档 */
-    private fun statusText(code: Int): String = when (code) {
-        400 -> "请求有误"
-        405 -> "方法不被允许"
-        406 -> "服务端无法满足 Accept"
-        408 -> "服务端读超时"
-        413 -> "请求体过大"
-        414 -> "URL 过长"
-        422 -> "无法处理"
-        429 -> "请求过于频繁"
-        501 -> "服务端不支持 PROPFIND"
-        507 -> "存储空间不足"
-        in 300..399 -> "重定向"
-        in 500..599 -> "服务端错误"
-        else -> ""
+    private fun statusText(code: Int): AppText = when (code) {
+        400 -> text(TextId.DAV_STATUS_400)
+        405 -> text(TextId.DAV_STATUS_405)
+        406 -> text(TextId.DAV_STATUS_406)
+        408 -> text(TextId.DAV_STATUS_408)
+        413 -> text(TextId.DAV_STATUS_413)
+        414 -> text(TextId.DAV_STATUS_414)
+        422 -> text(TextId.DAV_STATUS_422)
+        429 -> text(TextId.DAV_STATUS_429)
+        501 -> text(TextId.DAV_STATUS_501)
+        507 -> text(TextId.DAV_STATUS_507)
+        in 300..399 -> text(TextId.DAV_STATUS_REDIRECT)
+        in 500..599 -> text(TextId.DAV_STATUS_SERVER_ERROR)
+        else -> AppText.None
     }
 
     /** 报错文案用的 URL：保留 scheme/host/port/path，去掉可能含 token 的 query */
@@ -434,7 +481,6 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
         const val CONNECT_TIMEOUT_MS = 10_000
         const val READ_TIMEOUT_MS = 30_000
         const val USER_AGENT = "ElevenTV/2.1 (Android TV)"
-        const val PATH_HINT = " 路径前缀（basePath）是否与 NAS 上的共享目录一致"
         // 303 语义要求改用 GET，不能继续用 PROPFIND 跟随，故不列入自动跳转
         val REDIRECTS = setOf(301, 302, 307, 308)
         /** 重试前的静置：立刻重打容易撞上 NAS 同一个过载窗口 */

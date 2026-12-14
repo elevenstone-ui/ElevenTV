@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.AppSettings
@@ -26,6 +27,7 @@ import com.eleventv.tv.ui.components.VSpace
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
+import com.eleventv.tv.ui.resolveWith
 import kotlinx.coroutines.launch
 
 /**
@@ -65,6 +67,8 @@ fun LibrarySettings(
 
     // 协程 / lambda 里不能用 stringResource，先把要拼的文案取好
     val colon = stringResource(R.string.common_colon)
+    // 诊断结果在协程里拼（拿不到组合上下文），先把当前语言的 Resources 取出来
+    val res = LocalResources.current
     val diagnoseTitle = stringResource(R.string.settings_diagnose_title)
     val unmatchedTitle = stringResource(R.string.settings_unmatched_title_fmt, unmatched.size)
     val unmatchedNone = stringResource(R.string.settings_unmatched_none)
@@ -307,7 +311,8 @@ fun LibrarySettings(
                                 val items = onDiagnose()
                                 diagnosing = false
                                 message = diagnoseTitle to items.joinToString("\n") {
-                                    (if (it.ok) "✓ " else "✗ ") + it.name + colon + it.detail
+                                    (if (it.ok) "✓ " else "✗ ") +
+                                        it.name.resolveWith(res) + colon + it.detail.resolveWith(res)
                                 }
                             }
                         },

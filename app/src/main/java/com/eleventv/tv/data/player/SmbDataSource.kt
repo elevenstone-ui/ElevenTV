@@ -11,6 +11,8 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DataSourceException
 import com.eleventv.tv.data.model.SmbServer
+import com.eleventv.tv.data.model.TextId
+import com.eleventv.tv.data.model.text
 import com.eleventv.tv.data.smb.SmbException
 import com.eleventv.tv.data.smb.SmbFile
 import com.eleventv.tv.data.smb.SmbPool
@@ -243,7 +245,10 @@ class SmbDataSource(
         val target = dataSpec.uri.path?.trimStart('/').orEmpty()
         if (target.isBlank()) {
             throw DataSourceException(
-                IllegalArgumentException("SMB URI 缺少路径：${dataSpec.uri}"),
+                SmbException(
+                    "SMB URI has no path: ${dataSpec.uri}",
+                    text = text(TextId.PLAYER_SMB_URI_NO_PATH, dataSpec.uri.toString()),
+                ),
                 PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
             )
         }
@@ -307,7 +312,10 @@ class SmbDataSource(
             pool.invalidate(server)
         }
         throw DataSourceException(
-            last ?: SmbException("无法打开 $target"),
+            last ?: SmbException(
+                "open failed: $target",
+                text = text(TextId.PLAYER_SMB_OPEN_FAILED, target),
+            ),
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
         )
     }
@@ -361,7 +369,14 @@ class SmbDataSource(
                     // 已有「自动重试一次」的逻辑）。先作废这条连接，避免重试时又拿到它。
                     pool.invalidate(server)
                     throw DataSourceException(
-                        IOException("连续 ${attempt + 1} 次读到 0 字节，剩余 $bytesRemaining 字节未读"),
+                        SmbException(
+                            "zero reads: ${attempt + 1}, $bytesRemaining bytes left",
+                            text = text(
+                                TextId.PLAYER_SMB_ZERO_READ,
+                                attempt + 1,
+                                bytesRemaining,
+                            ),
+                        ),
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                     )
                 }
@@ -475,7 +490,7 @@ class SmbDataSource(
         // 关掉它并如实报错，让 ExoPlayer 走正常的「已释放」路径。
         if (closed) {
             runCatching { fresh.close() }
-            throw IOException("SMB 数据源已关闭，放弃重连")
+            throw SmbException("closed", text = text(TextId.PLAYER_SMB_CLOSED))
         }
         handle = fresh
         SmbIoStats.incReconnect()

@@ -4,14 +4,52 @@
 
 ## 当前版本
 
-- **2.2.9-webdav**（versionCode 114）
+- **2.2.10-webdav**（versionCode 115）
 - 交付文件：
-  - `ElevenTV-2.2.9-webdav-debug.apk` — 可安装的 debug 包（`-debug` 后缀由构建自动追加，用于和同号 release 包区分）
-  - `ElevenTV-2.0-src-2.2.9.zip` — 完整源码与构建配置（不含审查记录）
+  - `ElevenTV-2.2.10-webdav-debug.apk` — 可安装的 debug 包（`-debug` 后缀由构建自动追加，用于和同号 release 包区分）
+  - `ElevenTV-2.0-src-2.2.10.zip` — 完整源码与构建配置（不含审查记录）
 
 > 每次升版都要同步更新本文件的版本号、交付文件名与新增功能，别让 README 落到代码后面。
 
 ## 功能
+
+### 2.2.10（本版改动）
+
+本版把**数据层最后一批面向用户的提示**搬进三语资源，也就是 2.2.8 与 2.2.9 两版都记在「仍待迁移 / 已知遗留」里的那一批：扫描与刮削的进度和结果、未命中清单、网络诊断、备份与恢复、SMB / WebDAV 的连接错误、播放器数据源异常。到这一版，界面上不会再出现「中文界面夹一条英文技术串」或反过来。
+
+**做法：文案变成「资源键 + 参数」，由界面层渲染**
+
+新增 `data/model/AppText.kt`：`Of(id, args)` / `Count(id, count, args)` / `Raw(text)` / `Join(parts, separator)`。数据层只说「哪条文案、什么参数」，`ui/TextIds.kt` 把 143 个 `TextId` 映射到资源，映射写成**穷尽** `when`——新增文案忘了给资源，编译期就报错。
+
+- **为什么不直接在数据层拼字符串**：拼好的成品串一旦存进 `JobState`，用户切了界面语言之后，那条「扫描完成：338 部」会一直卡在旧语言上，直到下次扫描。现在 `JobState.message / error` 的类型是 `AppText`，切语言只是重组，正在显示的任务条跟着换。
+- **为什么用枚举而不是 `@StringRes Int`**：数据层引用 `R` 会让数据层反向依赖 UI（`ui/KindLabels.kt` 里对 `labelRes` 的处理就是这个理由）。枚举留在数据层、资源映射留在 UI，两边各自干净。
+- **参数可以嵌套**：「详情拉取失败（%1$s）：%2$s」的第二段本身也是一条结构化文案（429 / 401 / 连不上），渲染时先递归解开再交给资源格式化，不会出现「外层换语言、内层还是中文」。
+
+**逐项改动**
+
+- **扫描 / 刮削状态**（`LocalRepository`）：16 条状态文案全部改成模板。完成信息里的「已刮削 N」「N 个目录读取失败」「N 个目录层级超限」「耗时 N 秒」是分段拼接，哪段没有就不出现；计数走 `plurals`，英文不会再出现「1 folders failed」。
+- **未命中清单**（`Scraper` + 新增 `ScrapeFailure`）：失败原因从「拼好的中文串」变成 `sealed interface`——`NoTitle` / `RequestFailed(cause)` / `NotFound(query)` / `DetailFailed(title, cause)` / `NoPosterOrScore(title)`。类别是枚举（`FailureCategory`），任务栏聚合与清单排序都看类别，不再 `reason.startsWith("网络/凭证问题")`——那条判据切英文就失效，之前是靠中文前缀维持的。
+- **网络诊断**（`ScrapeDiagnostics`）：`Item.name / detail` 也改成 `AppText`，整页（DNS / TMDB 探活 / 搜索 / 海报 CDN / 豆瓣 / fanart）随语言切换。
+- **备份与恢复**（`BackupManager`）：`Export / Inspect / Restore` 三个结果里的 `reason` 全部结构化，内部失败改用 `BackupFailure(AppText)` 抛出，系统异常（磁盘满、权限）保留原文兜底。
+- **SMB / WebDAV**（`SmbException` / `DavException`）：异常多带一个 `text: AppText?`，`message` 只留给日志（`PROPFIND 401 …` / `read failed: …`）。404 的自诊断提示（真实子目录、大小写修正建议、威联通共享授权）也结构化，目录名用「列表连接符」拼，英文下是逗号而不是顿号。
+- **播放器错误页**（`PlayerState.rootMessage`）：先看异常链上有没有结构化文案，有就按当前语言渲染；没有才退回原来的「取最内层 message」。
+- **详情页数据源名**：数据层存的是源的名字（`TMDB` / `豆瓣`），英文界面下「豆瓣」显示成 Douban，不用迁移已入库的数据。
+
+**顺手清掉一处死代码**
+
+`LocalRepository.homeRows()` 里还在产出「继续播放」那一行（`CardType.Wide`），但 2.2 定版把它升格成首页主视觉之后，首页已经把这行过滤掉了——算出来没人用，还因为 `homeRows` 以 `playback` 为 key，播放中每 15 秒就要对整库重跑一次排序。删掉这行与 `ROW_CONTINUE` 常量，行为不变。
+
+**验证**
+
+- 三语键集 **641 / 641 / 641** 逐个核对一致，每条文案的占位符（`%1$d` / `%2$s` 的位置与类型）三语全等——这条用脚本全量比过，不是抽查。
+- 143 个 `TextId` 全部有映射、全部在代码里用到、无重复映射到同一条资源。
+- 单测 **434 / 0 / 0 跳过**（2.2.9 为 427，本版新增 7 条）：`ScrapeFailureTest` 钉住「同类失败必同类、详情失败带片名与原因、无原因时有兜底」；`BackupManagerTest` 的三处断言从「匹配中文片段」改成「匹配文案键」，改措辞不会再误报。
+
+**已知遗留（本版不动，理由写在这里）**
+
+- `JsonStore` 里 `.corrupt` 文件的原因串（「文件为空（疑似断电截断）」）：只进日志与文件名，不显示给用户。
+- `FilenameParser` / `Scanner` 的中文关键词与正则（「第 N 集」「杜比视界」「纪录片」等）：是**匹配用**的词表，翻译了反而匹配不上。
+- `MediaKind.label` 等数据层展示名：刮削关键词与日志在用，界面一律走 `ui/KindLabels.kt` 的 `labelRes`。
 
 ### 2.2.9（本版改动）
 

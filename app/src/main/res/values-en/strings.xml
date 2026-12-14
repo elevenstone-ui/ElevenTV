@@ -564,4 +564,176 @@
     <string name="app_exit_text">You will return to the TV home screen. The library and playback progress are saved.</string>
     <string name="diag_no_reason">(no reason recorded this round)</string>
     <string name="diag_root_dir">(root / loose files)</string>
+
+    <!-- ===== Data-layer copy (scan / scrape / transport / backup / diagnostics) ===== -->
+
+    <!-- Scan -->
+    <string name="job_scan_no_server">No NAS server added yet</string>
+    <string name="job_scan_all_disabled">All servers are disabled. Scanning would wipe the library, so it was cancelled. Enable at least one server first.</string>
+    <string name="job_scan_connecting">Connecting to server…</string>
+    <string name="job_scan_progress_fmt">Scanning: %1$s</string>
+    <string name="job_scan_done_base_fmt">Scan complete: %1$d found, %2$d scraped</string>
+    <string name="job_scan_done_elapsed_fmt">, %1$d s</string>
+    <string name="job_scan_empty_base">This scan found no videos at all</string>
+    <string name="job_scan_empty_kept">, the previous library was kept</string>
+    <string name="job_scan_empty_no_kept">, the library stays empty (no earlier data to keep)</string>
+    <string name="job_scan_empty_tail">. Check that the NAS is online and that the share and library root are correct.</string>
+    <string name="job_scan_stopped">Scan stopped</string>
+    <string name="job_scan_failed">Scan failed</string>
+
+    <!-- Scrape -->
+    <string name="job_scrape_no_key">No TMDB API key configured: add an API key or read token under Settings → Scraping</string>
+    <string name="job_scrape_all_done">Everything is already scraped</string>
+    <string name="job_scrape_preparing">Preparing to scrape…</string>
+    <string name="job_scrape_progress_fmt">Scraping: %1$s</string>
+    <string name="job_scrape_none_ok_top_fmt">Nothing scraped: %1$d failed, mostly %2$s (run Settings → Scraping → Network diagnostics for details)</string>
+    <string name="job_scrape_none_ok_fmt">Nothing scraped: %1$d failed (run Settings → Scraping → Network diagnostics for details)</string>
+    <string name="job_scrape_done_fmt">Scraped %1$d of %2$d</string>
+    <string name="job_scrape_done_failed_fmt">; %1$d failed</string>
+    <string name="job_scrape_done_top_fmt">, mostly %1$s</string>
+    <string name="job_scrape_cancelled">Scraping cancelled</string>
+    <string name="job_scrape_failed">Scraping failed</string>
+    <string name="job_scrape_cleared">Scraped metadata cleared</string>
+
+    <!-- Unmatched list -->
+    <string name="miss_cat_network">Network / credentials</string>
+    <string name="miss_cat_not_found">Not found on TMDB (title or naming)</string>
+    <string name="miss_cat_detail">TMDB detail request failed</string>
+    <string name="miss_cat_no_metadata">Matched but no poster or rating</string>
+    <string name="miss_no_title">No usable title in the file name</string>
+    <string name="miss_network_fmt">Network / credentials: %1$s</string>
+    <string name="miss_not_found_fmt">Not found on TMDB for %1$s</string>
+    <string name="miss_detail_fmt">Detail request failed (%1$s): %2$s</string>
+    <string name="miss_no_poster_fmt">Matched %1$s but got no poster or rating</string>
+    <string name="miss_none">No match</string>
+
+    <!-- TMDB transport -->
+    <string name="tmdb_no_cred">No TMDB credentials configured</string>
+    <string name="tmdb_rate_limited_fmt">TMDB rate limit (HTTP 429), backing off, retry in about %1$d min</string>
+    <string name="tmdb_bad_body_fmt">TMDB returned unparsable content (HTTP %1$d)</string>
+    <string name="tmdb_bad_cred">TMDB credentials rejected (HTTP 401), switched to the backup key</string>
+    <string name="tmdb_unreachable">Cannot reach TMDB (network down). Try again later or run Network diagnostics</string>
+    <string name="tmdb_http_fmt">TMDB HTTP %1$d</string>
+    <string name="tmdb_no_usable_cred">No usable TMDB credentials</string>
+    <string name="tmdb_request_failed">TMDB request failed (no response)</string>
+    <string name="tmdb_request_error">TMDB request error</string>
+    <string name="tmdb_probe_ok">OK (credentials valid)</string>
+    <string name="tmdb_probe_zero_hits">Request succeeded but 0 hits (key permissions or search terms)</string>
+    <string name="tmdb_probe_hits_fmt">OK (Inception returned %1$d hits)</string>
+
+    <!-- Network diagnostics -->
+    <string name="netdiag_doh_name_fmt">DoH lookup %1$s</string>
+    <string name="netdiag_doh_fail">Failed: neither DoH nor system DNS resolved the host</string>
+    <string name="netdiag_tmdb_api">TMDB API</string>
+    <string name="netdiag_tmdb_search">TMDB search (first scrape step)</string>
+    <string name="netdiag_tmdb_poster">TMDB image CDN</string>
+    <string name="netdiag_ok">OK</string>
+    <string name="netdiag_connect_sni">Cannot connect (typical SNI blocking; healthy DNS does not help)</string>
+    <string name="netdiag_http_fmt">HTTP %1$d</string>
+    <string name="netdiag_no_proxy">; no proxy configured</string>
+    <string name="netdiag_proxy_fmt">; via proxy %1$s</string>
+    <string name="netdiag_proxy_hint">. Enable Douban posters or set a reachable image proxy prefix</string>
+    <string name="netdiag_douban_img">Douban image CDN</string>
+    <string name="netdiag_douban_img_ok">OK (Douban poster fallback works)</string>
+    <string name="netdiag_connect_fail">Cannot connect</string>
+    <string name="netdiag_http_418_fmt">HTTP %1$d (418 = anti-bot block)</string>
+    <string name="netdiag_fanart">fanart.tv</string>
+    <string name="netdiag_fanart_skip">No key configured, source skipped</string>
+    <string name="netdiag_http_401_fmt">HTTP %1$d (401 = invalid key)</string>
+    <string name="netdiag_douban">Douban</string>
+    <string name="netdiag_douban_ok">Reachable (empty results under rate limiting)</string>
+
+    <!-- Backup / restore -->
+    <string name="backup_rename_failed">Could not rename the backup file</string>
+    <string name="backup_export_failed">Export failed</string>
+    <string name="backup_not_found">Backup file not found</string>
+    <string name="backup_no_manifest_fmt">Missing %1$s, this is not an ElevenTV backup</string>
+    <string name="backup_manifest_corrupt">Backup manifest is corrupted and cannot be read</string>
+    <string name="backup_format_newer_fmt">Backup format version %1$d is newer than the supported %2$d, please update the app</string>
+    <string name="backup_missing_item_fmt">Missing %1$s</string>
+    <string name="backup_size_mismatch_fmt">%1$s size mismatch</string>
+    <string name="backup_sha_mismatch_fmt">%1$s checksum mismatch (file may be corrupted)</string>
+    <string name="backup_read_failed">Could not read the backup</string>
+    <string name="backup_verify_failed">Backup verification failed</string>
+    <string name="backup_read_item_failed_fmt">Could not read %1$s</string>
+    <string name="backup_snapshot_failed_fmt">Could not snapshot %1$s</string>
+    <string name="backup_write_failed_fmt">Could not write %1$s</string>
+    <string name="backup_restore_rolled_fmt">%1$s; rolled back %2$d of %3$d files</string>
+    <string name="backup_restore_failed">Restore failed</string>
+    <string name="backup_dir_unavailable">Data directory unavailable, cannot restore</string>
+    <string name="backup_unknown_entry_fmt">Backup contains unknown entry %1$s; only managed data files are accepted (%2$s)</string>
+    <string name="backup_bad_name_fmt">Illegal backup entry name %1$s</string>
+    <string name="backup_unparsable_name_fmt">Cannot parse backup entry name %1$s</string>
+    <string name="backup_escape_path_fmt">Backup entry %1$s would be written outside the data directory, rejected</string>
+
+    <!-- SMB -->
+    <string name="smb_closed">File handle already closed</string>
+    <string name="smb_read_failed_fmt">Read failed: %1$s</string>
+    <string name="smb_open_share_failed_fmt">Cannot open share %1$s: %2$s</string>
+    <string name="smb_list_dir_failed_fmt">Cannot list directory %1$s</string>
+    <string name="smb_open_path_failed_fmt">Cannot open %1$s: %2$s</string>
+    <string name="smb_auth_failed_fmt">Authentication failed, check the user name and password (%1$s)</string>
+    <string name="smb_connect_failed_fmt">Cannot connect to %1$s, check the address, port and network</string>
+    <string name="smb_share_not_found_fmt">Share %1$s not found, check the share name</string>
+    <string name="smb_connect_failed_reason_fmt">Connection to %1$s failed: %2$s</string>
+    <string name="smb_no_server">No server configured</string>
+
+    <!-- WebDAV -->
+    <string name="dav_ssl">HTTPS certificate check failed. NAS devices usually use self-signed certificates; switch to HTTP (turn TLS off)</string>
+    <string name="dav_timeout_fmt">WebDAV timed out (%1$d s without response): address or port unreachable; request %2$s</string>
+    <string name="dav_connect_failed_fmt">Cannot connect to %1$s:%2$d: check that the NAS is online and something listens on that port (or a firewall blocks it)</string>
+    <string name="dav_dns_fmt">DNS lookup failed (%1$s): using an IP address is more reliable on a LAN</string>
+    <string name="dav_interrupted_fmt">WebDAV connection dropped: %1$s; request %2$s</string>
+    <string name="dav_303_fmt">WebDAV returned 303 (GET required); PROPFIND cannot follow it. Check the path prefix and the trailing slash; request %1$s</string>
+    <string name="dav_401_fmt">WebDAV authentication failed (401): check the user name and password; request %1$s</string>
+    <string name="dav_401_no_user_fmt">WebDAV authentication failed (401): check the user name and password — no user name is set; request %1$s</string>
+    <string name="dav_403_root">WebDAV refused to list the root (403): the path prefix must be a share name (for example media). Leaving it empty lists the NAS root, which every account is denied</string>
+    <string name="dav_403_path_fmt">WebDAV permission denied (403): this account cannot access %1$s. On QNAP, grant WebDAV access for that share under Control Panel → Privilege → Shared Folders</string>
+    <string name="dav_404_fmt">WebDAV path not found (404): check %1$s; request %2$s</string>
+    <string name="dav_405_fmt">This address does not speak WebDAV (405): the port is probably the admin UI. On QNAP enable WebDAV under Control Panel → Network and File Service → Win/Mac/NFS/WebDAV and use the port shown there (often 5005/5006); request %1$s</string>
+    <string name="dav_409_fmt">WebDAV conflict (409): the path is not a directory; request %1$s</string>
+    <string name="dav_423_fmt">WebDAV resource locked (423); request %1$s</string>
+    <string name="dav_5xx_fmt">WebDAV service unavailable (HTTP %1$d); request %2$s</string>
+    <string name="dav_other_fmt">WebDAV request failed (HTTP %1$d %2$s); request %3$s</string>
+    <string name="dav_path_hint">the path prefix and the trailing slash</string>
+    <string name="dav_dirs_more_fmt">%1$s and %2$d more</string>
+    <string name="dav_hint_no_subdir_fmt">; share %1$s has no subfolders, the start folder should be empty</string>
+    <string name="dav_hint_dirs_ok_fmt">; share %1$s is reachable, subfolders: %2$s</string>
+    <string name="dav_hint_dirs_missing_fmt">; share %1$s is reachable but %2$s does not exist. Actual subfolders: %3$s</string>
+    <string name="dav_hint_case_fmt">; but %1$s works — WebDAV paths are case sensitive (SMB is not), change the path prefix to %1$s</string>
+    <string name="dav_hint_qnap_fmt">; share %1$s is not reachable over WebDAV: on QNAP tick the share under Control Panel → Privilege → Shared Folders → Edit Shared Folder → WebDAV access (enabling the WebDAV service without granting the share shows up as 404)</string>
+    <string name="dav_status_400">bad request</string>
+    <string name="dav_status_405">method not allowed</string>
+    <string name="dav_status_406">server cannot satisfy Accept</string>
+    <string name="dav_status_408">server read timeout</string>
+    <string name="dav_status_413">payload too large</string>
+    <string name="dav_status_414">URL too long</string>
+    <string name="dav_status_422">unprocessable</string>
+    <string name="dav_status_429">too many requests</string>
+    <string name="dav_status_501">server does not support PROPFIND</string>
+    <string name="dav_status_507">insufficient storage</string>
+    <string name="dav_status_redirect">redirect</string>
+    <string name="dav_status_server_error">server error</string>
+
+    <!-- Player data source -->
+    <string name="player_smb_uri_no_path_fmt">SMB URI has no path: %1$s</string>
+    <string name="player_smb_open_failed_fmt">Cannot open %1$s</string>
+    <string name="player_smb_zero_read_fmt">%1$d consecutive zero-byte reads, %2$d bytes still unread</string>
+    <string name="player_smb_closed">SMB data source closed, giving up reconnect</string>
+
+    <!-- Common -->
+    <plurals name="job_scan_done_failed_dirs">
+        <item quantity="one">; %1$d folder failed, results may be incomplete (previous results kept)</item>
+        <item quantity="other">; %1$d folders failed, results may be incomplete (previous results kept)</item>
+    </plurals>
+    <plurals name="job_scan_done_deep_dirs">
+        <item quantity="one">; %1$d folder deeper than 8 levels was skipped (previous results kept)</item>
+        <item quantity="other">; %1$d folders deeper than 8 levels were skipped (previous results kept)</item>
+    </plurals>
+    <plurals name="job_scan_empty_failed_dirs">
+        <item quantity="one">(%1$d folder failed)</item>
+        <item quantity="other">(%1$d folders failed)</item>
+    </plurals>
+    <string name="dav_other_plain_fmt">WebDAV request failed (HTTP %1$d); request %2$s</string>
+    <string name="source_douban">Douban</string>
 </resources>

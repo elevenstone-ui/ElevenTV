@@ -15,6 +15,7 @@ import com.eleventv.tv.data.model.SmbServer
 import com.eleventv.tv.data.iptv.IptvResult
 import com.eleventv.tv.data.iptv.LiveChannel
 import com.eleventv.tv.data.iptv.IptvTab
+import com.eleventv.tv.data.scrape.ScrapeFailure
 import com.eleventv.tv.data.scrape.ScrapeHit
 import com.eleventv.tv.data.smb.SmbEntry
 import kotlinx.coroutines.flow.StateFlow
@@ -40,7 +41,7 @@ interface ElevenRepository {
      * 只存在内存、不落盘：给设置页「未命中清单」逐条显示，避免只报一个 top 原因
      * 时把 429、详情失败、搜不到混在一起看不出分布。
      */
-    val scrapeFailures: StateFlow<Map<String, String>>
+    val scrapeFailures: StateFlow<Map<String, ScrapeFailure>>
 
     /**
      * 本地配置是否已载入完成。

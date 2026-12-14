@@ -27,6 +27,8 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import com.eleventv.tv.R
+import com.eleventv.tv.data.model.userText
+import com.eleventv.tv.ui.resolveWith
 import com.eleventv.tv.data.player.HttpIoStats
 import com.eleventv.tv.data.player.SmbIoStats
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -1716,6 +1718,15 @@ class PlayerState(
      * `SmbException: STATUS_NETWORK_NAME_DELETED`。
      */
     private fun rootMessage(e: Throwable): String? {
+        // 结构化文案优先：SMB / WebDAV 的异常带 AppText，按当前界面语言渲染。
+        // 否则错误页会把 `read failed: …` / `PROPFIND 401 …` 这类给日志看的技术串
+        // 原样贴出来（中文界面夹英文、英文界面夹中文）。
+        var structured: Throwable? = e
+        while (structured != null) {
+            structured.userText()?.let { return it.resolveWith(context.resources) }
+            structured = structured.cause
+        }
+
         var t: Throwable? = e
         var best: String? = null
         var depth = 0

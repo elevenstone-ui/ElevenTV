@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import com.eleventv.tv.R
 import com.eleventv.tv.ui.components.ConfirmDialog
@@ -21,6 +22,7 @@ import com.eleventv.tv.ui.components.VSpace
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
+import com.eleventv.tv.ui.resolveWith
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -40,6 +42,8 @@ fun BackupSettings(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    // 导出/恢复结果在协程里取，拿不到组合上下文：先取当前语言的 Resources
+    val res = LocalResources.current
     val focus = rememberSettingsFocus()
 
     var backups by remember { mutableStateOf(onListBackups()) }
@@ -117,7 +121,7 @@ fun BackupSettings(
                                         emptyTitle to emptyBody
 
                                     is com.eleventv.tv.data.store.ExportResult.Failure ->
-                                        exportFailTitle to r.reason
+                                        exportFailTitle to r.reason.resolveWith(res)
                                 }
                             }
                         },
@@ -143,7 +147,7 @@ fun BackupSettings(
                                         restoreCandidate = b.name to ins
 
                                     is com.eleventv.tv.data.store.InspectResult.Bad ->
-                                        message = badTitle to ins.reason
+                                        message = badTitle to ins.reason.resolveWith(res)
                                 }
                             },
                         )
@@ -177,7 +181,7 @@ fun BackupSettings(
                             restoreOkTitle to restoreOkTpl.format(Locale.getDefault(), r.fileCount)
 
                         is com.eleventv.tv.data.store.RestoreResult.Failure ->
-                            restoreFailTitle to r.reason
+                            restoreFailTitle to r.reason.resolveWith(res)
                     }
                 }
             },
