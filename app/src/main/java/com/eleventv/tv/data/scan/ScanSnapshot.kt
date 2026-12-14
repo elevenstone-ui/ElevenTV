@@ -1,0 +1,90 @@
+package com.eleventv.tv.data.scan
+
+import kotlinx.serialization.Serializable
+
+/**
+ * 增量扫描快照：记录上一次成功扫描时每个目录的「指纹」与可直接回放的内容。
+ *
+ * 命中机制：下次扫描列出某目录 P 时，算出 P 的当前指纹（P 的直接文件签名 + 每个子目录的
+ * 名字与 mtime）；与快照一致 → 说明 P 这层没变、且所有子目录的 mtime 都没变。
+ * 目录 mtime 变了通常意味着该目录内部有增删，所以「子目录 mtime 全没变」≈「整棵子树没变」，
+ * 于是可以回放快照、不再向下 list——这就是「库里没加新片时几乎零网络开销」的来源。
+ *
+ * 安全兜底：个别服务器不给目录 mtime（值恒为 0）。这种子目录无法据此判断内部有没有变，
+ * 因此回放时必须逐个子目录检查 mtime：mtime>0 才跳过（内部确实没变），mtime==0 则照旧全量 list，
+ * 最坏退回今天的行为，绝不漏扫新片。
+ *
+ * 指纹只依赖 [RemoteStorage.list] 返回的 name/sizeBytes/modifiedAt，协议无关，
+ * 同一份快照对 SMB 和 WebDAV 都成立。
+ */
+@Serializable
+data class ScanSnapshot(
+    /** 快照格式版本；不匹配就整份作废、走全量 */
+    val version: Int = VERSION,
+    /**
+     * 影响「哪些文件被接受」的设置签名（视频扩展名 + 最小体积）。
+     * 用户改了视频扩展名或最小体积设置时，同一批文件里的「可接受文件」集合会变，
+     * 指纹不再可信。读快照时若签名不匹配就整份作废、走全量——比漏扫或误跳安全。
+     */
+    val settingsSig: String = "",
+    /** dirKey（`${serverId}|${share}|${dir}`）→ 该目录的快照 */
+    val dirs: Map<String, DirSnapshot> = emptyMap(),
+) {
+    /** 单个目录的可回放快照。 */
+    @Serializable
+    data class DirSnapshot(
+        /** 指纹：直接文件签名 + 子目录(name:mtime) 的 SHA-1 摘要，命中即整棵子树不变 */
+        val fingerprint: String,
+        /** 该目录下被接受的视频文件（命中时直接回放，不再 list） */
+        val files: List<SnapFile> = emptyList(),
+        /** 子目录及其 mtime；回放时逐个按 mtime 判断能否跳 */
+        val subDirs: List<SnapDir> = emptyList(),
+    )
+
+    /** 子目录项：名字 + 目录 mtime（0 = 服务器不给，不可靠）。 */
+    @Serializable
+    data class SnapDir(val name: String, val mtime: Long)
+
+    /**
+     * 一个可回放的文件项（存该目录下所有直接文件，与实扫所见严格一致；
+     * 非视频附属文件回放时仍走同一道扩展名过滤，结果与实扫等价）。
+     * kind（电影/剧集）不属于文件本身，而属于「哪个根目录」，回放时由回调统一带上，所以这里不存。
+     */
+    @Serializable
+    data class SnapFile(
+        val name: String,
+        val sizeBytes: Long,
+        val modifiedAt: Long,
+    )
+
+    companion object {
+        const val VERSION = 1
+        private const val HEX = "0123456789abcdef"
+
+        /** 一个文件的签名：name:size:mtime。任一变化都算不同。 */
+        fun fileSignature(name: String, sizeBytes: Long, modifiedAt: Long): String =
+            "$name:$sizeBytes:$modifiedAt"
+
+        /**
+         * 目录指纹：直接文件签名 + 子目录(name:mtime) → SHA-1 前 16 字节（32 hex）。
+         *
+         * 用摘要而不是原始拼接：大目录几百个文件，指纹串不能无限膨胀进快照。
+         * 排序保证与遍历顺序无关。分隔用不可见控制字符，避免与真实文件名/目录名撞车。
+         */
+        fun fingerprint(fileSigs: List<String>, subDirNameMtime: List<Pair<String, Long>>): String {
+            val sb = StringBuilder()
+            sb.append('F')
+            fileSigs.sorted().forEach { sb.append('\u0001').append(it) }
+            sb.append('D')
+            subDirNameMtime.sortedBy { it.first }.forEach { (n, m) -> sb.append('\u0002').append(n).append(':').append(m) }
+            val digest = java.security.MessageDigest.getInstance("SHA-1")
+                .digest(sb.toString().toByteArray())
+            return buildString(32) {
+                digest.take(16).forEach { b ->
+                    val v = b.toInt() and 0xFF
+                    append(HEX[v ushr 4]).append(HEX[v and 0x0F])
+                }
+            }
+        }
+    }
+}

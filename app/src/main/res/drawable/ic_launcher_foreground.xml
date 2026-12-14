@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 自适应图标前景层："II" 两条白色斜杠。
+     由原 PNG（mipmap-xxxhdpi，108vp）PCA 测量而来：
+       两条均 长 34.5 / 宽 9.4 / 端点半圆，主轴相对竖直方向倾斜 9°（朝右下）。
+     每条用一个 <group> 绕自身中心旋转 -9°。monochrome 层直接复用本资源。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 左条：中心 (45.9, 53.9) -->
+    <group android:name="barLeft"
+        android:pivotX="45.9"
+        android:pivotY="53.9"
+        android:rotation="-9">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M45.9,36.65
+                A4.7,4.7 0 0 1 50.6,41.35
+                V66.45
+                A4.7,4.7 0 0 1 45.9,71.15
+                A4.7,4.7 0 0 1 41.2,66.45
+                V41.35
+                A4.7,4.7 0 0 1 45.9,36.65
+                Z" />
+    </group>
+
+    <!-- 右条：中心 (61.9, 53.9) -->
+    <group android:name="barRight"
+        android:pivotX="61.9"
+        android:pivotY="53.9"
+        android:rotation="-9">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M61.9,36.65
+                A4.7,4.7 0 0 1 66.6,41.35
+                V66.45
+                A4.7,4.7 0 0 1 61.9,71.15
+                A4.7,4.7 0 0 1 57.2,66.45
+                V41.35
+                A4.7,4.7 0 0 1 61.9,36.65
+                Z" />
+    </group>
+</vector>

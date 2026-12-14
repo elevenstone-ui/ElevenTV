@@ -1,0 +1,541 @@
+package com.eleventv.tv.data.scrape
+
+import android.util.Log
+import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.LibraryEntry
+import com.eleventv.tv.data.model.MediaKind
+import com.eleventv.tv.data.scan.FilenameParser
+import com.eleventv.tv.data.util.runCatchingCancellable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * 刮削编排。
+ *
+ * 顺序：TMDB（结构主源）→ 豆瓣（中文补充）→ fanart.tv（背景图补充）。
+ *
+ * ## 为什么 TMDB 必须是主源
+ *
+ * 只有它同时提供「季简介 + 单集简介 + 单集剧照 + 单集评分」。豆瓣与 IMDb 只能补
+ * 标题与评分；fanart 只补图。所以 TMDB 失败时才降级到豆瓣单源（此时没有分集元数据，
+ * 分集标题回落到文件名）。
+ *
+ * ## 为什么要有「搜索词阶梯 + 候选重试」
+ *
+ * 一次搜索没命中有很多种原因：文件名带的年份是单集年、媒体类型被判错、标题里混着
+ * 季号、TMDB 命中但详情接口抖了一下。任何一条都足以让整部剧刮成空白。
+ * 所以这里逐级退化：换搜索词 → 换候选 → 详情失败用搜索结果兜底。
+ * 宁可少几个字段，也不要整条空着——海报和评分是用户第一眼看到的。
+ *
+ * ## 为什么每个源都吞异常
+ *
+ * 刮削是「尽力而为」：一条刮不到不该让整次批量刮削中断，也不该弹错误给用户。
+ */
+class Scraper(private val settings: AppSettings) {
+
+    /** 本次刮削的失败原因（entryId → 人话原因），供任务栏汇总展示 */
+    val failures = ConcurrentHashMap<String, String>()
+
+    suspend fun scrape(entry: LibraryEntry): LibraryEntry {
+        if (!settings.scrapeEnabled) return entry
+        // 用户手动纠正过匹配并锁定的条目，自动刮削（全量/单条）一律跳过，
+        // 否则一次「重新刮削」就把刚纠正的错配又覆盖回去。
+        // 想重刮就先在详情页解除锁定。
+        if (entry.matchLocked) {
+            Log.i(TAG, "跳过自动刮削：${entry.displayTitle} 已手动锁定匹配")
+            return entry
+        }
+
+        val queries = searchQueries(entry)
+        if (queries.isEmpty()) {
+            failures[entry.id] = "文件名里没有可用作搜索的标题"
+            return entry
+        }
+
+        val seasons = if (entry.kind == MediaKind.MOVIE) {
+            emptyList()
+        } else {
+            entry.seasons.ifEmpty { listOf(1) }
+        }
+
+        var reason: String? = null
+
+        for (query in queries) {
+            val outcome = runCatchingCancellable {
+                TmdbSource.search(query, entry.year, entry.kind, settings)
+            }.getOrNull() ?: SearchOutcome(
+                hits = emptyList(), requestFailed = true, error = "TMDB 请求异常",
+            )
+            val hits = outcome.hits
+
+            if (hits.isEmpty()) {
+                // 判据来自「本次搜索是否请求失败」，不再是 TmdbSource.lastError()。
+                // 那个全局字段会被并发协程的 2xx 冲成 null，401/429/连不上因此
+                // 全被误报成「检查网络」，整库失败时用户根本不知道该修什么。
+                reason = if (outcome.requestFailed) {
+                    "网络/凭证问题：${outcome.error}"
+                } else {
+                    "TMDB 搜不到「$query」"
+                }
+                // 网络层问题换搜索词也没用，别把每个搜索词都拖一个超时
+                if (outcome.requestFailed) break
+                continue
+            }
+
+            val ranked = rank(hits, query, entry.year, entry.kind)
+
+            // 候选重试：第一个候选的详情失败（下架、接口抖动、id 失效）不代表整条没救
+            for (hit in ranked.take(3)) {
+                val detail = runCatchingCancellable {
+                    TmdbSource.detail(hit, entry.kind, settings, seasons)
+                }.getOrNull()
+                if (detail != null) {
+                    return applyResult(entry, enrich(entry, detail, query))
+                }
+                // 把数据源记录的原因带上（429 / 401 / 连不上 / 解析失败）。
+                // 只写片名的话，清单里 71 条全是「详情拉取失败」，仍然分不出
+                // 「配额耗尽」和「接口抖动」，只能继续靠猜。
+                reason = "详情拉取失败（${hit.title}）：${TmdbSource.lastError() ?: "数据源未给出原因"}"
+            }
+
+            // 详情全失败：用搜索结果自带的海报/评分/年份兜底，别让整条空着
+            val fallback = fromHit(ranked.first())
+            if (fallback.posterUrl != null || fallback.rating != null) {
+                Log.i(TAG, "详情失败，改用搜索结果兜底：$query → ${ranked.first().title}")
+                return applyResult(entry, fallback)
+            }
+
+            // 这个搜索词命中了却拿不到可用字段，不代表换个词也拿不到。
+            // 以前直接 break，等于把「命中但无海报」当成整条放弃，连豆瓣降级都不给机会。
+            reason = "TMDB 命中「${ranked.first().title}」但没有海报或评分"
+            continue
+        }
+
+        failures[entry.id] = reason ?: "未命中"
+
+        // TMDB 完全没救时才降级豆瓣：它只能给中文标题/简介/评分，没有分集元数据
+        val doubanQuery = queries.first()
+        Log.i(TAG, "TMDB 未命中（$reason），改用豆瓣：$doubanQuery")
+        val douban = runCatchingCancellable { DoubanSource.searchAndFetch(doubanQuery, entry.year) }.getOrNull()
+        return if (douban != null) {
+            failures.remove(entry.id)
+            applyResult(entry, douban)
+        } else {
+            entry
+        }
+    }
+
+    /**
+     * 手动纠正匹配：把条目锁定到用户手选的候选上（方案 B）。
+     *
+     * 自动 [scrape] 在搜索词阶梯 + rank 里挑错了同名条目时，重刮只会再选一遍
+     * 同样的错。这里直接把用户点选的那条 hit 拉详情、写回条目并打上
+     * [LibraryEntry.matchLocked]，后续自动刮削会跳过。
+     * 拉详情失败时仍保留「标题/年份/海报/评分」兜底 + 锁定，让用户的手选不被丢。
+     */
+    suspend fun lockTo(entry: LibraryEntry, hit: ScrapeHit): LibraryEntry {
+        // 季数按**候选的媒体类型**决定，不按条目 kind：条目可能被解析成 MOVIE
+        // （比如圣诞特别集没季号、被当成独立电影），用户手挑了 tv 端点的候选，
+        // 若仍传空季数就拉不到分集元数据（2026-11-25 万物生灵圣诞特别集）。
+        val isTvHit = hit.mediaType == "tv"
+        val seasons = if (!isTvHit) {
+            emptyList()
+        } else {
+            entry.seasons.ifEmpty { listOf(1) }
+        }
+        val query = searchQueries(entry).firstOrNull() ?: entry.rawTitle
+        val detail = runCatchingCancellable {
+            TmdbSource.detail(hit, entry.kind, settings, seasons)
+        }.getOrNull()
+
+        val result = if (detail != null) {
+            enrich(entry, detail, query)
+        } else {
+            // 详情拉不下来（下架 / 429 / 抖动）：用搜索结果自带的字段兜底，
+            // 宁可少字段也不要让用户手选的正确条目丢成空白
+            fromHit(hit)
+        }
+
+        return applyResult(entry, result).copy(matchLocked = true)
+    }
+
+    /**
+     * 拉取某条目的匹配候选（供详情页「纠正匹配」弹窗）。
+     *
+     * 复用 [scrape] 的搜索词阶梯与 [rank]（含方案 A 的媒体类型 / 年份强校验），
+     * 只是把候选摊开让用户挑，而不是自动取 top 3。
+     *
+     * **全阶梯合并**（2026-11-25 起）：以前只要某一级 query 有命中就立刻返回，
+     * 同名剧（《三体》国版/美版、「The Boys」同名四条）的正主被锁死在第一级
+     * 的 6 条里，用户根本挑不到。现在把所有阶梯的命中合并、按 TMDB id 去重
+     * （先出现的阶梯靠前，即「最准的词」的排序优先），当前自动匹配到的那条
+     * 放最后（用户大概率正是要避开它）。
+     * @return 候选列表（已按相关性排序，最多 [limit] 条）；拉不到返回空列表。
+     */
+    suspend fun searchCandidates(entry: LibraryEntry, limit: Int = 10): List<ScrapeHit> {
+        if (!settings.scrapeEnabled) return emptyList()
+        val seen = LinkedHashSet<Int>()
+        val merged = mutableListOf<ScrapeHit>()
+        for (query in searchQueries(entry)) {
+            val outcome = runCatchingCancellable {
+                TmdbSource.search(query, entry.year, entry.kind, settings)
+            }.getOrNull() ?: continue
+            if (outcome.requestFailed || outcome.hits.isEmpty()) continue
+            for (hit in rank(outcome.hits, query, entry.year, entry.kind)) {
+                if (seen.add(hit.id)) merged.add(hit)
+            }
+        }
+        // 当前自动匹配到的那条放最后
+        val chosenId = merged.firstOrNull()?.id
+        val rest = merged.filter { it.id != chosenId }
+        return (rest + listOfNotNull(merged.firstOrNull())).take(limit)
+    }
+
+    /**
+     * 自由关键词搜索（重新匹配弹窗的搜索框）。
+     *
+     * 搜索词阶梯是**从文件名现算**的，覆盖不了中英跨语言的情况——
+     * 「三体」的文件名里不会有 "Three-Body"，自动阶梯永远搜不到美版；
+     * 手输关键词是唯一能救的通道。
+     *
+     * 双端点搜索（2026-11-25 起）：条目被解析成 MOVIE（比如圣诞特别集没季号、
+     * 被当成了独立电影），但 TMDB 里实际是 tv 端点的特别集。如果只搜 movie
+     * 端点必然 0 命中。两端都搜、按 TMDB id 去重合并，rank 按条目 kind 排。
+     */
+    suspend fun searchHits(entry: LibraryEntry, keyword: String, limit: Int = 10): List<ScrapeHit> {
+        if (!settings.scrapeEnabled) return emptyList()
+        val keyword = keyword.trim()
+        if (keyword.length < 2) return emptyList()
+        val wantedMovie = entry.kind == MediaKind.MOVIE
+        // 两端都搜：条目 kind 决定的主端点 + 反端点兜底
+        val primary = runCatchingCancellable {
+            TmdbSource.search(keyword, null, entry.kind, settings)
+        }.getOrNull()
+        val swapped = runCatchingCancellable {
+            TmdbSource.search(keyword, null, if (wantedMovie) MediaKind.SERIES else MediaKind.MOVIE, settings)
+        }.getOrNull()
+        val seen = LinkedHashSet<Int>()
+        val merged = mutableListOf<ScrapeHit>()
+        // 主端点结果放前面（kind 一致优先）
+        (primary?.hits.orEmpty() + swapped?.hits.orEmpty()).forEach { hit ->
+            if (seen.add(hit.id)) merged.add(hit)
+        }
+        val ranked = rank(merged, keyword, entry.year, entry.kind)
+        return ranked.take(limit)
+    }
+
+    /**
+     * 搜索词阶梯。
+     *
+     * 七级退化，命中率优先但每一级都可能赔上错配，顺序不能乱：
+     * 1) 清洗版（去分辨率/编码/发布组/季号/年份/片源标记，最准，也是豆瓣降级用的词）；
+     * 2) 主片名（截到第一个年份或片源标记之前，救 `片名.2026.AMZN.KyoGo` 这类）；
+     * 3) 原始标题；
+     * 4) 标题里的中文段——中英混排成「中文 英文原名」时，中文段单独就能搜到；
+     * 5) 剧集尾集号（`Shingeki no Kyojin 67` → `Shingeki no Kyojin`，仅 SERIES）；
+     * 6) 括号内标题段（`[压制组][Kimetsu no Yaiba][30]` → `Kimetsu no Yaiba`，
+     *    整串关在方括号里的动漫命名）；
+     * 7) 目录名（从文件路径现算，只在前面全落空时兜底；散放/容器/季目录时无此级）。
+     *
+     * 中文段是**整段连续中文**而非「最长的那个单词」：以前取最长单词，于是
+     * `The Lord of the Rings` 会被切成 `Rings`（搜到 2017 年那部恐怖片）、
+     * `The Office` 切成 `Office`。命中率是上去了，错配也跟着上来了。
+     */
+    private fun searchQueries(entry: LibraryEntry): List<String> {
+        val raw = entry.rawTitle.ifBlank {
+            entry.files.firstOrNull()?.fileName?.substringBeforeLast('.') ?: ""
+        }.trim()
+        if (raw.isBlank()) return emptyList()
+
+        val out = LinkedHashSet<String>()
+        cleanQuery(raw).takeIf { it.length >= 2 && it != raw }?.let { out += it }
+        // 主片名：NAS 命名常把「年份 + 片源 + 压制组」一股脑跟在片名后面，
+        // 例如 `Resident.Evil.2026.AMZN.KyoGo` → cleanQuery 剥掉年份后仍带着
+        // AMZN / KyoGo，TMDB 短语搜整串必然 0 命中，豆瓣也搜不到 → 成片失败。
+        // 截到第一个年份或片源标记之前，只留「Resident Evil」再搜一次。
+        // 这是**额外一级**，前面的清洗版与后面的原始标题都照旧，不会让任一命名变差。
+        primaryTitle(raw)
+            .takeIf { it.length >= 3 && it.any { c -> c.isLetter() } && it !in out }
+            ?.let { out += it }
+        out += raw
+        CJK_RUN.findAll(raw).maxByOrNull { it.value.length }?.value
+            ?.takeIf { it.length >= 2 && it != raw }
+            ?.let { out += it }
+        // 剧集标题尾巴挂集号：`Shingeki no Kyojin 67`（数字集号目录统计失败时
+        // rawTitle 会带着集号）搜 `search/tv` 必然 0 命中。剥掉结尾数字再搜一次。
+        // 只剥「1–3 位 + 前置分隔」，Blade Runner 2049 这类 4 位年份不受影响；
+        // 电影不参与（它的尾部数字多是年份）。
+        if (entry.kind != MediaKind.MOVIE) {
+            TRAILING_EP.replace(raw.trim(), "")
+                .trim(' ', '-', '.', '_', '·')
+                .takeIf { it.length >= 3 && it.any { c -> c.isLetter() } && it !in out }
+                ?.let { out += it }
+        }
+        // 括号内标题段：动漫「[压制组][片名][集号][规格]」整串关在方括号里，
+        // 清洗版会把所有括号段一起剥掉、干净词落空。专挑「含空格的多词段」当标题
+        // （`[Kimetsu no Yaiba]` → Kimetsu no Yaiba）；压制组（BeanSub&FZSD 含 &）、
+        // 纯数字集号、1080P/x264.AAC 这类无空格规格段都不会被选中，误伤面极小。
+        bracketTitle(raw)
+            ?.takeIf { it.length >= 4 && it !in out }
+            ?.let { out += it }
+        // 目录名候选必须放最后：
+        // 1) queries.first() 是豆瓣降级用的搜索词，必须是上面最干净的清洗版；
+        // 2) 不少 NAS 的「每片一文件夹」目录名本身就是完整压制串
+        //    （Black.Panther.2018.2160p.UHD.BluRay.x265-EMERALD），剥完仍带压制组名，
+        //    比文件名还脏。放第 0 位会把豆瓣降级直接喂成 0 命中。
+        // 只在其它词都落空时才拿它兜底；rawTitle 是扫描时算好的，这里从路径现算，
+        // 不依赖重新扫描。散放/容器/季目录返回 null，自然回落。
+        entry.files.firstOrNull()?.path
+            ?.let { FilenameParser.directoryTitle(it, entry.files.size) }
+            ?.takeIf { it.length >= 2 && it.any { c -> c.isLetter() } }
+            ?.let { out += it }
+
+        return out.toList()
+    }
+
+    /**
+     * 从「[压制组][片名][集号][规格]」这类整串关在方括号里的命名里，挑出最可能是
+     * 片名的那一格。判据：含空格的多词段（`[Kimetsu no Yaiba]` → Kimetsu no Yaiba），
+     * 压制组（BeanSub&FZSD 带 &、无空格）、纯数字集号（[30]）、规格（[1080P]/[x264.AAC]）
+     * 都不含空格，被天然排除。普通命名没有方括号时返回 null，零额外搜索请求。
+     */
+    private fun bracketTitle(raw: String): String? =
+        BRACKET_SEG.findAll(raw)
+            .map { it.value.substring(1, it.value.length - 1).trim() } // 剥掉首尾括号
+            .filter { seg -> seg.contains(' ') && seg.any { c -> c.isLetter() } }
+            .maxByOrNull { it.length }
+            ?.takeIf { it.length >= 4 }
+
+    /** 截到第一个年份/片源标记之前的主片名（压制组名无法穷举，靠截断兜住） */
+    private fun primaryTitle(raw: String): String {
+        val cutAt = (YEAR_TOKEN.findAll(raw) + SOURCE_TAG.findAll(raw))
+            .minOfOrNull { it.range.first } ?: return ""
+        return cleanQuery(raw.substring(0, cutAt))
+    }
+
+    private fun cleanQuery(raw: String): String =
+        FilenameParser.cleanTitle(raw)
+            .replace(YEAR_TOKEN, " ")
+            .replace(SEASON_TOKEN, " ")
+            .replace(SOURCE_TAG, " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', '-', '.', '_', '·')
+
+/**
+ * 排序：标题完全相等 > 媒体类型一致 > 年份接近 > 标题包含 > 热度。
+ *
+ * 年份接近必须排在热度前面：清洗掉年份后「Blade Runner 2049」会退化成
+ * 「Blade Runner」，只按热度会挑回 1982 年那部。
+ *
+ * 媒体类型与年份是「强校验」（方案 A）：同名不同部是错配的最大来源
+ * （《生化危机》2002 电影 vs 同名剧集、两部不同的《燃烧》）。候选的 mediaType
+ * 与被刮条目 kind 不一致时强降权——同名剧在电影/剧集端点混搜时就会靠这一层排掉。
+ * 例外：所有候选都类型不一致时不硬过滤（kind 本身可能判错，
+ * 比如「把电影放进剧集目录」），只降权，保证还有候选可用。
+ */
+private fun rank(
+    hits: List<ScrapeHit>,
+    query: String,
+    year: Int?,
+    kind: MediaKind,
+): List<ScrapeHit> {
+    val q = query.squash()
+    val wantTv = kind != MediaKind.MOVIE
+    val typeOk = { h: ScrapeHit -> (h.mediaType == "tv") == wantTv }
+    val allTypeMismatch = hits.none { typeOk(it) }
+    return hits.sortedWith(
+        compareByDescending<ScrapeHit> { it.title.squash() == q || it.originalTitle?.squash() == q }
+            .thenByDescending { h -> !allTypeMismatch && typeOk(h) }
+            .thenByDescending { h -> yearAffinity(h, year, wantTv) }
+            .thenByDescending { it.title.squash().contains(q) || q.contains(it.title.squash()) }
+            .thenByDescending { it.popularity },
+    )
+}
+
+/**
+ * 年份亲密度（0..3）：
+ * - 没传年份、或候选没年份 = 中性 1，不罚也不奖；
+ * - 电影：上映年份稳定，偏差 ≥2 年几乎必是同名错配 → 直接 0；
+ * - 剧集：文件名里的年份多为单集播出年/压制年，与首播年差几年是正常的，
+ *   4 年内不罚，4~8 年降一档，8 年以上按错配处理。
+ */
+private fun yearAffinity(hit: ScrapeHit, year: Int?, wantTv: Boolean): Int {
+    if (year == null || hit.year == null) return 1
+    val diff = kotlin.math.abs(hit.year - year)
+    return when {
+        diff == 0 -> 3
+        !wantTv && diff <= 1 -> 2
+        wantTv && diff <= 4 -> 2
+        wantTv && diff <= 8 -> 1
+        else -> 0
+    }
+}
+
+    private fun String.squash(): String =
+        lowercase().replace(Regex("""[\s._\-:：·'’!！?？,，]"""), "")
+
+    /** 标题里是否含 CJK 汉字（用于判断「当前标题是英文，需要补中文」）。 */
+    private fun String?.hasCjk(): Boolean =
+        this != null && any { it in '\u4e00'..'\u9fff' }
+
+    /** 详情拿到后补齐中文标题/简介与背景图。两个补充源互不依赖，并行发起。 */
+    private suspend fun enrich(entry: LibraryEntry, detail: ScrapeResult, query: String): ScrapeResult =
+        coroutineScope {
+            var result = detail
+
+            // 中文缺失时用豆瓣补标题 / 简介；开了 preferDoubanPoster 时还要拿豆瓣海报——
+            // 国内部分网络对 image.tmdb.org 做 SNI 阻断（DNS 正常但 TLS 握手被掐），
+            // TMDB 海报 URL 明明写进库却全加载不出来，而豆瓣图片 CDN 实测可达。
+            // 2026-11-25：TMDB 标题是英文（或没有中文译名）时也走豆瓣补中文名——
+            // 以前只有「简介空 / 标题==原名」才查豆瓣，一部有英文名的英剧简介齐全时
+            // 就永远停在 TMDB 的英文名上。
+            val missingCjkTitle = settings.preferChineseTitle && !result.title.hasCjk()
+            val needDouban = result.overview.isNullOrBlank() ||
+                result.title == result.originalTitle ||
+                missingCjkTitle ||
+                settings.preferDoubanPoster
+            val douban = if (needDouban) {
+                async(Dispatchers.IO) {
+                    runCatchingCancellable { DoubanSource.searchAndFetch(query, entry.year) }.getOrNull()
+                }
+            } else null
+
+            // 背景图缺失时用 fanart
+            val fanart = if (result.backdropUrl.isNullOrBlank() && settings.scrapeBackdrop) {
+                val key = settings.fanartApiKey.ifBlank { com.eleventv.tv.BuildConfig.FANART_API_KEY }
+                result.tmdbId?.let { id ->
+                    async(Dispatchers.IO) {
+                        runCatchingCancellable {
+                            FanartSource.backdrop(id, entry.kind == MediaKind.MOVIE, key)
+                        }.getOrNull()
+                    }
+                }
+            } else null
+
+            douban?.await()?.let { db ->
+                if (result.overview.isNullOrBlank() && !db.overview.isNullOrBlank()) {
+                    result = result.copy(overview = db.overview)
+                }
+                if (result.rating == null) result = result.copy(rating = db.rating)
+                // 只在「当前标题没有中文」时用豆瓣中文名顶掉：TMDB 已给出官方中文译名
+                // （language=zh-CN）时，豆瓣的旧译名/别名不该覆盖它（用户报过「显示英文名」，
+                // 修的是缺中文时补中文，不是把有中文的条目换成另一套中文）。
+                if (db.title != null && settings.preferChineseTitle && !result.title.hasCjk()) {
+                    result = result.copy(title = db.title)
+                }
+                // 豆瓣海报优先：TMDB 的 image.tmdb.org 在国内可能被 SNI 阻断，
+                // 明明写进库却加载不出来。豆瓣 img*.doubanio.com 实测可达，
+                // 这里直接覆盖（applyResult 是「只填空」，靠它补不上已有值）。
+                // 关掉开关、或豆瓣没搜到时，保留 TMDB 海报走反代/直连。
+                if (settings.preferDoubanPoster && !db.posterUrl.isNullOrBlank()) {
+                    result = result.copy(posterUrl = db.posterUrl)
+                }
+            }
+
+            // 评分缺失不再用 IMDb 兜底：suggestion 接口没有评分字段，之前把
+            // 「热度排名 rank/10」当分数展示是假数据；等有可靠评分源再接回来
+
+            fanart?.await()?.let { result = result.copy(backdropUrl = it) }
+            result
+        }
+
+    /** 详情接口失败时的兜底：搜索结果里本来就有标题、年份、海报、均分。 */
+    private fun fromHit(hit: ScrapeHit): ScrapeResult = ScrapeResult(
+        title = hit.title,
+        originalTitle = hit.originalTitle,
+        year = hit.year,
+        rating = hit.voteAverage?.takeIf { it > 0 },
+        posterUrl = hit.posterUrl,
+        tmdbId = hit.id,
+        imdbId = hit.imdbId,
+        source = "TMDB",
+    )
+
+    /** 把刮削结果写回条目：只填空，不覆盖已有值（手改过的元数据不该被冲掉）。 */
+    private fun applyResult(entry: LibraryEntry, r: ScrapeResult): LibraryEntry {
+        val files = entry.files.map { file ->
+            if (!settings.scrapeEpisodeOverview) return@map file
+            val scraped = r.episodes["${file.seasonNumber}-${file.episodeNumber}"] ?: return@map file
+            file.copy(
+                episodeTitle = scraped.title ?: file.episodeTitle,
+                episodeOverview = scraped.overview ?: file.episodeOverview,
+                stillUrl = scraped.stillUrl ?: file.stillUrl,
+                rating = scraped.rating ?: file.rating,
+            )
+        }
+
+        return entry.copy(
+            title = r.title ?: entry.title,
+            originalTitle = r.originalTitle ?: entry.originalTitle,
+            // 年份以刮削结果为准：扫描只能从文件名/目录名猜，`Blade Runner 2049` 会被猜成
+            // 2049、目录写错年份更是常事。以前用 `entry.year ?: r.year`，于是这些错误年份
+            // 永远覆盖不掉，详情页一直显示错的。
+            year = r.year ?: entry.year,
+            overview = r.overview ?: entry.overview,
+            rating = r.rating ?: entry.rating,
+            posterUrl = if (settings.scrapePoster) r.posterUrl ?: entry.posterUrl else entry.posterUrl,
+            backdropUrl = if (settings.scrapeBackdrop) r.backdropUrl ?: entry.backdropUrl else entry.backdropUrl,
+            genres = r.genres.ifEmpty { entry.genres },
+            tags = r.tags.ifEmpty { entry.tags },
+            cast = r.cast.ifEmpty { entry.cast },
+            runtimeMin = r.runtimeMin ?: entry.runtimeMin,
+            tmdbId = r.tmdbId ?: entry.tmdbId,
+            imdbId = r.imdbId ?: entry.imdbId,
+            doubanId = r.doubanId ?: entry.doubanId,
+            // 总集数：TMDB 给得出，豆瓣常常给不出；拿不到时保留上一次刮削到的值，
+            // 别因为一次豆瓣降级就把已经显示的「共 N 集」抹掉。
+            totalEpisodes = r.totalEpisodes ?: entry.totalEpisodes,
+            // 系列名：仅 TMDB 电影详情给得出（belongs_to_collection）。没给到就保留旧值，
+            // 与 totalEpisodes 同语义；「系列」分类页按这个字段分组。
+            franchise = r.franchise ?: entry.franchise,
+            // 每季集数：同 totalEpisodes 的语义——本次刮到就覆盖，没刮到（豆瓣源、或两季级
+            // 开关都关导致没请求季详情）就保留上一次的值，不抹掉已有的按季统计。
+            // 用 Map 的 `+`（右侧优先）合并：entry 旧值补缺，r 新值覆盖。
+            seasonEpisodeCounts = entry.seasonEpisodeCounts + r.seasonEpisodeCounts,
+            seasonOverviews = if (settings.scrapeSeasonOverview) {
+                r.seasonOverviews.ifEmpty { entry.seasonOverviews }
+            } else {
+                entry.seasonOverviews
+            },
+            seasonPosters = r.seasonPosters.ifEmpty { entry.seasonPosters },
+            files = files,
+            scrapedAt = System.currentTimeMillis(),
+            scrapeSource = r.source,
+        )
+    }
+
+    private companion object {
+        const val TAG = "ElevenTV"
+
+        private val YEAR_TOKEN = Regex("""(?<![0-9])(?:19|20)\d{2}(?![0-9])""")
+        private val SEASON_TOKEN = Regex(
+            """(?i)(第\s*[0-9一二三四五六七八九十]+\s*[季部]|season\s*\d{1,2}|complete|合集)""",
+        )
+
+        /**
+         * 片源/流媒体平台标记。只列不会出现在片名里的明确缩写，且要求词边界。
+         * 压制组名（KyoGo、RARBG 之类）无法穷举，交给 [primaryTitle] 的截断处理。
+         * 注意：这些词只用于「生成搜索词」，绝不参与 mergeKey / stableId。
+         */
+        private val SOURCE_TAG = Regex(
+            """(?i)\b(amzn|amazon|nf|netflix|dsnp|dsny|hmax|hbomax|atvp|atvplus|""" +
+                """pcok|peacock|hulu|stan|crav|bili|iqiyi|youku|tencent|""" +
+                """web-?dl|webrip|bdrip|brrip|bluray|blu-ray|remux|hdtv|dvdrip|hdrip)\b""",
+        )
+
+        /** 标题里的连续中文段，用于「中文 + 英文原名」这种命名的退化搜索 */
+        private val CJK_RUN = Regex("""[\u4e00-\u9fff·]{2,}""")
+
+        /**
+         * 剧集标题尾巴上挂着的集号：`Shingeki no Kyojin 67`、`X 1x02`。
+         * 只吃「结尾 1–3 位数字」且前面有分隔；`Blade Runner 2049` 的 2049 是 4 位，
+         * 不会被误当集号剥掉。仅 SERIES 使用（电影标题尾部数字多为年份，不能剥）。
+         */
+        private val TRAILING_EP = Regex("""\s+[._-]*\d{1,3}$""")
+
+        /** 方括号里的单个分段（不跨括号）：`[Kimetsu no Yaiba]` 取 `Kimetsu no Yaiba` */
+        private val BRACKET_SEG = Regex("""[（(\[【][^（）(\)\]】]+[）)\]】]""")
+    }
+}

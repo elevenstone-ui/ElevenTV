@@ -1,0 +1,564 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  默认资源目录 = 简体中文，同时是「缺失键的回退源」。
+  规范第八章：UI 文案全部放入 Android String Resources，不把中文硬编码在 Compose 页面。
+  命名前缀：settings_（设置页）/ server_ / live_ / decoder_ / subtitle_ / common_。
+-->
+<resources>
+    <string name="app_name">ElevenTV</string>
+
+    <!-- ==================== 通用 ==================== -->
+    <string name="common_cancel">取消</string>
+    <string name="common_add">添加</string>
+    <string name="common_delete">删除</string>
+    <string name="common_edit">编辑</string>
+    <string name="common_clear">清除</string>
+    <string name="common_modify">修改</string>
+    <string name="common_not_set">未填写</string>
+    <string name="common_never">从未扫描</string>
+    <string name="common_domestic">国内</string>
+    <string name="common_world">全球</string>
+    <string name="common_enable">启用</string>
+    <string name="common_disable">停用</string>
+    <string name="common_test">测试</string>
+    <string name="common_testing">测速中…</string>
+    <string name="common_unknown_error">未知错误</string>
+    <string name="common_back">返回</string>
+    <string name="common_colon">：</string>
+    <string name="settings_scrape_content">刮削内容</string>
+    <string name="common_ok">知道了</string>
+    <string name="common_enum_sep">、</string>
+    <string name="common_list_sep">；</string>
+    <string name="settings_correction_path_fmt">路径前缀「%1$s」→「%2$s」</string>
+    <string name="settings_correction_roots_fmt">起始目录「%1$s」→「%2$s」</string>
+
+    <!-- ==================== 设置 · 分类首页 ==================== -->
+    <string name="settings_title">设置</string>
+    <string name="settings_subtitle">播放、媒体库、网络与数据，全都在这里</string>
+
+    <string name="settings_cat_playback">播放设置</string>
+    <string name="settings_cat_library">媒体库</string>
+    <string name="settings_cat_storage">网络与存储</string>
+    <string name="settings_cat_iptv">直播（IPTV）</string>
+    <string name="settings_cat_appearance">外观与语言</string>
+    <string name="settings_cat_backup">数据备份与恢复</string>
+    <string name="settings_cat_about">关于 ElevenTV</string>
+
+    <string name="settings_sum_playback_fmt">解码：%1$s</string>
+    <string name="settings_sum_library_fmt">%1$s · %2$s</string>
+    <string name="settings_sum_storage_empty">还没有添加服务器</string>
+    <string name="settings_sum_backup_fmt">%1$d 份备份</string>
+    <string name="settings_sum_about_fmt">版本 %1$s</string>
+
+    <!-- 首页卡片摘要的计数：中文没有单复数，只用 other（Android 对 zh 也只认 other） -->
+    <plurals name="settings_titles_count">
+        <item quantity="other">%1$d 部</item>
+    </plurals>
+    <plurals name="settings_scraped_count">
+        <item quantity="other">已刮削 %1$d</item>
+    </plurals>
+    <plurals name="settings_servers_count">
+        <item quantity="other">%1$d 台服务器</item>
+    </plurals>
+    <plurals name="settings_sources_count">
+        <item quantity="other">%1$d 个自定义源</item>
+    </plurals>
+    <string name="settings_sum_backup_desc">导出与恢复本机数据</string>
+
+    <!-- ==================== 播放 ==================== -->
+    <string name="decoder_auto">自动</string>
+    <string name="decoder_hardware">硬件解码</string>
+    <string name="decoder_software">软件解码</string>
+
+    <string name="settings_decoder">解码方式</string>
+    <string name="settings_resume">记忆播放进度</string>
+    <string name="settings_resume_desc">下次打开从上次位置继续</string>
+    <string name="settings_auto_next">自动播放下一集</string>
+    <string name="settings_auto_next_desc">当前集播完后接着播下一集</string>
+    <string name="settings_splash_sound">启动音效</string>
+    <string name="settings_splash_sound_desc">与启动动画配套的短音效，关闭后启动页静默</string>
+
+    <string name="settings_subtitle_size">字幕字号</string>
+    <string name="subtitle_size_small">小</string>
+    <string name="subtitle_size_normal">标准</string>
+    <string name="subtitle_size_large">大</string>
+    <string name="subtitle_size_xlarge">特大</string>
+    <string name="subtitle_size_xxlarge">超大</string>
+
+    <string name="settings_subtitle_bg">字幕底衬</string>
+    <string name="subtitle_bg_none">无</string>
+    <string name="subtitle_bg_light">淡</string>
+    <string name="subtitle_bg_normal">标准</string>
+    <string name="subtitle_bg_strong">浓</string>
+
+    <string name="settings_subtitle_preview_line1">这就是电视上的字幕大小</string>
+    <string name="settings_subtitle_preview_line2">第二行用来看行距</string>
+    <string name="settings_subtitle_hint">上面的字号就是播放时的实际大小，坐到沙发上看一眼再定。字幕位置固定贴底，调到「超大」也不会被裁掉。</string>
+    <string name="settings_decoder_hint">「软件解码」使用系统自带的软件编解码器，兼容性更好但高码率 4K 可能掉帧。</string>
+
+    <!-- ==================== 媒体库 ==================== -->
+    <string name="settings_library_state">媒体库状态</string>
+    <string name="settings_library_entries">已识别条目</string>
+    <string name="settings_library_entries_value_fmt">%1$d 部</string>
+    <string name="settings_library_scraped">已刮削</string>
+    <string name="settings_job_scan">扫描</string>
+    <string name="settings_job_scrape">刮削</string>
+    <string name="settings_job_files_fmt">%1$d 个文件</string>
+    <string name="settings_job_failed_dirs">失败目录：</string>
+    <string name="settings_job_failed_dirs_more">（等 %1$d 个）</string>
+    <string name="settings_scan_stop">停止扫描</string>
+    <string name="settings_scan_start">扫描媒体库</string>
+    <string name="settings_scrape_pending">刮削未完成</string>
+    <string name="settings_scrape_all">全部重新刮削</string>
+
+    <string name="settings_scan_rules">扫描规则</string>
+    <string name="settings_min_file_size">最小文件体积</string>
+    <string name="settings_min_file_size_value_fmt">%1$d MB 以下的文件当作样片忽略</string>
+    <string name="settings_extensions">识别扩展名</string>
+    <string name="settings_auto_scan">启动时自动扫描</string>
+    <string name="settings_auto_scan_desc">每次打开 App 扫一遍媒体库；改服务器配置后请手动重新扫描</string>
+    <string name="settings_incremental">增量扫描</string>
+    <string name="settings_incremental_desc">记住上次每个目录的内容指纹，库里没加新片时跳过未变的目录，扫描更快、几乎不占网络。关掉后每次都全量遍历。</string>
+
+    <string name="settings_scrape">刮削</string>
+    <string name="settings_scrape_enabled">启用刮削</string>
+    <string name="settings_scrape_enabled_desc">关闭后只按文件名整理，不联网获取海报与简介</string>
+    <string name="settings_scrape_after_scan">扫描完成后自动刮削</string>
+    <string name="settings_scrape_after_scan_desc">新条目自动补齐元数据</string>
+    <string name="settings_scrape_poster">刮削海报</string>
+    <string name="settings_scrape_poster_desc">TMDB / 豆瓣的竖版封面</string>
+    <string name="settings_scrape_backdrop">刮削背景图</string>
+    <string name="settings_scrape_backdrop_desc">详情页与「继续播放」卡使用的横版剧照</string>
+    <string name="settings_scrape_season">刮削季简介</string>
+    <string name="settings_scrape_season_desc">多季剧集每季单独一段</string>
+    <string name="settings_scrape_episode">刮削单集简介</string>
+    <string name="settings_scrape_episode_desc">选集列表里显示每集标题与简介</string>
+    <string name="settings_prefer_chinese">优先中文标题</string>
+    <string name="settings_prefer_chinese_desc">TMDB 有中文译名时优先使用</string>
+
+    <string name="settings_key_tmdb">TMDB API Key</string>
+    <string name="settings_key_tmdb_token">TMDB 读访问令牌</string>
+    <string name="settings_key_fanart">Fanart API Key</string>
+    <string name="settings_image_base">图片反代前缀（可选）</string>
+
+    <string name="settings_scrape_ops">刮削操作</string>
+    <string name="settings_prefer_douban">豆瓣海报优先</string>
+    <string name="settings_prefer_douban_desc">TMDB 图片 CDN 连不上时，用可达的豆瓣海报兜底</string>
+    <string name="settings_diagnose">网络诊断</string>
+    <string name="settings_clear_scraped">清除刮削结果</string>
+    <string name="settings_unmatched">未命中清单</string>
+    <string name="settings_diagnose_title">刮削网络诊断</string>
+    <string name="settings_unmatched_title_fmt">未命中清单（%1$d 条）</string>
+    <string name="settings_unmatched_none">全部条目都已刮削</string>
+    <string name="settings_unmatched_help">每行：失败原因 ｜ 当前标题 ｜ 文件所在目录名 ｜ 判定类型。\n已按失败原因排序，同类问题连在一起；原因来自上一轮刮削，\n若显示「本轮未记录原因」，请先跑一次刮削再看。</string>
+    <string name="settings_clear_confirm_text">所有海报、简介与评分会被清空，重新刮削需要再联网一次。</string>
+
+    <string name="key_edit_field">凭证</string>
+    <string name="key_edit_placeholder">清空后保存 = 删除该项凭证（回落到内置）</string>
+    <string name="key_row_configured_fmt">已配置 · %1$s…%2$s</string>
+
+    <!-- ==================== 网络与存储 ==================== -->
+    <string name="settings_storage_title">网络存储（SMB / WebDAV）</string>
+    <string name="settings_no_servers">还没有服务器。添加后才能扫描媒体库。</string>
+    <string name="settings_keystore_warning">本设备无法加密：服务器密码以【明文】存于本机。请避免共享此电视或恢复出厂后泄露风险。</string>
+    <string name="settings_add_server">添加服务器</string>
+    <string name="settings_dual_protocol_hint">同一台 NAS 可以同时配 SMB 与 WebDAV，但只建议启用其中一个：两个都启用时，同一部片会被扫描两次，选集里出现重复，播放走哪个协议也不可预期。切换启用状态后需要重新扫描媒体库。</string>
+    <string name="settings_test_speed_fail">未能测出下载速度（共享里没有足够大的文件，或读取中断）</string>
+    <string name="settings_test_speed_fmt">下载速度 %1$s MB/s（读取 %2$s MB / %3$dms，取自 %4$s）</string>
+    <string name="settings_test_ok">连接成功</string>
+    <string name="settings_test_fail">连接失败</string>
+    <string name="settings_test_ok_body_fmt">%1$s / %2$s 可以访问。\n%3$s</string>
+    <string name="settings_server_dirs_fmt">%1$d 个目录 · %2$s</string>
+    <string name="settings_server_root_kind_fmt">（%1$s）</string>
+    <string name="settings_correction_title">已自动修正为服务器上的实际写法</string>
+    <string name="settings_correction_body_fmt">%1$s\n\nWebDAV 路径区分大小写，SMB 不区分，从 SMB 切过来时最容易踩这一条。</string>
+    <string name="settings_delete_server">删除服务器</string>
+    <string name="settings_delete_server_confirm_fmt">「%1$s」及其媒体库条目会一并移除，已刮削的元数据也会丢失。</string>
+    <string name="settings_correction_empty">空</string>
+
+    <string name="server_editor_add">添加服务器</string>
+    <string name="server_editor_edit">编辑服务器</string>
+    <string name="server_editor_test_save">测试并保存</string>
+    <string name="server_editor_save">直接保存</string>
+    <string name="server_editor_host">地址</string>
+    <string name="server_editor_host_ph">192.168.1.10</string>
+    <string name="server_editor_port">端口</string>
+    <string name="server_editor_share">共享名</string>
+    <string name="server_editor_share_ph">media</string>
+    <string name="server_editor_path">路径前缀（填共享名）</string>
+    <string name="server_editor_path_ph">如 media；留空会去列 NAS 根，必然 403</string>
+    <string name="server_editor_user">用户名</string>
+    <string name="server_editor_user_ph">guest</string>
+    <string name="server_editor_pass">密码</string>
+    <string name="server_editor_roots">起始目录（多个用「、」分隔）</string>
+    <string name="server_editor_roots_ph">留空表示共享根目录</string>
+    <string name="server_editor_name">显示名称</string>
+    <string name="server_editor_name_ph">客厅 NAS</string>
+    <string name="server_editor_webdav_warning">WebDAV 用 HTTP 基础认证：密码以明文走局域网。请只在可信内网使用，或改用 https://。</string>
+
+    <!-- ==================== IPTV ==================== -->
+    <string name="settings_iptv_domestic">国内直播源</string>
+    <string name="settings_iptv_world">全球直播源</string>
+    <string name="settings_iptv_edit_domestic">修改国内源</string>
+    <string name="settings_iptv_edit_world">修改全球源</string>
+    <string name="settings_iptv_custom">自定义直播源</string>
+    <string name="settings_iptv_custom_empty">还没有添加。添加后会与内置源一起刷新、合并进对应栏目。</string>
+    <string name="settings_iptv_unnamed">未命名源</string>
+    <string name="settings_iptv_add">添加直播源</string>
+    <string name="settings_iptv_hint">进「直播」页时按源拉一次频道列表，带条件请求自动更新、不白烧流量。内置源 + 自定义源会一起刷新并合并去重；没信号的频道会在后台探测后被隐藏。</string>
+
+    <string name="live_draft_name">名称（可留空）</string>
+    <string name="live_draft_name_ph">例如：某聚合源</string>
+    <string name="live_draft_url">M3U 地址</string>
+    <string name="live_draft_url_ph">https://example.com/playlist.m3u</string>
+    <string name="live_draft_group">归入栏目</string>
+    <string name="live_key_domestic">国内直播源 M3U</string>
+    <string name="live_key_world">全球直播源 M3U</string>
+    <string name="live_key_field">M3U 地址</string>
+    <string name="live_key_placeholder">留空保存 = 该栏目拉不到频道；填一个可访问的 M3U 链接</string>
+
+    <!-- ==================== 外观与语言 ==================== -->
+    <string name="settings_appearance">外观与语言</string>
+    <string name="settings_light_theme">浅色主题</string>
+    <string name="settings_light_theme_desc">关闭即深色。播放器与详情页固定深色，不受此开关影响</string>
+    <string name="settings_ui_sound">界面音效</string>
+    <string name="settings_ui_sound_desc">焦点移动时轻点、点击时确认。播放器内不发声</string>
+    <string name="lang_label">界面语言</string>
+    <string name="lang_desc">切换后立即生效；不影响影片刮削语言与海报/简介语言</string>
+    <string name="lang_auto">跟随系统</string>
+    <string name="lang_zh">简体中文</string>
+    <string name="lang_zh_tw">繁体中文</string>
+    <string name="lang_en">English</string>
+
+    <!-- ==================== 数据备份与恢复 ==================== -->
+    <string name="settings_backup_intro">把媒体库、播放进度、服务器配置与设置打成一份备份 zip。换电视或恢复出厂前导出，装好新机后用 adb 把 zip 放回同一目录即可恢复。</string>
+    <string name="settings_backup_dir">备份目录</string>
+    <string name="settings_backup_count">现有备份</string>
+    <string name="settings_backup_count_fmt">%1$d 份</string>
+    <string name="settings_backup_export">导出备份</string>
+    <string name="settings_backup_exporting">导出中…</string>
+    <string name="settings_backup_existing">已有备份（选一份恢复）</string>
+    <string name="settings_backup_restore_fmt">恢复 · %1$s（%2$d KB）</string>
+    <string name="settings_backup_export_ok">导出完成</string>
+    <string name="settings_backup_export_ok_body_fmt">已生成 %1$s（%2$d 个文件，%3$d KB）。\n保存在：%4$s\n用 adb pull 取走：%5$s</string>
+    <string name="settings_backup_empty_title">没有可备份的数据</string>
+    <string name="settings_backup_empty_body">数据目录是空的，先扫描一次媒体库再导出。</string>
+    <string name="settings_backup_export_fail">导出失败</string>
+    <string name="settings_backup_restore_title">恢复这份备份？</string>
+    <string name="settings_backup_restore_body_fmt">将用 %1$s 的备份覆盖本机数据（%2$d 个文件：库、进度、服务器、设置等）。\n\n导入前会自动留一份当前数据的快照，失败可回滚。恢复后页面会重新载入。\n\n注意：服务器密码在本机 Keystore 加密，换机恢复后若解不开需重新填写。</string>
+    <string name="settings_backup_restore_confirm">确认恢复</string>
+    <string name="settings_backup_restore_ok">恢复完成</string>
+    <string name="settings_backup_restore_ok_body_fmt">已恢复 %1$d 个文件，数据已重新载入。</string>
+    <string name="settings_backup_restore_fail">恢复失败</string>
+    <string name="settings_backup_bad">备份不可恢复</string>
+
+    <!-- ==================== 关于 ==================== -->
+    <string name="settings_about_version_fmt">版本 %1$s · 构建 %2$s</string>
+    <string name="settings_about_intro">支持局域网 SMB 与 WebDAV 两种网络存储，数据全部保存在本机。刮削时仅把片名发送给数据源，不上传任何文件。</string>
+    <string name="settings_about_sources">数据来源</string>
+    <string name="settings_about_tmdb_desc">影片信息、评分与海报。本产品使用 TMDB API，但未获得 TMDB 认可或认证。</string>
+    <string name="settings_about_fanart_desc">部分剧照与背景图。图片版权归原作者所有。</string>
+    <string name="settings_about_tmdb_legal">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
+
+    <!-- ==================== 页面文案（2.2.6 起逐页迁移） ==================== -->
+    <string name="kind_movie">电影</string>
+    <string name="kind_series">剧集</string>
+    <string name="kind_anime">动漫</string>
+    <string name="kind_variety">综艺</string>
+    <string name="kind_documentary">纪录片</string>
+    <string name="common_home">首页</string>
+    <string name="common_all">全部</string>
+    <string name="common_retry">重试</string>
+    <string name="common_refresh">刷新</string>
+    <string name="common_refresh_ing">刷新中…</string>
+    <string name="common_play">播放</string>
+    <string name="common_year_fmt">%1$d 年</string>
+    <string name="common_count_titles_fmt">共 %1$d 部</string>
+    <string name="common_filtered_titles_fmt">%1$d / %2$d 部</string>
+    <string name="home_row_recent">最近添加</string>
+    <string name="home_empty_no_source_title">还没有媒体内容</string>
+    <string name="home_empty_no_source_desc">添加 NAS 或 WebDAV 媒体来源，开始建立你的家庭影院。</string>
+    <string name="home_action_add_source">添加媒体来源</string>
+    <string name="home_empty_title">还没有媒体内容</string>
+    <string name="home_scan_failed_title">扫描失败</string>
+    <string name="home_empty_scan_desc">媒体来源已配置，但还没有扫描到视频。点下面的按钮开始扫描，扫完会自动刮削。</string>
+    <string name="home_failed_dirs">读取失败的目录：</string>
+    <string name="home_action_rescan">重新扫描</string>
+    <string name="home_action_scan">扫描媒体库</string>
+    <string name="home_scanning_title">正在扫描媒体库</string>
+    <string name="home_connecting">正在连接服务器…</string>
+    <string name="home_scanned_files">已扫描 %1$d 个文件</string>
+    <string name="home_action_stop_scan">停止扫描</string>
+    <string name="home_badge_scraping">正在刮削</string>
+    <string name="home_badge_scanning">正在扫描</string>
+    <string name="home_preparing">准备中…</string>
+    <string name="browse_filter_year_title">按年份筛选</string>
+    <string name="browse_filter_year_all">全部年份</string>
+    <string name="browse_filter_genre_title">按类型筛选</string>
+    <string name="browse_filter_genre_all">全部类型</string>
+    <string name="browse_filter_sort_title">排序方式</string>
+    <string name="browse_chip_all">全部</string>
+    <string name="browse_chip_unwatched">未观看</string>
+    <string name="browse_chip_watched">已观看</string>
+    <string name="browse_chip_year">年份</string>
+    <string name="browse_chip_genre">类型</string>
+    <string name="browse_chip_sort_fmt">排序：%1$s</string>
+    <string name="browse_empty_title">暂无%1$s</string>
+    <string name="browse_empty_desc">媒体库里还没有识别为%1$s的条目。可以在设置页重新扫描，或调整刮削后的分类。</string>
+    <string name="browse_action_back_home">回首页</string>
+    <string name="browse_filtered_empty_title">没有符合条件的内容</string>
+    <string name="browse_filtered_empty_desc">当前筛选下没有%1$s。换个条件，或者清除筛选看全部 %2$d 部。</string>
+    <string name="browse_action_clear_filter">清除筛选</string>
+    <string name="sort_added">添加时间</string>
+    <string name="sort_title">名称</string>
+    <string name="sort_rating">评分</string>
+    <string name="search_title">搜索</string>
+    <string name="search_count_fmt">共 %1$d 部</string>
+    <string name="search_placeholder">输入影片名称搜索</string>
+    <string name="search_sort_label">排序</string>
+    <string name="search_sort_latest_added">最新更新</string>
+    <string name="search_sort_latest_release">最新上映</string>
+    <string name="search_sort_rating">影片评分</string>
+    <string name="search_filter_genre">类型</string>
+    <string name="search_filter_year">年份</string>
+    <string name="search_decade_fmt">%1$d 年代</string>
+    <string name="search_empty_title">没有匹配的影片</string>
+    <string name="search_empty_filtered">换一个关键词或放宽筛选条件再试。</string>
+    <string name="search_empty_library">媒体库里还没有内容。到设置页重新扫描。</string>
+    <string name="collection_header_fmt">%1$s · %2$s · 共 %3$d 部</string>
+    <string name="collection_group_movies">电影 %1$d</string>
+    <string name="collection_group_series">剧集 %1$d</string>
+    <string name="collection_empty_title">没有更多%1$s</string>
+    <string name="collection_empty_desc">媒体库里只有当前这一部。换个标签，或等新片下载完再扫描一次。</string>
+    <string name="franchise_subtitle">共 %1$d 部</string>
+    <string name="franchise_title">系列</string>
+    <string name="franchise_count">共 %1$d 个系列</string>
+    <string name="franchise_empty_title">暂无电影系列</string>
+    <string name="franchise_empty_desc">媒体库里的电影还没刮削到所属系列（如哈利波特、复仇者联盟）。重新刮削后，带系列的电影会归到这里。</string>
+    <string name="franchise_group_empty_title">「%1$s」暂无电影</string>
+    <string name="franchise_group_empty_desc">该系列在媒体库里还没有可播放的条目。</string>
+    <string name="common_progress_sep">　</string>
+    <string name="collection_kind_genre">类型</string>
+    <string name="collection_kind_person">演员</string>
+
+    <!-- 简中（2.2.7：详情 / 直播 / 添加 NAS 引导文案三语化） -->
+    <string name="detail_not_found_title">找不到这个条目</string>
+    <string name="detail_not_found_desc">它可能已经被重新扫描移除了。</string>
+    <string name="detail_play_special">播放特别篇</string>
+    <string name="detail_play_season_special_fmt">播放 S%1$dSp</string>
+    <string name="detail_play_from_first">从第 1 集开始</string>
+    <string name="detail_resume">继续观看</string>
+    <string name="detail_overview_empty">还没有简介。点「重新匹配」再试一次，或检查设置里的刮削数据源。</string>
+    <string name="detail_season_fmt">第 %1$d 季</string>
+    <string name="detail_in_library_fmt">库里 %1$d 集</string>
+    <string name="detail_arrow_hint">左右选择</string>
+    <string name="detail_episodes_title">选集</string>
+    <string name="detail_special">特别篇</string>
+    <string name="detail_episode_fmt">第 %1$d 集</string>
+    <string name="detail_cast_title">参演</string>
+    <string name="detail_cast_count_fmt">共 %1$d 位 · 点开看TA的其它作品</string>
+    <string name="detail_tech_title">技术信息</string>
+    <string name="detail_source_fmt">数据源 %1$s</string>
+    <string name="detail_runtime_fmt">%1$d 分钟</string>
+    <string name="detail_seasons_in_library_fmt">库里 %1$d 集 · %2$d 季</string>
+    <string name="detail_total_in_library_fmt">共 %1$d 集 · 库里 %2$d 集</string>
+    <string name="detail_unscraped">未刮削</string>
+    <string name="detail_match_locked">匹配已锁定</string>
+    <string name="detail_unlock_match">解除匹配锁定</string>
+    <string name="detail_rematch">重新匹配</string>
+    <string name="common_try_other_keyword">换个关键词试试。</string>
+    <string name="live_tab_favorites">收藏</string>
+    <string name="live_search_ph">输入台名 / 分组筛选</string>
+    <string name="live_fav_empty_title">还没有收藏</string>
+    <string name="live_fav_empty_filtered_title">没有匹配的收藏</string>
+    <string name="live_fav_empty_desc">在国内 / 全球栏目的频道行上点「收藏」，常用的台就会出现在这里。</string>
+    <string name="live_loading_title">正在拉取直播源…</string>
+    <string name="live_loading_desc">首次抓取可能要等几秒，源里台多会更久。</string>
+    <string name="live_fail_title">直播源拉取失败</string>
+    <string name="live_fail_desc">源地址可能失效或网络不通。可到设置页改一个可用源，再点刷新。</string>
+    <string name="live_no_match_channel">没有匹配的频道</string>
+    <string name="live_all_no_signal">已探测的频道都没有信号</string>
+    <string name="live_source_empty">这个源里没有频道</string>
+    <string name="live_hidden_fmt">共 %1$d 台探测无信号，已从列表隐藏。可点刷新重试，或在设置里换源。</string>
+    <string name="live_try_other_source">换一个 M3U 源试试，或在设置页确认源地址是否可访问。</string>
+    <string name="live_status_total_fmt">共 %1$d 台</string>
+    <string name="live_status_hidden_fmt">无信号 %1$d</string>
+    <string name="live_status_collapsed_fmt">已折叠显示 %1$d</string>
+    <string name="live_status_shown_fmt">显示 %1$d</string>
+    <string name="live_status_probed_fmt">探测 %1$d/%2$d</string>
+    <string name="live_status_stale">可能过期</string>
+    <string name="live_expand_all_fmt">展开全部 %1$d 台</string>
+    <string name="live_favorite">收藏</string>
+    <string name="live_unfavorite">取消收藏</string>
+    <string name="live_pick_channel">选一个频道查看信息</string>
+    <string name="live_signal_ok">信号正常</string>
+    <string name="live_signal_none">无信号</string>
+    <string name="live_probing">检测中</string>
+    <string name="live_no_epg">暂无节目单</string>
+    <string name="ob_read_dir_fail">无法读取目录</string>
+    <string name="ob_connect_fail">连接失败</string>
+    <string name="ob_title">连接你的 NAS</string>
+    <string name="ob_intro">ElevenTV 只读取局域网里 SMB 共享或 WebDAV 目录上的视频，不上传、不转码、不依赖任何在线服务。</string>
+    <string name="ob_step_protocol">选协议（SMB / WebDAV），填地址与路径</string>
+    <string name="ob_step_pick">浏览并勾选要收录的目录，可多选</string>
+    <string name="ob_step_kind">给每个目录指定类型（Movie → 电影）</string>
+    <string name="ob_host">服务器地址</string>
+    <string name="ob_host_ph">192.168.1.10 或 nas.local</string>
+    <string name="ob_port">端口</string>
+    <string name="ob_share">共享名</string>
+    <string name="ob_base_path">路径前缀（可留空）</string>
+    <string name="ob_base_path_ph">留空 = 服务器根，如 media</string>
+    <string name="ob_base_path_hint">前缀填共享文件夹名（如 media）。威联通在「控制台 → 应用服务 → WebDAV」启用，端口 5005（HTTP）/ 5006（HTTPS）</string>
+    <string name="ob_user">用户名（可留空）</string>
+    <string name="ob_pass">密码（可留空）</string>
+    <string name="ob_name">显示名称（可留空）</string>
+    <string name="ob_name_ph">客厅 NAS</string>
+    <string name="ob_test">测试连接</string>
+    <string name="ob_host_required">地址为必填</string>
+    <string name="ob_host_share_required">地址与共享名为必填</string>
+    <string name="ob_auto">自动</string>
+    <string name="ob_kind_title">指定目录类型</string>
+    <string name="ob_kind_desc">告诉 ElevenTV 每个目录放的是什么，内容就会归到对应分类；不确定选「自动」</string>
+    <string name="ob_done">完成</string>
+    <string name="ob_prev">上一步</string>
+    <string name="ob_pick_title">选择目录</string>
+    <string name="ob_up">上一级</string>
+    <string name="ob_pick_hint">OK 勾选 / 取消　·　方向右键进入　·　已选 %1$d 个目录（不选则收录整个共享）</string>
+    <string name="ob_no_subdir">这个目录下没有子文件夹</string>
+    <string name="ob_whole_share">收录整个共享</string>
+    <string name="ob_done_selected_fmt">完成（已选 %1$d 个）</string>
+    <string name="ob_back_edit">返回修改</string>
+
+    <!-- 数量用 plurals：中文只有 other，英文一个/多个要分开（"1 files" 很扎眼） -->
+    <plurals name="detail_files">
+        <item quantity="other">%1$d 个文件</item>
+    </plurals>
+    <plurals name="detail_episodes">
+        <item quantity="other">共 %1$d 集</item>
+    </plurals>
+    <string name="protocol_label">协议</string>
+    <string name="protocol_port_fmt">端口 %1$d</string>
+    <string name="protocol_port_webdav_fmt">HTTP · 默认 %1$d</string>
+
+    <!-- 2.2.8：导航 / 首页元信息 / 角标 / 技术信息 -->
+    <string name="nav_home">首页</string>
+    <string name="nav_movie">电影</string>
+    <string name="nav_series">剧集</string>
+    <string name="nav_anime">动漫</string>
+    <string name="nav_variety">综艺</string>
+    <string name="nav_franchise">系列</string>
+    <string name="nav_live">直播</string>
+    <string name="nav_search">搜索</string>
+    <string name="nav_settings">设置</string>
+    <string name="meta_runtime_fmt">%1$d 分钟</string>
+    <string name="meta_seasons_fmt">共 %1$d 季</string>
+    <string name="common_watched">已观看</string>
+    <string name="badge_dolby_vision">杜比视界</string>
+    <string name="tech_files">文件</string>
+    <string name="tech_total_size">合计大小</string>
+    <string name="tech_file_size">文件大小</string>
+    <string name="tech_episode_duration">单集时长</string>
+    <string name="tech_duration">时长</string>
+    <string name="tech_container">容器</string>
+    <string name="tech_quality">画质</string>
+    <string name="tech_codec">编码</string>
+    <string name="tech_source">媒体来源</string>
+    <string name="tech_files_count_fmt">%1$d 个</string>
+    <string name="tech_duration_hm_fmt">%1$d 小时 %2$d 分</string>
+    <string name="tech_duration_h_fmt">%1$d 小时</string>
+    <string name="tech_duration_m_fmt">%1$d 分钟</string>
+    <plurals name="meta_episodes"><item quantity="other">%1$d 集</item></plurals>
+
+    <!-- 2.2.8：相对时间 / 启动提示 / 重新匹配 -->
+    <string name="common_save">保存</string>
+    <string name="time_just_now">刚刚</string>
+    <string name="time_minutes_ago_fmt">%1$d 分钟前</string>
+    <string name="time_hours_ago_fmt">%1$d 小时前</string>
+    <string name="time_days_ago_fmt">%1$d 天前</string>
+    <string name="time_months_ago_fmt">%1$d 个月前</string>
+    <string name="splash_hint_ok">OK 选择</string>
+    <string name="splash_hint_lr">←→ 浏览</string>
+    <string name="splash_hint_ud">↑↓ 切换</string>
+    <string name="splash_hint_back">↩ 返回</string>
+    <string name="rematch_title_fmt">重新匹配「%1$s」</string>
+    <string name="rematch_search_ph">搜关键词，如 Three-Body / The Boys 2019</string>
+    <string name="rematch_reset">重置</string>
+    <string name="rematch_searching_fmt">正在搜索「%1$s」…</string>
+    <string name="rematch_loading">正在拉取候选…</string>
+    <string name="rematch_no_hits_fmt">「%1$s」没有搜到候选——换个关键词（中英文原名、年份）再试，或按「重置」回到自动候选。</string>
+    <string name="rematch_no_candidates">没有可用的候选条目。可能是搜索词或网络问题——先在上方搜索框里手动搜一下，或检查设置里的刮削数据源。</string>
+    <string name="rematch_hint">挑出正确的那一条；选完会锁定匹配，自动刮削不再覆盖它。</string>
+    <string name="rematch_current">当前匹配</string>
+
+    <!-- 2.2.8：播放器 / 直播播放 / 字幕 -->
+    <string name="common_pause">暂停</string>
+    <string name="osd_play_pause">播放 / 暂停</string>
+    <string name="osd_back10">后退 10 秒</string>
+    <string name="osd_forward10">前进 10 秒</string>
+    <string name="osd_audio">音轨</string>
+    <string name="osd_subtitle">字幕</string>
+    <string name="osd_decoder">解码</string>
+    <string name="osd_episodes">选集</string>
+    <string name="osd_info">状态</string>
+    <string name="player_tracks">轨道</string>
+    <string name="player_play_failed">播放失败</string>
+    <string name="player_exit">退出</string>
+    <string name="player_decoder_fmt">解码：%1$s</string>
+    <string name="player_osd_hint">上下选择 · OK 确认 · 返回上一级</string>
+    <string name="player_status_title">状态</string>
+    <string name="player_status_close">返回关闭</string>
+    <string name="player_status_resolution">分辨率</string>
+    <string name="player_status_video_codec">视频编码</string>
+    <string name="player_status_frame_rate">帧率</string>
+    <string name="player_status_bitrate">码率</string>
+    <string name="player_status_audio">音频</string>
+    <string name="player_status_range">动态范围</string>
+    <string name="player_status_decoder">解码方式</string>
+    <string name="player_status_speed">倍速</string>
+    <string name="player_status_source">数据源</string>
+    <string name="player_status_buffer">缓冲</string>
+    <string name="player_buffering">读取中…</string>
+    <string name="player_normal">正常</string>
+    <string name="player_no_server">找不到这个文件所属的服务器配置</string>
+    <string name="player_audio_track_fmt">音轨 %1$d</string>
+    <string name="player_subtitle_track_fmt">字幕 %1$d</string>
+    <string name="player_channels_fmt">%1$d 声道</string>
+    <string name="player_audio_toast_fmt">音轨：%1$s</string>
+    <string name="player_subtitle_toast_fmt">字幕：%1$s</string>
+    <string name="player_no_audio">没有可选音轨</string>
+    <string name="player_subtitle_off">关闭字幕</string>
+    <string name="player_subtitle_off_toast">字幕：关闭</string>
+    <string name="player_no_subtitle">没有内嵌字幕</string>
+    <string name="player_no_subtitle_desc">该文件不含字幕轨，暂不支持外挂字幕</string>
+    <string name="player_prefetch_fmt">SMB · %1$dMB 预读</string>
+    <string name="player_webdav_direct_fmt">WebDAV 直连 · %1$s</string>
+    <string name="player_waited_fmt">已等待 %1$ds</string>
+    <string name="player_timeout_fmt">读取超时：12 秒没有收到任何数据。%1$s</string>
+    <string name="player_timeout_smb_fmt">%1$s。可重试；若反复如此，检查 NAS 是否休眠或网络是否稳定。</string>
+    <string name="player_timeout_webdav_fmt">（%1$s）。可重试；若反复如此，检查 NAS 是否休眠、WebDAV 服务是否正常。</string>
+    <string name="player_io_read_fmt">本次已读 %1$.1f MB / %2$d 次（均 %3$d KB/次），首包 %4$dms%5$s</string>
+    <string name="player_io_reconnect_fmt">，重连 %1$d 次</string>
+    <string name="player_io_zero_smb_fmt">本次读取 0 字节（打开 %1$d 次，耗时 %2$dms%3$s）</string>
+    <string name="player_io_last_error_fmt">，最后错误：%1$s</string>
+    <string name="player_io_zero_http_fmt">本次读取 0 字节（%1$d 次 HTTP 转移）</string>
+    <string name="player_err_file_missing">找不到文件，可能已被移动或改名</string>
+    <string name="player_err_decode">解码失败，试试在设置里切换解码方式</string>
+    <string name="player_err_nas">连不上 NAS，检查网络与服务器状态</string>
+    <string name="player_err_play">播放失败</string>
+    <string name="live_connecting">正在连接直播流…</string>
+    <string name="live_signal_lost">直播信号中断</string>
+    <string name="live_err_unreachable">连不上该频道，源可能失效，稍后重试或换个源</string>
+    <string name="live_err_forbidden_fmt">服务端拒绝（%1$s），该台可能需要不同的访问来源</string>
+    <string name="live_err_generic_fmt">播放失败（%1$s），该台可能暂时不可用</string>
+    <string name="player_file_changed">该集已变更，将播放默认集</string>
+    <string name="player_gone">这条内容已不在媒体库里，请重新扫描</string>
+    <string name="subtitle_external_fmt">外挂·%1$s</string>
+
+    <!-- 2.2.8：通用 / 退出确认 / 诊断 -->
+    <string name="common_view_all">查看全部</string>
+    <string name="home_continue_fmt">继续观看  %1$s</string>
+    <string name="app_exit_title">退出 ElevenTV？</string>
+    <string name="app_exit_text">将回到电视桌面。媒体库与播放进度都已保存。</string>
+    <string name="diag_no_reason">（本轮未记录原因）</string>
+    <string name="diag_root_dir">（根目录/散放）</string>
+</resources>

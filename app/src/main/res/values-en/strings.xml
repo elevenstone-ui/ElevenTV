@@ -1,0 +1,564 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ElevenTV</string>
+
+    <!-- ==================== Common ==================== -->
+    <string name="common_cancel">Cancel</string>
+    <string name="common_add">Add</string>
+    <string name="common_delete">Delete</string>
+    <string name="common_edit">Edit</string>
+    <string name="common_clear">Clear</string>
+    <string name="common_modify">Change</string>
+    <string name="common_not_set">Not set</string>
+    <string name="common_never">Never scanned</string>
+    <string name="common_domestic">Domestic</string>
+    <string name="common_world">Worldwide</string>
+    <string name="common_enable">Enable</string>
+    <string name="common_disable">Disable</string>
+    <string name="common_test">Test</string>
+    <string name="common_testing">Testing…</string>
+    <string name="common_unknown_error">Unknown error</string>
+    <string name="common_back">Back</string>
+    <string name="common_colon">": "</string>
+    <string name="settings_scrape_content">Scraped content</string>
+    <string name="common_ok">Got it</string>
+    <string name="common_enum_sep">", "</string>
+    <string name="common_list_sep">"; "</string>
+    <string name="settings_correction_path_fmt">Path prefix \"%1$s\" → \"%2$s\"</string>
+    <string name="settings_correction_roots_fmt">Root folders \"%1$s\" → \"%2$s\"</string>
+
+    <!-- ==================== Settings · Home ==================== -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_subtitle">Playback, library, network and data — all in one place</string>
+
+    <string name="settings_cat_playback">Playback</string>
+    <string name="settings_cat_library">Media Library</string>
+    <string name="settings_cat_storage">Network &amp; Storage</string>
+    <string name="settings_cat_iptv">Live TV (IPTV)</string>
+    <string name="settings_cat_appearance">Appearance &amp; Language</string>
+    <string name="settings_cat_backup">Backup &amp; Restore</string>
+    <string name="settings_cat_about">About ElevenTV</string>
+
+    <string name="settings_sum_playback_fmt">Decoder: %1$s</string>
+    <string name="settings_sum_library_fmt">%1$s · %2$s</string>
+    <string name="settings_sum_storage_empty">No servers yet</string>
+    <string name="settings_sum_backup_fmt">%1$d backups</string>
+    <string name="settings_sum_about_fmt">v%1$s</string>
+
+    <!-- Card summaries: English needs real singular/plural forms -->
+    <plurals name="settings_titles_count">
+        <item quantity="one">%1$d title</item>
+        <item quantity="other">%1$d titles</item>
+    </plurals>
+    <plurals name="settings_scraped_count">
+        <item quantity="one">%1$d scraped</item>
+        <item quantity="other">%1$d scraped</item>
+    </plurals>
+    <plurals name="settings_servers_count">
+        <item quantity="one">%1$d server</item>
+        <item quantity="other">%1$d servers</item>
+    </plurals>
+    <plurals name="settings_sources_count">
+        <item quantity="one">%1$d custom source</item>
+        <item quantity="other">%1$d custom sources</item>
+    </plurals>
+    <string name="settings_sum_backup_desc">Export &amp; restore</string>
+
+    <!-- ==================== Playback ==================== -->
+    <string name="decoder_auto">Auto</string>
+    <string name="decoder_hardware">Hardware</string>
+    <string name="decoder_software">Software</string>
+
+    <string name="settings_decoder">Decoder</string>
+    <string name="settings_resume">Resume playback</string>
+    <string name="settings_resume_desc">Continue from where you left off</string>
+    <string name="settings_auto_next">Play next episode</string>
+    <string name="settings_auto_next_desc">Start the next episode when the current one ends</string>
+    <string name="settings_splash_sound">Launch sound</string>
+    <string name="settings_splash_sound_desc">Short chime with the splash animation; disable to keep it silent</string>
+
+    <string name="settings_subtitle_size">Subtitle size</string>
+    <string name="subtitle_size_small">Small</string>
+    <string name="subtitle_size_normal">Standard</string>
+    <string name="subtitle_size_large">Large</string>
+    <string name="subtitle_size_xlarge">Extra large</string>
+    <string name="subtitle_size_xxlarge">Huge</string>
+
+    <string name="settings_subtitle_bg">Subtitle background</string>
+    <string name="subtitle_bg_none">None</string>
+    <string name="subtitle_bg_light">Light</string>
+    <string name="subtitle_bg_normal">Standard</string>
+    <string name="subtitle_bg_strong">Strong</string>
+
+    <string name="settings_subtitle_preview_line1">This is how subtitles look on TV</string>
+    <string name="settings_subtitle_preview_line2">Second line shows the line spacing</string>
+    <string name="settings_subtitle_hint">The size above is exactly what you get during playback — take a look from the couch before deciding. Subtitles stay pinned to the bottom and are never cropped, even at the largest size.</string>
+    <string name="settings_decoder_hint">Software decoding uses the system codec: broader compatibility, but high-bitrate 4K may drop frames.</string>
+
+    <!-- ==================== Media library ==================== -->
+    <string name="settings_library_state">Library status</string>
+    <string name="settings_library_entries">Titles found</string>
+    <string name="settings_library_entries_value_fmt">%1$d</string>
+    <string name="settings_library_scraped">Scraped</string>
+    <string name="settings_job_scan">Scan</string>
+    <string name="settings_job_scrape">Scrape</string>
+    <string name="settings_job_files_fmt">%1$d files</string>
+    <string name="settings_job_failed_dirs">Failed folders: </string>
+    <string name="settings_job_failed_dirs_more">(and %1$d more)</string>
+    <string name="settings_scan_stop">Stop scan</string>
+    <string name="settings_scan_start">Scan library</string>
+    <string name="settings_scrape_pending">Scrape pending</string>
+    <string name="settings_scrape_all">Re-scrape all</string>
+
+    <string name="settings_scan_rules">Scan rules</string>
+    <string name="settings_min_file_size">Minimum file size</string>
+    <string name="settings_min_file_size_value_fmt">Files under %1$d MB are skipped as samples</string>
+    <string name="settings_extensions">Recognized extensions</string>
+    <string name="settings_auto_scan">Scan on launch</string>
+    <string name="settings_auto_scan_desc">Scans the library every time the app opens; rescan manually after changing server settings</string>
+    <string name="settings_incremental">Incremental scan</string>
+    <string name="settings_incremental_desc">Remembers a fingerprint per folder and skips unchanged ones when nothing new was added — faster and nearly network-free. Turn off to walk everything each time.</string>
+
+    <string name="settings_scrape">Scraping</string>
+    <string name="settings_scrape_enabled">Enable scraping</string>
+    <string name="settings_scrape_enabled_desc">When off, titles are organized by filename only — no posters or overviews fetched</string>
+    <string name="settings_scrape_after_scan">Scrape after scan</string>
+    <string name="settings_scrape_after_scan_desc">Fills in metadata for new titles automatically</string>
+    <string name="settings_scrape_poster">Scrape posters</string>
+    <string name="settings_scrape_poster_desc">Portrait covers from TMDB / Douban</string>
+    <string name="settings_scrape_backdrop">Scrape backdrops</string>
+    <string name="settings_scrape_backdrop_desc">Landscape stills used by the detail page and Continue Watching</string>
+    <string name="settings_scrape_season">Scrape season overviews</string>
+    <string name="settings_scrape_season_desc">A separate synopsis for each season</string>
+    <string name="settings_scrape_episode">Scrape episode overviews</string>
+    <string name="settings_scrape_episode_desc">Show episode titles and synopses in the episode list</string>
+    <string name="settings_prefer_chinese">Prefer Chinese titles</string>
+    <string name="settings_prefer_chinese_desc">Use the Chinese title when TMDB has one</string>
+
+    <string name="settings_key_tmdb">TMDB API Key</string>
+    <string name="settings_key_tmdb_token">TMDB read access token</string>
+    <string name="settings_key_fanart">Fanart API Key</string>
+    <string name="settings_image_base">Image proxy prefix (optional)</string>
+
+    <string name="settings_scrape_ops">Scraping tools</string>
+    <string name="settings_prefer_douban">Prefer Douban posters</string>
+    <string name="settings_prefer_douban_desc">Fall back to reachable Douban posters when the TMDB image CDN is unreachable</string>
+    <string name="settings_diagnose">Network check</string>
+    <string name="settings_clear_scraped">Clear scraped data</string>
+    <string name="settings_unmatched">Unmatched list</string>
+    <string name="settings_diagnose_title">Scraping network check</string>
+    <string name="settings_unmatched_title_fmt">Unmatched list (%1$d)</string>
+    <string name="settings_unmatched_none">Everything has been scraped</string>
+    <string name="settings_unmatched_help">Each line: reason | current title | containing folder | detected type.\nSorted by reason so similar failures sit together; reasons come from the previous run —\nif a line says \"not recorded this run\", scrape once first.</string>
+    <string name="settings_clear_confirm_text">All posters, overviews and ratings will be erased; scraping again requires another network round.</string>
+
+    <string name="key_edit_field">Credential</string>
+    <string name="key_edit_placeholder">Save empty = remove this credential (falls back to the built-in)</string>
+    <string name="key_row_configured_fmt">Set · %1$s…%2$s</string>
+
+    <!-- ==================== Network &amp; storage ==================== -->
+    <string name="settings_storage_title">Network storage (SMB / WebDAV)</string>
+    <string name="settings_no_servers">No servers yet. Add one before scanning the library.</string>
+    <string name="settings_keystore_warning">This device cannot encrypt: server passwords are stored on the device in PLAIN TEXT. Avoid sharing this TV, and be aware of leaks after a factory reset.</string>
+    <string name="settings_add_server">Add server</string>
+    <string name="settings_dual_protocol_hint">One NAS can be configured over both SMB and WebDAV, but only one should be enabled: with both on, the same title is scanned twice, episodes appear duplicated, and which protocol playback uses becomes unpredictable. Rescan the library after toggling.</string>
+    <string name="settings_test_speed_fail">Could not measure download speed (no large enough file in the share, or read interrupted)</string>
+    <string name="settings_test_speed_fmt">Download %1$s MB/s (read %2$s MB in %3$d ms from %4$s)</string>
+    <string name="settings_test_ok">Connected</string>
+    <string name="settings_test_fail">Connection failed</string>
+    <string name="settings_test_ok_body_fmt">%1$s / %2$s is reachable.\n%3$s</string>
+    <string name="settings_server_dirs_fmt">%1$d folders · %2$s</string>
+    <string name="settings_server_root_kind_fmt">(%1$s)</string>
+    <string name="settings_correction_title">Automatically corrected to what the server actually uses</string>
+    <string name="settings_correction_body_fmt">%1$s\n\nWebDAV paths are case-sensitive, SMB paths are not — switching from SMB is where this bites most often.</string>
+    <string name="settings_delete_server">Delete server</string>
+    <string name="settings_delete_server_confirm_fmt">\"%1$s\" and its library entries will be removed, and scraped metadata will be lost.</string>
+    <string name="settings_correction_empty">empty</string>
+
+    <string name="server_editor_add">Add server</string>
+    <string name="server_editor_edit">Edit server</string>
+    <string name="server_editor_test_save">Test &amp; save</string>
+    <string name="server_editor_save">Save directly</string>
+    <string name="server_editor_host">Address</string>
+    <string name="server_editor_host_ph">192.168.1.10</string>
+    <string name="server_editor_port">Port</string>
+    <string name="server_editor_share">Share name</string>
+    <string name="server_editor_share_ph">media</string>
+    <string name="server_editor_path">Path prefix (share name)</string>
+    <string name="server_editor_path_ph">e.g. media; leaving it empty lists the NAS root, which always returns 403</string>
+    <string name="server_editor_user">Username</string>
+    <string name="server_editor_user_ph">guest</string>
+    <string name="server_editor_pass">Password</string>
+    <string name="server_editor_roots">Root folders (separate with commas)</string>
+    <string name="server_editor_roots_ph">Leave empty for the share root</string>
+    <string name="server_editor_name">Display name</string>
+    <string name="server_editor_name_ph">Living room NAS</string>
+    <string name="server_editor_webdav_warning">WebDAV uses HTTP Basic auth: the password crosses the LAN in plain text. Use it only on a trusted network, or switch to https://.</string>
+
+    <!-- ==================== IPTV ==================== -->
+    <string name="settings_iptv_domestic">China source</string>
+    <string name="settings_iptv_world">Worldwide source</string>
+    <string name="settings_iptv_edit_domestic">Edit China source</string>
+    <string name="settings_iptv_edit_world">Edit worldwide source</string>
+    <string name="settings_iptv_custom">Custom sources</string>
+    <string name="settings_iptv_custom_empty">None yet. Added sources refresh together with the built-in ones and merge into their category.</string>
+    <string name="settings_iptv_unnamed">Unnamed source</string>
+    <string name="settings_iptv_add">Add live source</string>
+    <string name="settings_iptv_hint">Opening Live TV fetches each playlist once, with conditional requests so updates don\'t waste traffic. Built-in and custom sources refresh together and are de-duplicated; channels that fail the background probe are hidden.</string>
+
+    <string name="live_draft_name">Name (optional)</string>
+    <string name="live_draft_name_ph">e.g. My aggregate playlist</string>
+    <string name="live_draft_url">M3U URL</string>
+    <string name="live_draft_url_ph">https://example.com/playlist.m3u</string>
+    <string name="live_draft_group">Category</string>
+    <string name="live_key_domestic">China source M3U</string>
+    <string name="live_key_world">Worldwide source M3U</string>
+    <string name="live_key_field">M3U URL</string>
+    <string name="live_key_placeholder">Save empty = that category gets no channels; enter a reachable M3U link</string>
+
+    <!-- ==================== Appearance &amp; language ==================== -->
+    <string name="settings_appearance">Appearance &amp; language</string>
+    <string name="settings_light_theme">Light theme</string>
+    <string name="settings_light_theme_desc">Off means dark. The player and detail page stay dark regardless</string>
+    <string name="settings_ui_sound">Interface sounds</string>
+    <string name="settings_ui_sound_desc">A tick on focus, a confirm on click. Silent inside the player</string>
+    <string name="lang_label">Interface language</string>
+    <string name="lang_desc">Applies immediately; does not affect the media-scraping or poster/overview language</string>
+    <string name="lang_auto">System</string>
+    <string name="lang_zh">简体中文</string>
+    <string name="lang_zh_tw">繁體中文</string>
+    <string name="lang_en">English</string>
+
+    <!-- ==================== Backup &amp; restore ==================== -->
+    <string name="settings_backup_intro">Packs the library, playback progress, server settings and preferences into one backup zip. Export before switching TVs or factory resetting, then put the zip back in the same folder on the new device with adb.</string>
+    <string name="settings_backup_dir">Backup folder</string>
+    <string name="settings_backup_count">Existing backups</string>
+    <string name="settings_backup_count_fmt">%1$d</string>
+    <string name="settings_backup_export">Export backup</string>
+    <string name="settings_backup_exporting">Exporting…</string>
+    <string name="settings_backup_existing">Existing backups (pick one to restore)</string>
+    <string name="settings_backup_restore_fmt">Restore · %1$s (%2$d KB)</string>
+    <string name="settings_backup_export_ok">Export complete</string>
+    <string name="settings_backup_export_ok_body_fmt">Created %1$s (%2$d files, %3$d KB).\nSaved to: %4$s\nPull it with adb: %5$s</string>
+    <string name="settings_backup_empty_title">Nothing to back up</string>
+    <string name="settings_backup_empty_body">The data folder is empty — scan the library once before exporting.</string>
+    <string name="settings_backup_export_fail">Export failed</string>
+    <string name="settings_backup_restore_title">Restore this backup?</string>
+    <string name="settings_backup_restore_body_fmt">This will overwrite local data with the %1$s backup (%2$d files: library, progress, servers, settings, and more).\n\nA snapshot of the current data is taken first, so a failure can be rolled back. Pages reload after restoring.\n\nNote: server passwords are encrypted with this device\'s keystore; if they cannot be decrypted on another device, re-enter them.</string>
+    <string name="settings_backup_restore_confirm">Restore</string>
+    <string name="settings_backup_restore_ok">Restore complete</string>
+    <string name="settings_backup_restore_ok_body_fmt">Restored %1$d files; data reloaded.</string>
+    <string name="settings_backup_restore_fail">Restore failed</string>
+    <string name="settings_backup_bad">Backup cannot be restored</string>
+
+    <!-- ==================== About ==================== -->
+    <string name="settings_about_version_fmt">Version %1$s · build %2$s</string>
+    <string name="settings_about_intro">Works with SMB and WebDAV network storage on your LAN, and keeps all data on the device. Scraping only sends titles to data sources — no files are ever uploaded.</string>
+    <string name="settings_about_sources">Data sources</string>
+    <string name="settings_about_tmdb_desc">Movie information, ratings and posters. This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
+    <string name="settings_about_fanart_desc">Some stills and backdrops. Image copyright belongs to the original authors.</string>
+    <string name="settings_about_tmdb_legal">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
+
+    <!-- ==================== 页面文案（2.2.6 起逐页迁移） ==================== -->
+    <string name="kind_movie">Movies</string>
+    <string name="kind_series">Series</string>
+    <string name="kind_anime">Anime</string>
+    <string name="kind_variety">Variety</string>
+    <string name="kind_documentary">Documentary</string>
+    <string name="common_home">Home</string>
+    <string name="common_all">All</string>
+    <string name="common_retry">Retry</string>
+    <string name="common_refresh">Refresh</string>
+    <string name="common_refresh_ing">Refreshing…</string>
+    <string name="common_play">Play</string>
+    <string name="common_year_fmt">%1$d</string>
+    <string name="common_count_titles_fmt">%1$d titles</string>
+    <string name="common_filtered_titles_fmt">%1$d of %2$d</string>
+    <string name="home_row_recent">Recently added</string>
+    <string name="home_empty_no_source_title">No media yet</string>
+    <string name="home_empty_no_source_desc">Add an SMB or WebDAV source to start building your home theater.</string>
+    <string name="home_action_add_source">Add media source</string>
+    <string name="home_empty_title">No media yet</string>
+    <string name="home_scan_failed_title">Scan failed</string>
+    <string name="home_empty_scan_desc">Sources are configured but no videos were found. Start a scan below; scraping runs automatically afterwards.</string>
+    <string name="home_failed_dirs">Folders that failed to read:</string>
+    <string name="home_action_rescan">Scan again</string>
+    <string name="home_action_scan">Scan library</string>
+    <string name="home_scanning_title">Scanning your library</string>
+    <string name="home_connecting">Connecting to the server…</string>
+    <string name="home_scanned_files">%1$d files scanned</string>
+    <string name="home_action_stop_scan">Stop scan</string>
+    <string name="home_badge_scraping">Scraping</string>
+    <string name="home_badge_scanning">Scanning</string>
+    <string name="home_preparing">Preparing…</string>
+    <string name="browse_filter_year_title">Filter by year</string>
+    <string name="browse_filter_year_all">All years</string>
+    <string name="browse_filter_genre_title">Filter by genre</string>
+    <string name="browse_filter_genre_all">All genres</string>
+    <string name="browse_filter_sort_title">Sort by</string>
+    <string name="browse_chip_all">All</string>
+    <string name="browse_chip_unwatched">Unwatched</string>
+    <string name="browse_chip_watched">Watched</string>
+    <string name="browse_chip_year">Year</string>
+    <string name="browse_chip_genre">Genre</string>
+    <string name="browse_chip_sort_fmt">Sort: %1$s</string>
+    <string name="browse_empty_title">No %1$s yet</string>
+    <string name="browse_empty_desc">Nothing in the library has been identified as %1$s. Rescan from Settings, or adjust the scraped categories.</string>
+    <string name="browse_action_back_home">Back to home</string>
+    <string name="browse_filtered_empty_title">Nothing matches</string>
+    <string name="browse_filtered_empty_desc">No %1$s match the current filters. Change a filter, or clear them to see all %2$d.</string>
+    <string name="browse_action_clear_filter">Clear filters</string>
+    <string name="sort_added">Date added</string>
+    <string name="sort_title">Title</string>
+    <string name="sort_rating">Rating</string>
+    <string name="search_title">Search</string>
+    <string name="search_count_fmt">%1$d titles</string>
+    <string name="search_placeholder">Search by title</string>
+    <string name="search_sort_label">Sort</string>
+    <string name="search_sort_latest_added">Recently added</string>
+    <string name="search_sort_latest_release">Newest release</string>
+    <string name="search_sort_rating">Rating</string>
+    <string name="search_filter_genre">Genre</string>
+    <string name="search_filter_year">Year</string>
+    <string name="search_decade_fmt">%1$ds</string>
+    <string name="search_empty_title">No matches</string>
+    <string name="search_empty_filtered">Try another keyword or loosen the filters.</string>
+    <string name="search_empty_library">The library is empty. Rescan from Settings.</string>
+    <string name="collection_header_fmt">%1$s · %2$s · %3$d titles</string>
+    <string name="collection_group_movies">Movies %1$d</string>
+    <string name="collection_group_series">Series %1$d</string>
+    <string name="collection_empty_title">No more %1$s</string>
+    <string name="collection_empty_desc">This is the only title in the library. Try another tab, or rescan after new episodes arrive.</string>
+    <string name="franchise_subtitle">%1$d titles</string>
+    <string name="franchise_title">Franchises</string>
+    <string name="franchise_count">%1$d franchises</string>
+    <string name="franchise_empty_title">No franchises yet</string>
+    <string name="franchise_empty_desc">No movie in the library has been scraped with a franchise (e.g. Harry Potter, The Avengers). Rescrape and they will appear here.</string>
+    <string name="franchise_group_empty_title">\"%1$s\" has no movies</string>
+    <string name="franchise_group_empty_desc">This franchise has no playable titles in the library.</string>
+    <string name="common_progress_sep"> </string>
+    <string name="collection_kind_genre">Genre</string>
+    <string name="collection_kind_person">Cast</string>
+
+    <!-- 英文（2.2.7：详情 / 直播 / 添加 NAS 引导文案三语化） -->
+    <string name="detail_not_found_title">Title not found</string>
+    <string name="detail_not_found_desc">It may have been removed by a rescan.</string>
+    <string name="detail_play_special">Play special</string>
+    <string name="detail_play_season_special_fmt">Play S%1$dSp</string>
+    <string name="detail_play_from_first">Play from episode 1</string>
+    <string name="detail_resume">Resume</string>
+    <string name="detail_overview_empty">No overview yet. Tap Rematch to try again, or check the scrape sources in Settings.</string>
+    <string name="detail_season_fmt">Season %1$d</string>
+    <string name="detail_in_library_fmt">%1$d in library</string>
+    <string name="detail_arrow_hint">Use left / right</string>
+    <string name="detail_episodes_title">Episodes</string>
+    <string name="detail_special">Special</string>
+    <string name="detail_episode_fmt">Episode %1$d</string>
+    <string name="detail_cast_title">Cast</string>
+    <string name="detail_cast_count_fmt">%1$d people · open one to see their other work</string>
+    <string name="detail_tech_title">Technical info</string>
+    <string name="detail_source_fmt">Source %1$s</string>
+    <string name="detail_runtime_fmt">%1$d min</string>
+    <string name="detail_seasons_in_library_fmt">%1$d in library · %2$d seasons</string>
+    <string name="detail_total_in_library_fmt">%1$d episodes · %2$d in library</string>
+    <string name="detail_unscraped">Not scraped</string>
+    <string name="detail_match_locked">Match locked</string>
+    <string name="detail_unlock_match">Unlock match</string>
+    <string name="detail_rematch">Rematch</string>
+    <string name="common_try_other_keyword">Try another keyword.</string>
+    <string name="live_tab_favorites">Favorites</string>
+    <string name="live_search_ph">Search channel or group</string>
+    <string name="live_fav_empty_title">No favorites yet</string>
+    <string name="live_fav_empty_filtered_title">No matching favorites</string>
+    <string name="live_fav_empty_desc">Tap Favorite on a channel row under Domestic or Worldwide, and your usual channels will show up here.</string>
+    <string name="live_loading_title">Fetching the live source…</string>
+    <string name="live_loading_desc">The first fetch can take a few seconds; more so with a large source.</string>
+    <string name="live_fail_title">Could not fetch the live source</string>
+    <string name="live_fail_desc">The URL may be dead or the network is down. Set a working source in Settings, then refresh.</string>
+    <string name="live_no_match_channel">No matching channels</string>
+    <string name="live_all_no_signal">No signal on any probed channel</string>
+    <string name="live_source_empty">This source has no channels</string>
+    <string name="live_hidden_fmt">%1$d channels have no signal and were hidden. Refresh to retry, or change the source in Settings.</string>
+    <string name="live_try_other_source">Try another M3U source, or check the URL in Settings.</string>
+    <string name="live_status_total_fmt">%1$d channels</string>
+    <string name="live_status_hidden_fmt">%1$d no signal</string>
+    <string name="live_status_collapsed_fmt">%1$d shown (collapsed)</string>
+    <string name="live_status_shown_fmt">%1$d shown</string>
+    <string name="live_status_probed_fmt">probed %1$d/%2$d</string>
+    <string name="live_status_stale">possibly stale</string>
+    <string name="live_expand_all_fmt">Show all %1$d</string>
+    <string name="live_favorite">Favorite</string>
+    <string name="live_unfavorite">Unfavorite</string>
+    <string name="live_pick_channel">Select a channel to see details</string>
+    <string name="live_signal_ok">Signal OK</string>
+    <string name="live_signal_none">No signal</string>
+    <string name="live_probing">Checking</string>
+    <string name="live_no_epg">No guide data</string>
+    <string name="ob_read_dir_fail">Cannot read the folder</string>
+    <string name="ob_connect_fail">Connection failed</string>
+    <string name="ob_title">Connect your NAS</string>
+    <string name="ob_intro">ElevenTV only reads videos from SMB shares or WebDAV folders on your local network. Nothing is uploaded, transcoded, or sent to an online service.</string>
+    <string name="ob_step_protocol">Pick a protocol (SMB / WebDAV), enter the address and path</string>
+    <string name="ob_step_pick">Browse and tick the folders to include — multiple allowed</string>
+    <string name="ob_step_kind">Give each folder a type (Movie → Movies)</string>
+    <string name="ob_host">Server address</string>
+    <string name="ob_host_ph">192.168.1.10 or nas.local</string>
+    <string name="ob_port">Port</string>
+    <string name="ob_share">Share name</string>
+    <string name="ob_base_path">Path prefix (optional)</string>
+    <string name="ob_base_path_ph">Blank = server root, e.g. media</string>
+    <string name="ob_base_path_hint">Use the shared folder name (e.g. media). On QNAP enable it under Control Panel → Applications → WebDAV; ports 5005 (HTTP) / 5006 (HTTPS).</string>
+    <string name="ob_user">Username (optional)</string>
+    <string name="ob_pass">Password (optional)</string>
+    <string name="ob_name">Display name (optional)</string>
+    <string name="ob_name_ph">Living room NAS</string>
+    <string name="ob_test">Test connection</string>
+    <string name="ob_host_required">Address is required</string>
+    <string name="ob_host_share_required">Address and share name are required</string>
+    <string name="ob_auto">Auto</string>
+    <string name="ob_kind_title">Set folder types</string>
+    <string name="ob_kind_desc">Tell ElevenTV what each folder holds so items land in the right category. Pick Auto if unsure.</string>
+    <string name="ob_done">Done</string>
+    <string name="ob_prev">Back</string>
+    <string name="ob_pick_title">Choose folders</string>
+    <string name="ob_up">Up</string>
+    <string name="ob_pick_hint">OK toggles · Right opens · %1$d folders selected (none = whole share)</string>
+    <string name="ob_no_subdir">No subfolders here</string>
+    <string name="ob_whole_share">Include the whole share</string>
+    <string name="ob_done_selected_fmt">Done (%1$d selected)</string>
+    <string name="ob_back_edit">Back to edit</string>
+
+    <plurals name="detail_files">
+        <item quantity="one">%1$d file</item>
+        <item quantity="other">%1$d files</item>
+    </plurals>
+    <plurals name="detail_episodes">
+        <item quantity="one">%1$d episode</item>
+        <item quantity="other">%1$d episodes</item>
+    </plurals>
+    <string name="protocol_label">Protocol</string>
+    <string name="protocol_port_fmt">Port %1$d</string>
+    <string name="protocol_port_webdav_fmt">HTTP · default %1$d</string>
+
+    <!-- 2.2.8：导航 / 首页元信息 / 角标 / 技术信息 -->
+    <string name="nav_home">Home</string>
+    <string name="nav_movie">Movies</string>
+    <string name="nav_series">TV Shows</string>
+    <string name="nav_anime">Anime</string>
+    <string name="nav_variety">Variety</string>
+    <string name="nav_franchise">Collections</string>
+    <string name="nav_live">Live TV</string>
+    <string name="nav_search">Search</string>
+    <string name="nav_settings">Settings</string>
+    <string name="meta_runtime_fmt">%1$d min</string>
+    <string name="meta_seasons_fmt">%1$d seasons</string>
+    <string name="common_watched">Watched</string>
+    <string name="badge_dolby_vision">Dolby Vision</string>
+    <string name="tech_files">Files</string>
+    <string name="tech_total_size">Total size</string>
+    <string name="tech_file_size">File size</string>
+    <string name="tech_episode_duration">Episode length</string>
+    <string name="tech_duration">Duration</string>
+    <string name="tech_container">Container</string>
+    <string name="tech_quality">Quality</string>
+    <string name="tech_codec">Codec</string>
+    <string name="tech_source">Source</string>
+    <string name="tech_files_count_fmt">%1$d files</string>
+    <string name="tech_duration_hm_fmt">%1$d h %2$d min</string>
+    <string name="tech_duration_h_fmt">%1$d h</string>
+    <string name="tech_duration_m_fmt">%1$d min</string>
+    <plurals name="meta_episodes"><item quantity="one">%1$d episode</item><item quantity="other">%1$d episodes</item></plurals>
+
+    <!-- 2.2.8：相对时间 / 启动提示 / 重新匹配 -->
+    <string name="common_save">Save</string>
+    <string name="time_just_now">Just now</string>
+    <string name="time_minutes_ago_fmt">%1$d min ago</string>
+    <string name="time_hours_ago_fmt">%1$d h ago</string>
+    <string name="time_days_ago_fmt">%1$d d ago</string>
+    <string name="time_months_ago_fmt">%1$d mo ago</string>
+    <string name="splash_hint_ok">OK to select</string>
+    <string name="splash_hint_lr">←→ to browse</string>
+    <string name="splash_hint_ud">↑↓ to switch</string>
+    <string name="splash_hint_back">↩ to go back</string>
+    <string name="rematch_title_fmt">Rematch "%1$s"</string>
+    <string name="rematch_search_ph">Search a title, e.g. Three-Body / The Boys 2019</string>
+    <string name="rematch_reset">Reset</string>
+    <string name="rematch_searching_fmt">Searching "%1$s"…</string>
+    <string name="rematch_loading">Loading candidates…</string>
+    <string name="rematch_no_hits_fmt">No candidates for "%1$s" — try another keyword (original title, year), or tap Reset to go back to the auto candidates.</string>
+    <string name="rematch_no_candidates">No candidates available. It may be the keyword or the network — search manually above, or check the scrape sources in Settings.</string>
+    <string name="rematch_hint">Pick the right one. Choosing locks the match so auto-scraping will not overwrite it.</string>
+    <string name="rematch_current">Current match</string>
+
+    <!-- 2.2.8：播放器 / 直播播放 / 字幕 -->
+    <string name="common_pause">Pause</string>
+    <string name="osd_play_pause">Play / Pause</string>
+    <string name="osd_back10">Back 10 s</string>
+    <string name="osd_forward10">Forward 10 s</string>
+    <string name="osd_audio">Audio</string>
+    <string name="osd_subtitle">Subtitles</string>
+    <string name="osd_decoder">Decoder</string>
+    <string name="osd_episodes">Episodes</string>
+    <string name="osd_info">Status</string>
+    <string name="player_tracks">Tracks</string>
+    <string name="player_play_failed">Playback failed</string>
+    <string name="player_exit">Exit</string>
+    <string name="player_decoder_fmt">Decoder: %1$s</string>
+    <string name="player_osd_hint">Up / down to choose · OK · Back one level</string>
+    <string name="player_status_title">Status</string>
+    <string name="player_status_close">Back to close</string>
+    <string name="player_status_resolution">Resolution</string>
+    <string name="player_status_video_codec">Video codec</string>
+    <string name="player_status_frame_rate">Frame rate</string>
+    <string name="player_status_bitrate">Bitrate</string>
+    <string name="player_status_audio">Audio</string>
+    <string name="player_status_range">Dynamic range</string>
+    <string name="player_status_decoder">Decoder</string>
+    <string name="player_status_speed">Speed</string>
+    <string name="player_status_source">Source</string>
+    <string name="player_status_buffer">Buffer</string>
+    <string name="player_buffering">Buffering…</string>
+    <string name="player_normal">OK</string>
+    <string name="player_no_server">The server for this file is missing</string>
+    <string name="player_audio_track_fmt">Audio %1$d</string>
+    <string name="player_subtitle_track_fmt">Subtitle %1$d</string>
+    <string name="player_channels_fmt">%1$d channels</string>
+    <string name="player_audio_toast_fmt">Audio: %1$s</string>
+    <string name="player_subtitle_toast_fmt">Subtitles: %1$s</string>
+    <string name="player_no_audio">No audio tracks</string>
+    <string name="player_subtitle_off">Turn off subtitles</string>
+    <string name="player_subtitle_off_toast">Subtitles: off</string>
+    <string name="player_no_subtitle">No embedded subtitles</string>
+    <string name="player_no_subtitle_desc">This file has no subtitle track; external subtitles are not supported yet</string>
+    <string name="player_prefetch_fmt">SMB · %1$d MB prefetch</string>
+    <string name="player_webdav_direct_fmt">WebDAV direct · %1$s</string>
+    <string name="player_waited_fmt">waited %1$ds</string>
+    <string name="player_timeout_fmt">Read timeout: no data for 12 s. %1$s</string>
+    <string name="player_timeout_smb_fmt">%1$s. You can retry; if it keeps happening, check whether the NAS is asleep or the network is unstable.</string>
+    <string name="player_timeout_webdav_fmt">(%1$s). You can retry; if it keeps happening, check whether the NAS is asleep and the WebDAV service is healthy.</string>
+    <string name="player_io_read_fmt">Read %1$.1f MB / %2$d calls (avg %3$d KB/call), first pack %4$d ms%5$s</string>
+    <string name="player_io_reconnect_fmt">, %1$d reconnects</string>
+    <string name="player_io_zero_smb_fmt">0 bytes read this session (opened %1$d times, %2$d ms%3$s)</string>
+    <string name="player_io_last_error_fmt">, last error: %1$s</string>
+    <string name="player_io_zero_http_fmt">0 bytes read this session (%1$d HTTP transfers)</string>
+    <string name="player_err_file_missing">File not found — it may have been moved or renamed</string>
+    <string name="player_err_decode">Decode failed — try switching the decoder in Settings</string>
+    <string name="player_err_nas">Cannot reach the NAS — check the network and server status</string>
+    <string name="player_err_play">Playback failed</string>
+    <string name="live_connecting">Connecting to the live stream…</string>
+    <string name="live_signal_lost">Live signal lost</string>
+    <string name="live_err_unreachable">Cannot reach this channel — the source may be dead. Retry later or switch source.</string>
+    <string name="live_err_forbidden_fmt">Server refused (%1$s) — this channel may need a different access source</string>
+    <string name="live_err_generic_fmt">Playback failed (%1$s) — this channel may be unavailable</string>
+    <string name="player_file_changed">The episode changed; playing the default one</string>
+    <string name="player_gone">This item is no longer in the library — please rescan</string>
+    <string name="subtitle_external_fmt">External · %1$s</string>
+
+    <!-- 2.2.8：通用 / 退出确认 / 诊断 -->
+    <string name="common_view_all">View all</string>
+    <string name="home_continue_fmt">Resume  %1$s</string>
+    <string name="app_exit_title">Exit ElevenTV?</string>
+    <string name="app_exit_text">You will return to the TV home screen. The library and playback progress are saved.</string>
+    <string name="diag_no_reason">(no reason recorded this round)</string>
+    <string name="diag_root_dir">(root / loose files)</string>
+</resources>

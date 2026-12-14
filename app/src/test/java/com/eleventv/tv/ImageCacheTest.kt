@@ -1,0 +1,51 @@
+package com.eleventv.tv
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 钉住 [ImageCache] 的两个数量级，防止以后「顺手调大一点」把电视存储吃光。
+ *
+ * 背景：Coil 2.x **默认没有磁盘缓存**，冷启动每张海报都要重下 + 重解码，
+ * 列表滚动卡顿主要来自这里。2.1.91 显式挂上 256MB 磁盘缓存后，
+ * 这几个数字就变成了有成本的决策——不再是「加个开关」那么简单：
+ * 磁盘 2GB 会挤占系统更新空间，内存 50% 会和 4K 解码器抢。
+ */
+class ImageCacheTest {
+
+    @Test
+    fun `缓存目录必须是相对目录名，不能被配成绝对路径`() {
+        assertFalse("目录名不能含路径分隔符：${ImageCache.DIR_NAME}", ImageCache.DIR_NAME.contains('/'))
+        assertFalse("目录名不能含反斜杠：${ImageCache.DIR_NAME}", ImageCache.DIR_NAME.contains('\\'))
+        assertTrue("目录名不能为空", ImageCache.DIR_NAME.isNotBlank())
+    }
+
+    @Test
+    fun `磁盘缓存落在 64MB 到 1GB 之间`() {
+        val mb = ImageCache.DISK_MAX_BYTES / (1024 * 1024)
+        assertTrue("磁盘缓存 ${mb}MB 小于 64MB，装不下一个媒体库", mb >= 64)
+        assertTrue("磁盘缓存 ${mb}MB 超过 1GB，会挤占电视的 /data 空间", mb <= 1024)
+    }
+
+    @Test
+    fun `256MB 至少能装下两千张常规海报`() {
+        // w500 海报约 40~80KB，按 80KB 保守估
+        val posters = ImageCache.DISK_MAX_BYTES / (80L * 1024)
+        assertTrue("只能装 $posters 张海报，覆盖不了一个中等媒体库", posters >= 2000)
+    }
+
+    @Test
+    fun `内存缓存比例要低于 Coil 默认的 25%`() {
+        // 默认 0.25 在 2GB 机型上和 4K 解码器抢内存；这里刻意收到 0.20
+        assertTrue("内存比例 ${ImageCache.MEMORY_PERCENT} 太小，列表滚动会频繁重解码", ImageCache.MEMORY_PERCENT >= 0.10)
+        assertTrue("内存比例 ${ImageCache.MEMORY_PERCENT} 不低于 Coil 默认值，等于没调", ImageCache.MEMORY_PERCENT < 0.25)
+    }
+
+    @Test
+    fun `缓存目录名与版本升级无关，不能带版本号`() {
+        // 带版本号会让每次升级都白丢整个缓存
+        assertEquals(false, ImageCache.DIR_NAME.any { it.isDigit() })
+    }
+}
