@@ -73,6 +73,32 @@ class ScannerMergeTest {
         assertTrue(m.matchLocked)
     }
 
+    @Test
+    fun `锁定条目的元数据优先于组内更晚刮削的未锁定条目`() {
+        // 锁定的那条刮到正确作品；同组另一条刮得更晚但是错配结果 → 合并后必须保留锁定结果
+        val locked = entry("idA", "蓝色星球", "正确剧名", tmdbId = 1, files = listOf(file("f1")), scrapedAt = 100L)
+            .copy(matchLocked = true, posterUrl = "https://img/right.jpg")
+        val wrong = entry("idB", "蓝色星球2", "错配剧名", tmdbId = 1, files = listOf(file("f2")), scrapedAt = 200L)
+            .copy(posterUrl = "https://img/wrong.jpg")
+        val m = mergeEntries(listOf(locked, wrong)).single()
+        assertTrue(m.matchLocked)
+        assertEquals("正确剧名", m.title)
+        assertEquals("https://img/right.jpg", m.posterUrl)
+    }
+
+    @Test
+    fun `解除锁定标记在合并时保留但锁定优先`() {
+        val unlocked = entry("idA", "蓝色星球", "蓝色星球", tmdbId = 1, files = listOf(file("f1")))
+            .copy(matchUnlocked = true)
+        val plain = entry("idB", "蓝色星球2", "蓝色星球", tmdbId = 1, files = listOf(file("f2")))
+        assertTrue(mergeEntries(listOf(unlocked, plain)).single().matchUnlocked)
+
+        val locked = plain.copy(matchLocked = true)
+        val merged = mergeEntries(listOf(unlocked, locked)).single()
+        assertTrue(merged.matchLocked)
+        assertTrue(!merged.matchUnlocked)
+    }
+
     // ---------------- 电影：续集不能被吞成一条 ----------------
 
     private fun movie(id: String, rawTitle: String, tmdbId: Int, fileName: String, year: Int) = LibraryEntry(

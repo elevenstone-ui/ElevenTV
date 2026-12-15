@@ -493,6 +493,15 @@ data class LibraryEntry(
      */
     val matchLocked: Boolean = false,
     /**
+     * 用户解除匹配锁定后、等待自动刮削重新接管的标记。
+     *
+     * 解除锁定时条目仍保留现有海报/简介（不立刻清空），只把 [matchLocked] 置 false 并把
+     * 本字段置 true：下次「刮削未刮削」或扫描后的自动刮削会把它重新纳入目标（否则它
+     * 已经是 scraped 状态，永远轮不到自动匹配）。自动刮削成功写回时清回 false。
+     * 带默认值 false：老库反序列化自动补 false，行为不变。
+     */
+    val matchUnlocked: Boolean = false,
+    /**
      * 该条目的元数据来自扫描时读取的本地 NFO（movie.nfo / tvshow.nfo / 单集 NFO）。
      *
      * 有 NFO 的条目在扫描时就被填好并标记为已刮削，自动刮削会跳过它，

@@ -88,7 +88,7 @@ class Scraper(private val settings: AppSettings) {
                 continue
             }
 
-            val ranked = rank(hits, query, entry.year, entry.kind)
+            val ranked = rankHits(hits, query, entry.year, entry.kind)
 
             // 候选重试：第一个候选的详情失败（下架、接口抖动、id 失效）不代表整条没救
             for (hit in ranked.take(3)) {
@@ -179,7 +179,7 @@ class Scraper(private val settings: AppSettings) {
             fromHit(hit)
         }
 
-        return applyResult(entry, result).copy(matchLocked = true)
+        return applyResult(entry, result).copy(matchLocked = true, matchUnlocked = false)
     }
 
     /**
@@ -197,21 +197,20 @@ class Scraper(private val settings: AppSettings) {
      */
     suspend fun searchCandidates(entry: LibraryEntry, limit: Int = 10): List<ScrapeHit> {
         if (!settings.scrapeEnabled) return emptyList()
-        val seen = LinkedHashSet<Int>()
+        // 去重键带 mediaType：TMDB 的电影 id 与剧集 id 是两套独立编号，只按 id 去重
+        // 会把同号的另一部作品吞掉
+        val seen = LinkedHashSet<String>()
         val merged = mutableListOf<ScrapeHit>()
         for (query in searchQueries(entry)) {
             val outcome = runCatchingCancellable {
                 TmdbSource.search(query, entry.year, entry.kind, settings)
             }.getOrNull() ?: continue
             if (outcome.requestFailed || outcome.hits.isEmpty()) continue
-            for (hit in rank(outcome.hits, query, entry.year, entry.kind)) {
-                if (seen.add(hit.id)) merged.add(hit)
+            for (hit in rankHits(outcome.hits, query, entry.year, entry.kind)) {
+                if (seen.add(hitKey(hit))) merged.add(hit)
             }
         }
-        // 当前自动匹配到的那条放最后
-        val chosenId = merged.firstOrNull()?.id
-        val rest = merged.filter { it.id != chosenId }
-        return (rest + listOfNotNull(merged.firstOrNull())).take(limit)
+        return orderCandidates(merged, entry.tmdbId, limit)
     }
 
     /**
@@ -237,13 +236,13 @@ class Scraper(private val settings: AppSettings) {
         val swapped = runCatchingCancellable {
             TmdbSource.search(keyword, null, if (wantedMovie) MediaKind.SERIES else MediaKind.MOVIE, settings)
         }.getOrNull()
-        val seen = LinkedHashSet<Int>()
+        val seen = LinkedHashSet<String>()
         val merged = mutableListOf<ScrapeHit>()
         // 主端点结果放前面（kind 一致优先）
         (primary?.hits.orEmpty() + swapped?.hits.orEmpty()).forEach { hit ->
-            if (seen.add(hit.id)) merged.add(hit)
+            if (seen.add(hitKey(hit))) merged.add(hit)
         }
-        val ranked = rank(merged, keyword, entry.year, entry.kind)
+        val ranked = rankHits(merged, keyword, entry.year, entry.kind)
         return ranked.take(limit)
     }
 
@@ -343,59 +342,6 @@ class Scraper(private val settings: AppSettings) {
             .replace(SOURCE_TAG, " ")
             .replace(Regex("""\s+"""), " ")
             .trim(' ', '-', '.', '_', '·')
-
-/**
- * 排序：标题完全相等 > 媒体类型一致 > 年份接近 > 标题包含 > 热度。
- *
- * 年份接近必须排在热度前面：清洗掉年份后「Blade Runner 2049」会退化成
- * 「Blade Runner」，只按热度会挑回 1982 年那部。
- *
- * 媒体类型与年份是「强校验」（方案 A）：同名不同部是错配的最大来源
- * （《生化危机》2002 电影 vs 同名剧集、两部不同的《燃烧》）。候选的 mediaType
- * 与被刮条目 kind 不一致时强降权——同名剧在电影/剧集端点混搜时就会靠这一层排掉。
- * 例外：所有候选都类型不一致时不硬过滤（kind 本身可能判错，
- * 比如「把电影放进剧集目录」），只降权，保证还有候选可用。
- */
-private fun rank(
-    hits: List<ScrapeHit>,
-    query: String,
-    year: Int?,
-    kind: MediaKind,
-): List<ScrapeHit> {
-    val q = query.squash()
-    val wantTv = kind != MediaKind.MOVIE
-    val typeOk = { h: ScrapeHit -> (h.mediaType == "tv") == wantTv }
-    val allTypeMismatch = hits.none { typeOk(it) }
-    return hits.sortedWith(
-        compareByDescending<ScrapeHit> { it.title.squash() == q || it.originalTitle?.squash() == q }
-            .thenByDescending { h -> !allTypeMismatch && typeOk(h) }
-            .thenByDescending { h -> yearAffinity(h, year, wantTv) }
-            .thenByDescending { it.title.squash().contains(q) || q.contains(it.title.squash()) }
-            .thenByDescending { it.popularity },
-    )
-}
-
-/**
- * 年份亲密度（0..3）：
- * - 没传年份、或候选没年份 = 中性 1，不罚也不奖；
- * - 电影：上映年份稳定，偏差 ≥2 年几乎必是同名错配 → 直接 0；
- * - 剧集：文件名里的年份多为单集播出年/压制年，与首播年差几年是正常的，
- *   4 年内不罚，4~8 年降一档，8 年以上按错配处理。
- */
-private fun yearAffinity(hit: ScrapeHit, year: Int?, wantTv: Boolean): Int {
-    if (year == null || hit.year == null) return 1
-    val diff = kotlin.math.abs(hit.year - year)
-    return when {
-        diff == 0 -> 3
-        !wantTv && diff <= 1 -> 2
-        wantTv && diff <= 4 -> 2
-        wantTv && diff <= 8 -> 1
-        else -> 0
-    }
-}
-
-    private fun String.squash(): String =
-        lowercase().replace(Regex("""[\s._\-:：·'’!！?？,，]"""), "")
 
     /** 标题里是否含 CJK 汉字（用于判断「当前标题是英文，需要补中文」）。 */
     private fun String?.hasCjk(): Boolean =
@@ -555,6 +501,8 @@ private fun yearAffinity(hit: ScrapeHit, year: Int?, wantTv: Boolean): Int {
             // 联网刮削成功即接管元数据：之前从 NFO 读进来的标记要清掉，
             // 否则详情页仍显示来源 NFO、后续自动刮削也会继续跳过它
             nfoImported = false,
+            // 已重新匹配成功，不再需要自动刮削补做
+            matchUnlocked = false,
         )
     }
 

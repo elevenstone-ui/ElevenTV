@@ -804,8 +804,10 @@ class LocalRepository(
                 return
             }
 
-            // 手动锁定匹配的条目跳过：它们的元数据由用户决定，force 也不该覆盖
-            val targets = _library.value.entries.filter { (force || !it.scraped) && !it.matchLocked }
+            // 手动锁定匹配的条目跳过：它们的元数据由用户决定，force 也不该覆盖；
+            // 解除锁定后的条目（matchUnlocked）即使已 scraped 也要重新纳入自动匹配
+            val targets = _library.value.entries
+                .filter { (force || !it.scraped || it.matchUnlocked) && !it.matchLocked }
             if (targets.isEmpty()) {
                 _scrapeJob.value = JobState(JobStatus.Done, text(TextId.SCRAPE_ALL_DONE))
                 return
@@ -946,6 +948,7 @@ class LocalRepository(
                 scrapedAt = 0L, scrapeSource = null,
                 // 清除后不再算「NFO 导入」：下次扫描会按磁盘上的 NFO 重新导入
                 nfoImported = false,
+                matchUnlocked = false,
             )
         }
         publishLibrary(cleared)
@@ -1064,14 +1067,14 @@ class LocalRepository(
             val entry = entry(entryId) ?: return@withContext null
             if (hit == null) {
                 // 没有候选可选（比如网络诊断全挂）：只解除旧的锁定，回到自动刮削
-                val unlocked = entry.copy(matchLocked = false)
+                val unlocked = entry.copy(matchLocked = false, matchUnlocked = true)
                 mergeAndSave(mapOf(unlocked.id to unlocked))
                 return@withContext unlocked
             }
             val scraper = Scraper(_settings.value)
             val result = runCatchingCancellable { scraper.lockTo(entry, hit) }.getOrElse {
                 // 详情拉不下来也保留锁定意图，不让自动刮削再把它冲掉
-                entry.copy(matchLocked = true)
+                entry.copy(matchLocked = true, matchUnlocked = false)
             }
             mergeAndSave(mapOf(result.id to result))
             result
@@ -1079,7 +1082,11 @@ class LocalRepository(
 
     override suspend fun unlockMatch(entryId: String) = withContext(Dispatchers.IO) {
         val entry = entry(entryId) ?: return@withContext
-        mergeAndSave(mapOf(entry.id to entry.copy(matchLocked = false)))
+        // 保留现有海报/简介，只把「待自动重刮」标上：下次「刮削未刮削」会重新纳入它
+        val unlocked = entry.copy(matchLocked = false, matchUnlocked = true)
+        mergeAndSave(mapOf(unlocked.id to unlocked))
+        // 立刻按自动规则重刮一次；失败时 matchUnlocked 仍在，下次批量刮削会再试
+        scrapeOne(entryId)
     }
 
     override suspend fun matchCandidates(entryId: String): List<ScrapeHit> = withContext(Dispatchers.IO) {
@@ -1096,11 +1103,13 @@ class LocalRepository(
 
     private fun mergeAndSave(merged: Map<String, LibraryEntry>) {
         if (merged.isEmpty()) return
-        _library.update { snapshot ->
-            snapshot.copy(
-                entries = snapshot.entries.map { merged[it.id] ?: it }
-                    .sortedByDescending { it.addedAt },
-            )
+        // 索引必须与快照同步更新：entry(id) 走 libraryIndex，漏更新会让 lockMatch /
+        // scrapeOne 之后立刻调用 matchCandidates / searchHits 仍读到旧条目（旧 tmdbId、旧标题）
+        synchronized(saveLock) {
+            val next = _library.value.entries
+                .map { merged[it.id] ?: it }
+                .sortedByDescending { it.addedAt }
+            publishLibrary(next)
         }
         saveLibrary()
     }
@@ -1182,6 +1191,7 @@ class LocalRepository(
             totalEpisodes = old.totalEpisodes,
             seasonEpisodeCounts = old.seasonEpisodeCounts,
             matchLocked = old.matchLocked,
+            matchUnlocked = old.matchUnlocked,
             // NFO 标记不继承：每轮扫描都会重新读取磁盘上的 NFO 并重新打标。
             // 这样 NFO 被删掉后条目能回到「未从 NFO 导入」，不会被一直误判。
             nfoImported = false,

@@ -153,6 +153,26 @@ class NfoImporterTest {
     }
 
     @Test
+    fun `手动锁定匹配的条目不应用 NFO`() {
+        val f = file("电影/某片.mkv")
+        val locked = entry(MediaKind.MOVIE, listOf(f)).copy(
+            title = "手动锁定的片名",
+            tmdbId = 888,
+            matchLocked = true,
+            scrapedAt = 5L,
+        )
+        val out = NfoImporter.apply(
+            listOf(locked),
+            mapOf("s1|media|电影/某片.nfo" to movieNfo),
+            now = 9L,
+        ).single()
+        assertEquals(locked, out)
+        assertEquals("手动锁定的片名", out.title)
+        assertEquals(888, out.tmdbId)
+        assertFalse(out.nfoImported)
+    }
+
+    @Test
     fun `NFO 里缺失的字段不覆盖已有值`() {
         val f = file("电影/某片.mkv")
         val existing = entry(MediaKind.MOVIE, listOf(f)).copy(

@@ -27,6 +27,9 @@ object NfoImporter {
     }
 
     private fun applyEntry(entry: LibraryEntry, index: Index, now: Long): LibraryEntry {
+        // 用户手动锁定过匹配的条目以锁定结果为准：NFO 只在没有锁定、或用户主动重新刮削时生效，
+        // 否则下次扫描就会把刚纠正的片名/海报又改回本地 NFO 里的版本。
+        if (entry.matchLocked) return entry
         var result = entry
         var applied = false
 

@@ -638,11 +638,7 @@ fun AppRoot(
                                 ?.let { id -> servers.firstOrNull { it.id == id }?.name },
                             onBack = { stack = stack.dropLast(1) },
                             onPlay = { entry, file -> onPlayFile(entry, file) },
-                            onRematch = {
-                                // 已锁定 → 解除；未锁定 → 拉候选进弹窗挑选
-                                val detail = library.entries.firstOrNull { it.id == current.entryId }
-                                if (detail?.matchLocked == true) unlockRematch(current.entryId) else openRematch(current.entryId)
-                            },
+                            onRematch = { openRematch(current.entryId) },
                             onOpenGenre = { genre ->
                                 val source = library.entries.firstOrNull { it.id == current.entryId }
                                 collectionGroupMovies = source?.kind == MediaKind.MOVIE
@@ -825,6 +821,7 @@ fun AppRoot(
                     onDismiss = { closeRematch() },
                     onSearchKeyword = { kw -> searchRematch(rematchTarget.entryId, kw) },
                     onRefresh = { openRematch(rematchTarget.entryId) },
+                    onUnlock = { unlockRematch(rematchTarget.entryId) },
                 )
             }
         }

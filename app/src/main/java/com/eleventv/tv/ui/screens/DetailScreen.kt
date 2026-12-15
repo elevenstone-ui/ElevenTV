@@ -829,14 +829,11 @@ private fun InfoColumn(
                 modifier = Modifier.focusRequester(playFocus),
             )
             // 错配纠正入口：自动刮削选错同名片/剧时，重刮只会再选一遍同样的错。
-            // 这里让用户从候选里挑正确那条并锁定；已锁定的条目则显示「解除锁定」。
+            // 这里始终打开候选弹窗：已锁定的条目也可以在弹窗里改选新候选，或点「解除锁定」
+            // 回到自动匹配（不再需要先解锁再重新点一次）。
             TvButton(
                 onClick = onRematch,
-                label = if (entry.matchLocked) {
-                    stringResource(R.string.detail_unlock_match)
-                } else {
-                    stringResource(R.string.detail_rematch)
-                },
+                label = stringResource(R.string.detail_rematch),
                 icon = R.drawable.ic_refresh,
                 variant = TvButtonVariant.Ghost,
             )

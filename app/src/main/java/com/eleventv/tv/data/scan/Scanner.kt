@@ -925,14 +925,19 @@ private fun movieYearSig(e: LibraryEntry): String {
  *   用分组键就天然「同组必同 id、异组必异 id」，与分组判同的口径永远一致。
  */
 private fun mergeOneGroup(groupKey: String, grp: List<LibraryEntry>): LibraryEntry {
-    val base = grp.minByOrNull { it.scrapedAt } ?: grp.first()
-    val updated = grp.maxByOrNull { it.scrapedAt } ?: grp.first()
+    // 手动锁定过匹配的条目必须作为元数据主侧：同组里其它未锁定条目可能刮到了错配结果，
+    // 若按 scrapedAt 选 updated，合并后虽然 matchLocked 还是 true，片名/海报却被错配那条覆盖了。
+    val locked = grp.filter { it.matchLocked }.maxByOrNull { it.scrapedAt }
+    val updated = locked ?: grp.maxByOrNull { it.scrapedAt } ?: grp.first()
+    // 合并顺序固定为：base（最早）→ 其它 → updated（最后），保证季数据冲突时 updated 胜出
+    val ordered = grp.filter { it.id != updated.id }.sortedBy { it.scrapedAt } + updated
+    val base = ordered.first()
     val files = LinkedHashSet<MediaFile>()
     for (e in grp) files += e.files
     val seasonOverviews = LinkedHashMap(base.seasonOverviews)
     val seasonPosters = LinkedHashMap(base.seasonPosters)
     val seasonCounts = LinkedHashMap(base.seasonEpisodeCounts)
-    for (e in grp.drop(1)) {
+    for (e in ordered.drop(1)) {
         for ((k, v) in e.seasonOverviews) seasonOverviews[k] = v
         for ((k, v) in e.seasonPosters) seasonPosters[k] = v
         for ((k, v) in e.seasonEpisodeCounts) seasonCounts[k] = v
@@ -951,10 +956,9 @@ private fun mergeOneGroup(groupKey: String, grp: List<LibraryEntry>): LibraryEnt
         addedAt = grp.minOf { it.addedAt },
         overview = updated.overview ?: base.overview,
         rating = updated.rating ?: base.rating,
-        posterUrl = (if (updated.scrapedAt >= base.scrapedAt) updated.posterUrl else base.posterUrl)
-            ?: updated.posterUrl ?: base.posterUrl,
-        backdropUrl = (if (updated.scrapedAt >= base.scrapedAt) updated.backdropUrl else base.backdropUrl)
-            ?: updated.backdropUrl ?: base.backdropUrl,
+        // updated 已按「锁定优先、否则 scrapedAt 最新」选出，图片直接取它的
+        posterUrl = updated.posterUrl ?: base.posterUrl,
+        backdropUrl = updated.backdropUrl ?: base.backdropUrl,
         genres = (updated.genres + base.genres).distinct(),
         tags = (updated.tags + base.tags).distinct(),
         cast = cast.toList(),
@@ -970,6 +974,8 @@ private fun mergeOneGroup(groupKey: String, grp: List<LibraryEntry>): LibraryEnt
         seasonEpisodeCounts = seasonCounts,
         franchise = updated.franchise ?: base.franchise,
         matchLocked = grp.any { it.matchLocked },
+        // 组内只要有一条锁定，解除标记就不算数（锁定优先）；否则任一解锁过就保留待重刮
+        matchUnlocked = grp.none { it.matchLocked } && grp.any { it.matchUnlocked },
         nfoImported = grp.any { it.nfoImported },
     )
 }

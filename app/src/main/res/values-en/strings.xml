@@ -499,6 +499,7 @@
     <string name="rematch_no_hits_fmt">No candidates for "%1$s" — try another keyword (original title, year), or tap Reset to go back to the auto candidates.</string>
     <string name="rematch_no_candidates">No candidates available. It may be the keyword or the network — search manually above, or check the scrape sources in Settings.</string>
     <string name="rematch_hint">Pick the right one. Choosing locks the match so auto-scraping will not overwrite it.</string>
+    <string name="rematch_locked_hint">The current match is locked: picking a new candidate replaces and re-locks it, or unlock to return to automatic matching.</string>
     <string name="rematch_current">Current match</string>
 
     <!-- 2.2.8：播放器 / 直播播放 / 字幕 -->

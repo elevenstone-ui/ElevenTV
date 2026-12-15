@@ -499,6 +499,7 @@
     <string name="rematch_no_hits_fmt">「%1$s」没有搜到候选——换个关键词（中英文原名、年份）再试，或按「重置」回到自动候选。</string>
     <string name="rematch_no_candidates">没有可用的候选条目。可能是搜索词或网络问题——先在上方搜索框里手动搜一下，或检查设置里的刮削数据源。</string>
     <string name="rematch_hint">挑出正确的那一条；选完会锁定匹配，自动刮削不再覆盖它。</string>
+    <string name="rematch_locked_hint">当前匹配已锁定：挑选新的候选会替换并重新锁定，也可以解除锁定回到自动匹配。</string>
     <string name="rematch_current">当前匹配</string>
 
     <!-- 2.2.8：播放器 / 直播播放 / 字幕 -->

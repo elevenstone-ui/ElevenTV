@@ -65,6 +65,7 @@ fun RematchDialog(
     onDismiss: () -> Unit,
     onSearchKeyword: (String) -> Unit,
     onRefresh: () -> Unit,
+    onUnlock: (() -> Unit)? = null,
 ) {
     var keyword by remember { mutableStateOf("") }
     var searched by remember { mutableStateOf(false) }
@@ -74,6 +75,31 @@ fun RematchDialog(
         onDismiss = onDismiss,
         width = 560,
     ) {
+        // 已锁定提示：允许用户直接改选新候选（自动替换锁定），也可以解除锁定回到自动匹配
+        if (entry.matchLocked) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(D.Md),
+            ) {
+                TvText(
+                    text = stringResource(R.string.rematch_locked_hint),
+                    modifier = Modifier.weight(1f),
+                    style = T.Caption,
+                    color = C.Mint,
+                    maxLines = 3,
+                )
+                if (onUnlock != null) {
+                    TvButton(
+                        onClick = onUnlock,
+                        label = stringResource(R.string.detail_unlock_match),
+                        icon = R.drawable.ic_refresh,
+                        variant = TvButtonVariant.Ghost,
+                    )
+                }
+            }
+            VSpace(D.Md)
+        }
         // 搜索行：候选列表的上方，任何状态都可用（网络故障时至少还能换词再试）
         if (!loading) {
             Row(
@@ -149,8 +175,9 @@ fun RematchDialog(
                 candidates.forEachIndexed { index, hit ->
                     RematchCandidateRow(
                         hit = hit,
-                        // 「当前匹配」标记只对自动候选有意义（它在末尾）；搜索结果里没有
-                        isCurrent = !searched && index == candidates.size - 1,
+                        // 按条目实际记录的 tmdbId 标「当前匹配」，而不是假定最后一条就是它；
+                        // 当前匹配不在候选里时不会误标
+                        isCurrent = entry.tmdbId != null && hit.id == entry.tmdbId,
                         isFirst = index == 0,
                         focusRequester = if (index == 0) firstFocus else null,
                         onPick = { onPick(hit) },
@@ -232,6 +259,16 @@ private fun RematchCandidateRow(
                 color = C.Text1,
                 maxLines = 1,
             )
+            // 原名与译名不同时补一行，方便区分同名的不同版本（比如中英文片名混排时）
+            val original = hit.originalTitle?.trim()
+            if (!original.isNullOrBlank() && !original.equals(hit.title, ignoreCase = true)) {
+                TvText(
+                    text = original,
+                    style = T.Caption,
+                    color = C.Text3,
+                    maxLines = 1,
+                )
+            }
             // buildList 的 lambda 里不调 stringResource：先在组合体里取好
             val kindLabel = if (hit.mediaType == "tv") {
                 stringResource(R.string.kind_series)
