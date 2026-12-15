@@ -132,8 +132,11 @@
     <string name="settings_scrape_season_desc">A separate synopsis for each season</string>
     <string name="settings_scrape_episode">Scrape episode overviews</string>
     <string name="settings_scrape_episode_desc">Show episode titles and synopses in the episode list</string>
+    <string name="settings_scrape_language">Scraping language</string>
+    <string name="settings_scrape_language_desc">Applies to new scrapes only — titles already in your library update after a re-scrape</string>
     <string name="settings_prefer_chinese">Prefer Chinese titles</string>
     <string name="settings_prefer_chinese_desc">Use the Chinese title when TMDB has one</string>
+    <string name="settings_prefer_chinese_desc_disabled">Only applies when the scraping language is Chinese</string>
 
     <string name="settings_key_tmdb">TMDB API Key</string>
     <string name="settings_key_tmdb_token">TMDB read access token</string>
@@ -150,6 +153,7 @@
     <string name="settings_unmatched_title_fmt">Unmatched list (%1$d)</string>
     <string name="settings_unmatched_none">Everything has been scraped</string>
     <string name="settings_unmatched_help">Each line: reason | current title | containing folder | detected type.\nSorted by reason so similar failures sit together; reasons come from the previous run —\nif a line says \"not recorded this run\", scrape once first.</string>
+    <string name="settings_unmatched_line_fmt">%1$s | %2$s | Folder: %3$s | %4$s</string>
     <string name="settings_clear_confirm_text">All posters, overviews and ratings will be erased; scraping again requires another network round.</string>
 
     <string name="key_edit_field">Credential</string>

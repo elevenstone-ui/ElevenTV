@@ -104,10 +104,13 @@ fun PosterCard(
                     )
                 }
 
-                // 角标（左上角）：4K / 杜比视界 / HDR10+ 并排
-                if (item.badges.isNotEmpty()) {
+                // 角标（左上角）：4K / 杜比视界 / HDR10+ 并排。
+                // 动漫角标在海报卡上不画（见 posterBadges），所以要先过滤再判空——
+                // 只带 ANIME 的条目（整季番剧几乎都是）不该在这里留下一个空的角标容器。
+                val shownBadges = posterBadges(item.badges)
+                if (shownBadges.isNotEmpty()) {
                     BadgeRow(
-                        badges = item.badges,
+                        badges = shownBadges,
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(D.Sm),
@@ -211,6 +214,21 @@ private fun subtitleOf(item: TitleSummary): String {
 }
 
 /**
+ * 海报卡上真正要画的角标。
+ *
+ * 2.2.11 起**海报卡不画动漫角标**。原因：`computeBadgeList` 在没有任何画质角标时会给
+ * 动漫条目补一枚 `ANIME`，于是整季番剧的海报左上角永远顶着一块「动漫」——
+ * 而这一屏的每一张卡都已经在「动漫」分类里了，角标只是在重复用户已经知道的事，
+ * 还白白占掉海报最左上角那块最容易被看的位置（分数在右上，集号在别的卡上也在左上）。
+ *
+ * 只在这一层过滤，不动 `data/repo/Mappers.kt` 的 `computeBadgeList`：首页主视觉
+ * （`HeroBanner`）用的是同一份 `badges`，动漫角标在那里是有意义的——主视觉没有
+ * 「分类上下文」，一枚「动漫」标签说明的是这部片是什么。在数据层删掉会把主视觉的一起删掉。
+ */
+private fun posterBadges(badges: List<PosterBadge>): List<PosterBadge> =
+    badges.filter { it != PosterBadge.ANIME }
+
+/**
  * 左上角角标组。
  *
  * 2.2 起统一成**文字角标**。以前 HDR / 杜比视界贴的是两张矢量字标
@@ -218,6 +236,9 @@ private fun subtitleOf(item: TitleSummary): String {
  * 缩到 120dp 的卡上既认不出写的什么，又和现在的青绿/中性色调打架。
  * 文字角标与正文同一套字体、同一档圆角：分辨率用行业写法「4K」实心主色，
  * HDR / DV 压深底白字，扫一眼就分得出画质档位，也不跟海报抢注意力。
+ *
+ * `ANIME` 分支保留为不画任何东西：调用方已经用 [posterBadges] 过滤过，这里只是让
+ * `when` 保持穷尽——将来 `PosterBadge` 加新值，编译期仍然会在这里提醒。
  */
 @Composable
 private fun BadgeRow(badges: List<PosterBadge>, modifier: Modifier = Modifier) {
@@ -225,12 +246,11 @@ private fun BadgeRow(badges: List<PosterBadge>, modifier: Modifier = Modifier) {
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        // for 而不是 forEach：角标名里有随语言变的词（动漫），
-        // stringResource 不能出现在 forEach 的 lambda 里
         for (badge in badges) {
             when (badge) {
                 PosterBadge.UHD -> TextBadge("4K", Media.Brand, Media.Ink)
-                PosterBadge.ANIME -> TextBadge(stringResource(R.string.kind_anime), C.Scrim, Media.FgDim)
+                // 海报卡不画动漫角标，只有主视觉画（见 posterBadges）
+                PosterBadge.ANIME -> Unit
                 PosterBadge.HDR -> TextBadge("HDR", C.Scrim, Media.Fg)
                 PosterBadge.DOLBY_VISION -> TextBadge("DV", C.Scrim, Media.Fg)
             }

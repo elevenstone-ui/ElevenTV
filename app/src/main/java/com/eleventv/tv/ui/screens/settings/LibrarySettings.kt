@@ -2,18 +2,22 @@ package com.eleventv.tv.ui.screens.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.JobState
 import com.eleventv.tv.data.model.JobStatus
+import com.eleventv.tv.data.model.scrapeInChinese
+import com.eleventv.tv.ui.components.ChoiceRow
 import com.eleventv.tv.ui.components.ConfirmDialog
 import com.eleventv.tv.ui.components.InfoRow
 import com.eleventv.tv.ui.components.InputDialog
@@ -221,11 +225,49 @@ fun LibrarySettings(
                     checked = settings.scrapeEpisodeOverview,
                     onToggle = { onUpdateSettings { s -> s.copy(scrapeEpisodeOverview = !s.scrapeEpisodeOverview) } },
                 )
+
+                VSpace(D.Md)
+                // 刮削语言：管「新刮削进来的片名/简介是什么语言」，与「界面语言」互不影响
+                ChoiceRow(
+                    chipFocusModifier = { id -> focus.bind("choice_scrape_lang_$id") },
+                    label = stringResource(R.string.settings_scrape_language),
+                    // 三个选项名复用「界面语言」那三个键：语言名在哪个界面下都用本族写法
+                    // （英文界面里也显示「简体中文」），这是语言选择器的通用惯例，
+                    // 再复制一份同文案的键只会多两处要同步的地方
+                    options = listOf(
+                        "zh" to stringResource(R.string.lang_zh),
+                        "zh-TW" to stringResource(R.string.lang_zh_tw),
+                        "en" to stringResource(R.string.lang_en),
+                    ),
+                    selectedId = settings.scrapeLanguage,
+                    onSelect = { id -> onUpdateSettings { s -> s.copy(scrapeLanguage = id) } },
+                )
+                VSpace(D.Sm)
+                TvText(
+                    stringResource(R.string.settings_scrape_language_desc),
+                    style = T.Caption,
+                    color = C.Text3,
+                    // 与上面 ChoiceRow 的行内文字对齐（ChoiceRow 自己有 12dp 行内边距），
+                    // 否则说明会顶到卡片左沿、看着像另一段的开头。两行兜住英文长句。
+                    maxLines = 2,
+                    modifier = Modifier.padding(start = D.Lg),
+                )
+
+                // 「优先中文标题」只在中文刮削时成立：非中文刮削下豆瓣的中文标题根本不会被拉，
+                // 开关看着是开的却不起作用——所以这里连描述文案一起换成提示，并压暗整行。
+                val zhScrape = settings.scrapeInChinese
                 ToggleRow(
                     modifier = focus.bind("toggle_prefer_chinese"),
                     label = stringResource(R.string.settings_prefer_chinese),
-                    description = stringResource(R.string.settings_prefer_chinese_desc),
+                    description = stringResource(
+                        if (zhScrape) {
+                            R.string.settings_prefer_chinese_desc
+                        } else {
+                            R.string.settings_prefer_chinese_desc_disabled
+                        },
+                    ),
                     checked = settings.preferChineseTitle,
+                    enabled = zhScrape,
                     onToggle = { onUpdateSettings { s -> s.copy(preferChineseTitle = !s.preferChineseTitle) } },
                 )
 

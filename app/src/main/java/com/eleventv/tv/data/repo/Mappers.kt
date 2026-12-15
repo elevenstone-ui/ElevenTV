@@ -181,10 +181,11 @@ private val DYNAMIC_PRIORITY = listOf("DV", "HDR10+", "HDR10", "HDR")
  * 会带出「E3 · 单集标题」，单集标题显示两遍。第二行只保留集号即可。
  * 集号格式与 [episodeLabel] 完全一致（`S${seasonNumber}E${episodeNumber}` 紧凑）。
  */
-fun MediaFile.episodeNumberLabel(): String =
+fun MediaFile.episodeNumberLabel(specialLabel: String): String =
     when {
-        // 0 号是特别篇（specials）：不写 "E0"，写"特别篇"，多季时带季前缀
-        episodeNumber == 0 -> if (seasonNumber > 1) "S$seasonNumber 特别篇" else "特别篇"
+        // 0 号是特别篇（specials）：不写 "E0"，写调用方传入的本地化「特别篇」文案
+        // （英文 Special / 繁中 特別篇，来自资源 detail_special），多季时带季前缀。
+        episodeNumber == 0 -> if (seasonNumber > 1) "S$seasonNumber $specialLabel" else specialLabel
         else -> if (seasonNumber > 1) "S${seasonNumber}E$episodeNumber" else "E$episodeNumber"
     }
 

@@ -27,7 +27,9 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import com.eleventv.tv.R
+import com.eleventv.tv.LocaleHelper
 import com.eleventv.tv.data.model.userText
+import com.eleventv.tv.ui.labelRes
 import com.eleventv.tv.ui.resolveWith
 import com.eleventv.tv.data.player.HttpIoStats
 import com.eleventv.tv.data.player.SmbIoStats
@@ -428,7 +430,8 @@ class PlayerState(
         player = buildPlayer()
         playerToken++
         start(file, resumeAt, autoPlay = wasPlaying)
-        showToast(target.label)
+        // 解码档位名走资源：Decoder.label 是数据层中文，英文/繁中界面下提示会夹简中
+        showToast(context.getString(target.labelRes))
     }
 
     fun exit() {
@@ -1532,12 +1535,17 @@ class PlayerState(
     // ---------------- Player.Listener ----------------
 
     /**
-     * 轨道就绪时自动选中简体中文字幕。
+     * 轨道就绪时自动选中与界面语言对应的字幕。
      *
      * ## 为什么不用 setPreferredTextLanguage("zh")
      * MKV 里简体/繁体字幕的 language 常常都写成 `chi`/`zho`/`zh`，语言字段
-     * 区分不了简繁，Media3 只会按顺序取第一条中文轨——结果经常默认落到繁体。
-     * 所以按 label + language 给每条文本轨打分，用 override 精确锁定最优简体轨。
+     * 区分不了简繁，Media3 只会按顺序取第一条中文轨——结果经常默认落到不对的轨。
+     * 所以按 label + language 给每条文本轨打分，用 override 精确锁定最优目标轨。
+     *
+     * ## 目标语言跟随界面语言（2.2.12）
+     * 界面是简体 → 优先简体中文字幕；繁体 → 优先繁体中文字幕；英文 → 优先英文字幕；
+     * `auto` 按系统 locale 判定（见 [subtitleTargetOf]）。目标由 [subtitleTargetOf] 解析，
+     * 打分规则在 [subtitleScore]，都由 JVM 单测钉住。
      *
      * ## 为什么在这里而不是 start()
      * setMediaItem/prepare 时轨道还没解析出来，start() 里读 currentTracks 只会拿到
@@ -1565,7 +1573,7 @@ class PlayerState(
         autoSubtitleApplied = true
 
         // 先尝试按记住的标签恢复上次的字幕选择：标签还在就精确锁定，
-        // 不在了（重刮/换轨）才回落到简体中文打分逻辑。
+        // 不在了（重刮/换轨）才回落到按界面语言打分逻辑。
         val remembered = pendingTrackPref
         if (remembered?.subtitleOff == true && remembered.subtitleLabel == null) {
             // 上次是主动关掉的字幕：直接禁用字幕轨类型，不走自动选轨
@@ -1589,6 +1597,7 @@ class PlayerState(
             }
         }
 
+        val subtitleTarget = subtitleTargetOf(settings.uiLanguage, LocaleHelper.systemLocale())
         var bestGroup: Tracks.Group? = null
         var bestIndex = -1
         var bestScore = 0
@@ -1596,7 +1605,7 @@ class PlayerState(
             for (i in 0 until group.length) {
                 if (!group.isTrackSupported(i)) continue
                 val format = group.getTrackFormat(i)
-                val score = simplifiedChineseScore(format.label, format.language)
+                val score = subtitleScore(format.label, format.language, subtitleTarget)
                 if (score > bestScore) {
                     bestScore = score
                     bestGroup = group
@@ -1604,10 +1613,10 @@ class PlayerState(
                 }
             }
         }
-        // 没有简体中文字幕：保持 Media3 默认，不强行开英文字幕
+        // 没有与界面语言匹配的字幕：保持 Media3 默认，不强行选别的语言
         val target = bestGroup ?: return
         applyOverride(target, bestIndex)
-        Log.i(TAG, "自动选中简体中文字幕轨（score=$bestScore, track=$bestIndex）")
+        Log.i(TAG, "自动选中字幕轨（target=$subtitleTarget, score=$bestScore, track=$bestIndex）")
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {

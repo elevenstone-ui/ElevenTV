@@ -128,8 +128,11 @@
     <string name="settings_scrape_season_desc">多季影集每季單獨一段</string>
     <string name="settings_scrape_episode">刮削單集簡介</string>
     <string name="settings_scrape_episode_desc">選集列表裡顯示每集標題與簡介</string>
+    <string name="settings_scrape_language">刮削語言</string>
+    <string name="settings_scrape_language_desc">只影響之後新刮削的項目；已入庫的要「全部重新刮削」才會變</string>
     <string name="settings_prefer_chinese">優先中文標題</string>
     <string name="settings_prefer_chinese_desc">TMDB 有中文譯名時優先使用</string>
+    <string name="settings_prefer_chinese_desc_disabled">僅在中文刮削時生效；目前刮削語言不是中文</string>
 
     <string name="settings_key_tmdb">TMDB API Key</string>
     <string name="settings_key_tmdb_token">TMDB 讀取權杖</string>
@@ -146,6 +149,7 @@
     <string name="settings_unmatched_title_fmt">未命中清單（%1$d 筆）</string>
     <string name="settings_unmatched_none">全部項目都已刮削</string>
     <string name="settings_unmatched_help">每行：失敗原因 ｜ 目前標題 ｜ 檔案所在目錄名 ｜ 判定類型。\n已按失敗原因排序，同類問題連在一起；原因來自上一輪刮削，\n若顯示「本輪未記錄原因」，請先跑一次刮削再看。</string>
+    <string name="settings_unmatched_line_fmt">%1$s ｜ %2$s ｜ 目錄：%3$s ｜ %4$s</string>
     <string name="settings_clear_confirm_text">所有海報、簡介與評分會被清空，重新刮削需要再連網一次。</string>
 
     <string name="key_edit_field">憑證</string>

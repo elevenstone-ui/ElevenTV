@@ -747,7 +747,15 @@ fun AppRoot(
                                     ?: stringResource(R.string.diag_root_dir)
                                 val reason = scrapeFailures[e.id]?.text()?.resolve()
                                     ?: stringResource(R.string.diag_no_reason)
-                                "$reason  ｜ ${e.rawTitle}  ｜ 目录：$dir  ｜ ${e.kind}"
+                                // 整行都走资源：原来「目录：」写死中文，类型直接打印枚举名
+                                // （MOVIE/SERIES），英文与繁中界面都会夹简中/英文枚举。
+                                stringResource(
+                                    R.string.settings_unmatched_line_fmt,
+                                    reason,
+                                    e.rawTitle,
+                                    dir,
+                                    stringResource(e.kind.labelRes),
+                                )
                             },
                         onTest = { server -> repo.testServer(server) },
                         onMeasureThroughput = { server -> repo.measureThroughput(server) },

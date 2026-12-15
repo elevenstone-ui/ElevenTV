@@ -3,6 +3,7 @@ package com.eleventv.tv.ui.player
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 /**
  * 字幕自动选轨的识别规则回归用例。
@@ -103,5 +104,80 @@ class SubtitleLanguageTest {
     fun `未标注语言的外挂字幕靠 zh 兜底也能自动选上`() {
         val ext = matchExternalSubtitles("Movie.mkv", listOf("Movie.mkv", "Movie.srt"))
         assertTrue(simplifiedChineseScore(ext[0].label, ext[0].language) > 0)
+    }
+
+    // ---------------- 默认字幕跟随界面语言（2.2.12） ----------------
+
+    @Test
+    fun `界面语言解析目标字幕语言`() {
+        assertEquals(SubtitleTarget.SIMPLIFIED_CHINESE, subtitleTargetOf("zh"))
+        assertEquals(SubtitleTarget.TRADITIONAL_CHINESE, subtitleTargetOf("zh-TW"))
+        assertEquals(SubtitleTarget.TRADITIONAL_CHINESE, subtitleTargetOf("zh-Hant"))
+        assertEquals(SubtitleTarget.ENGLISH, subtitleTargetOf("en"))
+    }
+
+    @Test
+    fun `auto 跟随系统语言并识别繁简`() {
+        assertEquals(SubtitleTarget.SIMPLIFIED_CHINESE, subtitleTargetOf("auto", Locale("zh", "CN")))
+        assertEquals(SubtitleTarget.TRADITIONAL_CHINESE, subtitleTargetOf("auto", Locale("zh", "TW")))
+        assertEquals(SubtitleTarget.TRADITIONAL_CHINESE, subtitleTargetOf("auto", Locale("zh", "HK")))
+        assertEquals(SubtitleTarget.ENGLISH, subtitleTargetOf("auto", Locale.ENGLISH))
+        // 不支持的系统语言回落到应用默认语言（简体中文）
+        assertEquals(SubtitleTarget.SIMPLIFIED_CHINESE, subtitleTargetOf("auto", Locale.JAPANESE))
+        assertEquals(SubtitleTarget.SIMPLIFIED_CHINESE, subtitleTargetOf("auto", null))
+    }
+
+    @Test
+    fun `繁体界面优先选繁中字幕并排除简体`() {
+        val explicit = subtitleScore("繁體中文", "chi", SubtitleTarget.TRADITIONAL_CHINESE)
+        assertTrue("繁中轨应可选", explicit > 0)
+        assertEquals("简体轨必须一票否决", 0, subtitleScore("简体中文", "chi", SubtitleTarget.TRADITIONAL_CHINESE))
+        assertTrue(subtitleScore("CHT", "zho", SubtitleTarget.TRADITIONAL_CHINESE) > 0)
+        assertEquals(0, subtitleScore("CHS", "zho", SubtitleTarget.TRADITIONAL_CHINESE))
+        assertTrue(subtitleScore(null, "zh-Hant", SubtitleTarget.TRADITIONAL_CHINESE) > 0)
+        assertTrue(subtitleScore(null, "zh-TW", SubtitleTarget.TRADITIONAL_CHINESE) > 0)
+        assertTrue(subtitleScore(null, "zh-HK", SubtitleTarget.TRADITIONAL_CHINESE) > 0)
+        assertEquals(0, subtitleScore(null, "zh-Hans", SubtitleTarget.TRADITIONAL_CHINESE))
+        assertEquals(0, subtitleScore(null, "zh-CN", SubtitleTarget.TRADITIONAL_CHINESE))
+        assertTrue(subtitleScore("Traditional Chinese", "chi", SubtitleTarget.TRADITIONAL_CHINESE) > 0)
+        assertEquals(0, subtitleScore("Simplified Chinese", "chi", SubtitleTarget.TRADITIONAL_CHINESE))
+        // 通用中文轨作为兜底，但低于明确繁体
+        val generic = subtitleScore(null, "chi", SubtitleTarget.TRADITIONAL_CHINESE)
+        assertTrue(generic > 0)
+        assertTrue(explicit > generic)
+    }
+
+    @Test
+    fun `英文界面优先选英文字幕且不误选中文`() {
+        assertTrue(subtitleScore("English", "eng", SubtitleTarget.ENGLISH) > 0)
+        assertTrue(subtitleScore(null, "en", SubtitleTarget.ENGLISH) > 0)
+        assertTrue(subtitleScore(null, "en-US", SubtitleTarget.ENGLISH) > 0)
+        assertTrue(subtitleScore("英文", null, SubtitleTarget.ENGLISH) > 0)
+        assertTrue(subtitleScore("English SDH", "eng", SubtitleTarget.ENGLISH) > 0)
+        assertEquals(0, subtitleScore("简体中文", "chi", SubtitleTarget.ENGLISH))
+        assertEquals(0, subtitleScore("繁體中文", "chi", SubtitleTarget.ENGLISH))
+        assertEquals(0, subtitleScore("日本語", "jpn", SubtitleTarget.ENGLISH))
+        // "Avengers" 里的 "eng" 不能当成英文轨标记
+        assertEquals(0, subtitleScore("Avengers", "und", SubtitleTarget.ENGLISH))
+        val full = subtitleScore("English", "eng", SubtitleTarget.ENGLISH)
+        val forced = subtitleScore("English Forced", "eng", SubtitleTarget.ENGLISH)
+        assertTrue(forced < full)
+        assertTrue(forced > 0)
+    }
+
+    @Test
+    fun `外挂字幕按界面语言选中对应语言的轨`() {
+        val ext = matchExternalSubtitles(
+            "Movie.mkv",
+            listOf("Movie.mkv", "Movie.chs.srt", "Movie.cht.srt", "Movie.en.srt"),
+        )
+        val chs = ext.first { it.fileName == "Movie.chs.srt" }
+        val cht = ext.first { it.fileName == "Movie.cht.srt" }
+        val en = ext.first { it.fileName == "Movie.en.srt" }
+        assertTrue(subtitleScore(cht.label, cht.language, SubtitleTarget.TRADITIONAL_CHINESE) > 0)
+        assertEquals(0, subtitleScore(chs.label, chs.language, SubtitleTarget.TRADITIONAL_CHINESE))
+        assertTrue(subtitleScore(en.label, en.language, SubtitleTarget.ENGLISH) > 0)
+        assertEquals(0, subtitleScore(chs.label, chs.language, SubtitleTarget.ENGLISH))
+        assertEquals(0, subtitleScore(cht.label, cht.language, SubtitleTarget.ENGLISH))
     }
 }

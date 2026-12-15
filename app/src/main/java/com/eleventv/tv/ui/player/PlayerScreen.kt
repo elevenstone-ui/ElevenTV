@@ -370,13 +370,14 @@ private fun TopBar(state: PlayerState) {
                 R.string.player_decoder_fmt,
                 stringResource(state.decoder.labelRes),
             )
+            val specialLabel = stringResource(R.string.detail_special)
             TvText(
                 text = buildString {
                     // 电影没有集号：以前只看 seasonNumber > 0（默认值就是 1，恒真），
                     // 于是电影顶栏永远挂着「E1 · 4K · 解码：自动」
                     // 第二行只放纯集号角标：单集标题已并排在上面一行（剧名后面），
                     // 走 episodeLabel() 会连标题一起再显示一遍。
-                    if (!state.isMovie) append(state.file.episodeNumberLabel())
+                    if (!state.isMovie) append(state.file.episodeNumberLabel(specialLabel))
                     state.file.quality?.let {
                         if (isNotEmpty()) append(" · ")
                         append(it)

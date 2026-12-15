@@ -46,6 +46,14 @@ object LocaleHelper {
             ?: Locale.getDefault()
 
     /**
+     * 当前系统 locale（不受本进程 `Locale.setDefault` 影响）。
+     *
+     * 界面语言设为 `auto` 时，播放器自动选字幕要按**系统语言**挑简中/繁中/英文轨，
+     * 不能读已被界面语言覆盖过的 `Locale.getDefault()`。
+     */
+    fun systemLocale(): Locale = systemDefaultLocale
+
+    /**
      * 纯函数：按 [uiLanguage] 解析目标 locale；`auto` / 未知值返回 null（交给系统）。
      *
      * 繁体必须是 `Locale("zh","TW")`（region 限定符）才能命中 `values-zh-rTW`；

@@ -2,6 +2,7 @@ package com.eleventv.tv.data.scrape
 
 import android.util.Log
 import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.scrapeInChinese
 import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.TextId
 import com.eleventv.tv.data.model.text
@@ -127,11 +128,23 @@ class Scraper(private val settings: AppSettings) {
         val doubanQuery = queries.first()
         Log.i(TAG, "TMDB 未命中（$reason），改用豆瓣：$doubanQuery")
         val douban = runCatchingCancellable { DoubanSource.searchAndFetch(doubanQuery, entry.year) }.getOrNull()
-        return if (douban != null) {
-            failures.remove(entry.id)
-            applyResult(entry, douban)
-        } else {
-            entry
+        return when {
+            douban == null -> entry
+            // 中文刮削：豆瓣就是我们要的文案源，整份结果照用
+            settings.scrapeInChinese -> {
+                failures.remove(entry.id)
+                applyResult(entry, douban)
+            }
+            // 非中文刮削：豆瓣的标题、简介、类型、演员全是中文，写进去就是「选了英文却拿到
+            // 中文片名」。这条降级路径只在 TMDB 完全不可用时才走到，此时唯一还值得拿的是
+            // 一张能加载的海报（国内 img*.doubanio.com 可达）——而且只有用户明确开了
+            // preferDoubanPoster 才拿。其余字段一律不写，条目保持文件名推断的原样，
+            // 与「两个源都没命中」的结果一致。
+            settings.preferDoubanPoster && !douban.posterUrl.isNullOrBlank() -> {
+                failures.remove(entry.id)
+                applyResult(entry, ScrapeResult(posterUrl = douban.posterUrl, source = douban.source))
+            }
+            else -> entry
         }
     }
 
@@ -399,11 +412,25 @@ private fun yearAffinity(hit: ScrapeHit, year: Int?, wantTv: Boolean): Int {
             // 2026-11-25：TMDB 标题是英文（或没有中文译名）时也走豆瓣补中文名——
             // 以前只有「简介空 / 标题==原名」才查豆瓣，一部有英文名的英剧简介齐全时
             // 就永远停在 TMDB 的英文名上。
-            val missingCjkTitle = settings.preferChineseTitle && !result.title.hasCjk()
-            val needDouban = result.overview.isNullOrBlank() ||
-                result.title == result.originalTitle ||
-                missingCjkTitle ||
+            //
+            // 2.2.11 起这一整套「补中文」只在**中文刮削**时成立（见 AppSettings.scrapeLanguage）：
+            // 选了英文刮削的人要的就是 TMDB `en-US` 给的原名与英文简介，再拿豆瓣的中文文案
+            // 盖上去等于设置失效。非中文刮削时豆瓣只剩「给一张能加载的海报」这一个用途——
+            // preferDoubanPoster 解决的是图片 CDN 可达性，与文案语言无关，所以照旧生效。
+            val zh = settings.scrapeInChinese
+            val preferZh = zh && settings.preferChineseTitle
+            val missingCjkTitle = preferZh && !result.title.hasCjk()
+            val needDouban = if (zh) {
+                result.overview.isNullOrBlank() ||
+                    result.title == result.originalTitle ||
+                    missingCjkTitle ||
+                    settings.preferDoubanPoster
+            } else {
+                // 非中文刮削：**只有**「要豆瓣海报」这一个理由成立。
+                // 别因为 overview 为空就去豆瓣捞一条中文简介回来，也别因为
+                // 「标题==原名」就去补——那两条判据的产物都是中文。
                 settings.preferDoubanPoster
+            }
             val douban = if (needDouban) {
                 async(Dispatchers.IO) {
                     runCatchingCancellable { DoubanSource.searchAndFetch(query, entry.year) }.getOrNull()
@@ -423,14 +450,17 @@ private fun yearAffinity(hit: ScrapeHit, year: Int?, wantTv: Boolean): Int {
             } else null
 
             douban?.await()?.let { db ->
-                if (result.overview.isNullOrBlank() && !db.overview.isNullOrBlank()) {
+                // 中文简介只在中文刮削时兜底。英文刮削下宁可简介空着（applyResult 会保留
+                // 上一次刮到的值），也不要一条中文简介混进英文元数据里。
+                if (zh && result.overview.isNullOrBlank() && !db.overview.isNullOrBlank()) {
                     result = result.copy(overview = db.overview)
                 }
                 if (result.rating == null) result = result.copy(rating = db.rating)
                 // 只在「当前标题没有中文」时用豆瓣中文名顶掉：TMDB 已给出官方中文译名
-                // （language=zh-CN）时，豆瓣的旧译名/别名不该覆盖它（用户报过「显示英文名」，
-                // 修的是缺中文时补中文，不是把有中文的条目换成另一套中文）。
-                if (db.title != null && settings.preferChineseTitle && !result.title.hasCjk()) {
+                // （按设置的刮削语言，中文时是 zh-CN）时，豆瓣的旧译名/别名不该覆盖它
+                // （用户报过「显示英文名」，修的是缺中文时补中文，不是把有中文的条目换成
+                // 另一套中文）。preferZh 已经含「中文刮削」这个前提，英文刮削时不会走这里。
+                if (db.title != null && preferZh && !result.title.hasCjk()) {
                     result = result.copy(title = db.title)
                 }
                 // 豆瓣海报优先：TMDB 的 image.tmdb.org 在国内可能被 SNI 阻断，
@@ -463,31 +493,42 @@ private fun yearAffinity(hit: ScrapeHit, year: Int?, wantTv: Boolean): Int {
 
     /** 把刮削结果写回条目：只填空，不覆盖已有值（手改过的元数据不该被冲掉）。 */
     private fun applyResult(entry: LibraryEntry, r: ScrapeResult): LibraryEntry {
+        // 详情结果才按「严格语言」写回：TMDB 在当前语言下没给某段文案就是空着，
+        // 绝不回填上次（可能是另一种语言的）旧文案——「英文刮削后季简介还残留中文」
+        // 的根因就是旧的 `ifEmpty { entry.seasonOverviews }` 回填。搜索兜底/豆瓣降级
+        // 没带本地化字段，仍沿用「只填空」，否则一次详情抖动就会把已有简介抹掉。
+        val strict = r.fromDetail
         val files = entry.files.map { file ->
             if (!settings.scrapeEpisodeOverview) return@map file
-            val scraped = r.episodes["${file.seasonNumber}-${file.episodeNumber}"] ?: return@map file
+            val scraped = r.episodes["${file.seasonNumber}-${file.episodeNumber}"]
+            // 严格模式下，本次成功拉到的季里没有这一集 = TMDB 在该语言下没给，旧文案一并清掉；
+            // 季请求失败/被季数上限截断时（不在 fetchedSeasons）才保留旧值。
+            val seasonFetched = strict && file.seasonNumber in r.fetchedSeasons
+            if (scraped == null && !seasonFetched) return@map file
             file.copy(
-                episodeTitle = scraped.title ?: file.episodeTitle,
-                episodeOverview = scraped.overview ?: file.episodeOverview,
-                stillUrl = scraped.stillUrl ?: file.stillUrl,
-                rating = scraped.rating ?: file.rating,
+                episodeTitle = mergeLocalizedText(file.episodeTitle, scraped?.title, strict),
+                episodeOverview = mergeLocalizedText(file.episodeOverview, scraped?.overview, strict),
+                stillUrl = scraped?.stillUrl ?: file.stillUrl,
+                rating = scraped?.rating ?: file.rating,
             )
         }
 
         return entry.copy(
-            title = r.title ?: entry.title,
+            title = mergeLocalizedText(entry.title, r.title, strict),
             originalTitle = r.originalTitle ?: entry.originalTitle,
             // 年份以刮削结果为准：扫描只能从文件名/目录名猜，`Blade Runner 2049` 会被猜成
             // 2049、目录写错年份更是常事。以前用 `entry.year ?: r.year`，于是这些错误年份
             // 永远覆盖不掉，详情页一直显示错的。
             year = r.year ?: entry.year,
-            overview = r.overview ?: entry.overview,
+            overview = mergeLocalizedText(entry.overview, r.overview, strict),
             rating = r.rating ?: entry.rating,
             posterUrl = if (settings.scrapePoster) r.posterUrl ?: entry.posterUrl else entry.posterUrl,
             backdropUrl = if (settings.scrapeBackdrop) r.backdropUrl ?: entry.backdropUrl else entry.backdropUrl,
-            genres = r.genres.ifEmpty { entry.genres },
+            // 类型名/演员角色名/系列名都是 TMDB 按 language 返回的本地化文案：
+            // 严格模式下本次没给就是空，别把旧语言的名字留下来混排。
+            genres = if (strict) r.genres else r.genres.ifEmpty { entry.genres },
             tags = r.tags.ifEmpty { entry.tags },
-            cast = r.cast.ifEmpty { entry.cast },
+            cast = if (strict) r.cast else r.cast.ifEmpty { entry.cast },
             runtimeMin = r.runtimeMin ?: entry.runtimeMin,
             tmdbId = r.tmdbId ?: entry.tmdbId,
             imdbId = r.imdbId ?: entry.imdbId,
@@ -497,13 +538,13 @@ private fun yearAffinity(hit: ScrapeHit, year: Int?, wantTv: Boolean): Int {
             totalEpisodes = r.totalEpisodes ?: entry.totalEpisodes,
             // 系列名：仅 TMDB 电影详情给得出（belongs_to_collection）。没给到就保留旧值，
             // 与 totalEpisodes 同语义；「系列」分类页按这个字段分组。
-            franchise = r.franchise ?: entry.franchise,
+            franchise = if (strict) r.franchise else r.franchise ?: entry.franchise,
             // 每季集数：同 totalEpisodes 的语义——本次刮到就覆盖，没刮到（豆瓣源、或两季级
             // 开关都关导致没请求季详情）就保留上一次的值，不抹掉已有的按季统计。
             // 用 Map 的 `+`（右侧优先）合并：entry 旧值补缺，r 新值覆盖。
             seasonEpisodeCounts = entry.seasonEpisodeCounts + r.seasonEpisodeCounts,
             seasonOverviews = if (settings.scrapeSeasonOverview) {
-                r.seasonOverviews.ifEmpty { entry.seasonOverviews }
+                mergeSeasonOverviews(entry.seasonOverviews, r.seasonOverviews, r.fetchedSeasons, strict)
             } else {
                 entry.seasonOverviews
             },
@@ -546,4 +587,42 @@ private fun yearAffinity(hit: ScrapeHit, year: Int?, wantTv: Boolean): Int {
         /** 方括号里的单个分段（不跨括号）：`[Kimetsu no Yaiba]` 取 `Kimetsu no Yaiba` */
         private val BRACKET_SEG = Regex("""[（(\[【][^（）(\)\]】]+[）)\]】]""")
     }
+}
+
+/**
+ * 本地化文本（片名/简介/单集标题/单集简介）的写回规则。
+ *
+ * - `strict = true`（本次结果是 TMDB 详情）：**严格按当前刮削语言**——新值为空就是空，
+ *   绝不回填旧语言文本，否则英文刮削后旧中文简介会残留成中英混排；
+ * - `strict = false`（搜索兜底/豆瓣降级）：保持「只填空」语义，没带本地化字段的结果
+ *   不能把已有简介清掉。
+ *
+ * 空白串一律视为「没有」：TMDB 经常用 `""` 表示缺翻译，不能让它盖掉旧值或留在库里。
+ */
+internal fun mergeLocalizedText(previous: String?, fresh: String?, strict: Boolean): String? {
+    val cleanFresh = fresh?.takeIf { it.isNotBlank() }
+    return if (strict) cleanFresh else cleanFresh ?: previous
+}
+
+/**
+ * 季简介合并规则。
+ *
+ * - `strict = false`：新结果非空才覆盖，否则沿用旧值（与原逻辑一致）；
+ * - `strict = true`：本次**成功拉到**的季以新结果为准——TMDB 在该语言下没给就是空着；
+ *   请求失败或被季数上限截断的季（不在 [fetchedSeasons] 里）保留旧值，
+ *   避免一次网络抖动把整部剧的季简介清空。
+ */
+internal fun mergeSeasonOverviews(
+    previous: Map<Int, String>,
+    fresh: Map<Int, String>,
+    fetchedSeasons: Set<Int>,
+    strict: Boolean,
+): Map<Int, String> {
+    if (!strict) return fresh.ifEmpty { previous }
+    val merged = LinkedHashMap<Int, String>()
+    for ((season, text) in previous) {
+        if (season !in fetchedSeasons) merged[season] = text
+    }
+    merged.putAll(fresh)
+    return merged
 }

@@ -4,6 +4,7 @@ import android.util.Base64
 import android.util.Log
 import com.eleventv.tv.BuildConfig
 import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.scrapeInChinese
 import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.TextId
 import com.eleventv.tv.data.model.text
@@ -44,6 +45,20 @@ data class ScrapeResult(
     val seasonEpisodeCounts: Map<Int, Int> = emptyMap(),
     /** 所属系列名（电影）：TMDB belongs_to_collection.name，「系列」分类按它分组 */
     val franchise: String? = null,
+    /**
+     * 本次结果来自 TMDB 详情接口（不是搜索结果兜底，也不是豆瓣降级）。
+     *
+     * 写回时只有详情结果才有资格按「严格语言」覆盖旧文案：兜底结果没带本地化字段，
+     * 拿它去清空等于一次详情抖动就把已有简介全抹掉。
+     */
+    val fromDetail: Boolean = false,
+    /**
+     * 本次详情成功拉取到季详情的季号集合。
+     *
+     * 严格语言写回时用它区分两种「没有季简介」：季在集合里 = TMDB 在该语言下确实没给
+     * （清空旧值）；不在集合里 = 季请求失败/被季数上限截断（保留旧值，别因网络抖动丢数据）。
+     */
+    val fetchedSeasons: Set<Int> = emptySet(),
     val source: String = "",
 )
 
@@ -107,6 +122,23 @@ object TmdbSource {
         "https://api.tmdb.org/3",
         "https://api.themoviedb.org/3",
     )
+
+    /**
+     * 刮削语言 → TMDB 的 `language` 参数。
+     *
+     * 设置里存的是与界面语言同一套写法（`zh` / `zh-TW` / `en`），TMDB 要的是带地区的
+     * BCP-47（`zh-CN` / `zh-TW` / `en-US`），两边不是一回事，所以在这一层翻译。
+     *
+     * 未知值一律回落 `zh-CN`：这是 2.2.10 及以前写死的值，也是老设置（没有
+     * `scrapeLanguage` 字段时走默认 `zh`）该拿到的结果。宁可回落，也不要拼出一个
+     * TMDB 不认的 language 把整库刮削打成英文原名的空白结果。
+     */
+    private fun tmdbLanguage(code: String): String = when (code) {
+        "zh" -> "zh-CN"
+        "zh-TW" -> "zh-TW"
+        "en" -> "en-US"
+        else -> "zh-CN"
+    }
 
     /** 最近一次 TMDB 请求失败的human-readable原因（供任务栏与网络诊断展示） */
     @Volatile
@@ -243,7 +275,10 @@ object TmdbSource {
             for (cred in all.filter { usable(it) }.ifEmpty { all }) {
                 val url = buildString {
                     append(base).append(path)
-                    append("?language=zh-CN")
+                    // 语言取自设置（2.2.11 起可配）。以前写死 zh-CN，英文用户永远只能拿到
+                    // 中文片名；改成参数之后，所有 TMDB 请求（搜索 / 详情 / 季 / 探活）都走这里，
+                    // 一处改动全局生效——不要在别处再拼一次 language。
+                    append("?language=").append(tmdbLanguage(settings.scrapeLanguage))
                     for ((k, v) in params) append('&').append(k).append('=').append(v)
                     if (!cred.bearer) append("&api_key=").append(cred.value)
                 }
@@ -413,9 +448,12 @@ object TmdbSource {
      * 从别名/翻译里捞中文片名。
      *
      * TMDB 的中文翻译有一类「只翻了简介、没翻标题」的条目（剧集区尤其多）：此时
-     * `language=zh-CN` 的 `name` 会回落 `original_name`（英文），但同一响应里的
-     * `alternative_titles` 往往还留着 CN/TW/HK 的中文别名。先按港台大陆顺序取别名，
-     * 再退到 `translations` 的 zh* 标题——都没有才保持原名。
+     * 中文 `language`（`zh-CN`，2.2.11 起由设置决定，见 [tmdbLanguage]）的 `name` 会回落
+     * `original_name`（英文），但同一响应里的 `alternative_titles` 往往还留着 CN/TW/HK 的
+     * 中文别名。先按港台大陆顺序取别名，再退到 `translations` 的 zh* 标题——都没有才保持原名。
+     *
+     * **只在中文刮削时调用**：英文刮削下把英文片名换成中文别名，等于把用户选的英文元数据
+     * 又盖回中文，白选一场。调用点在 [detailOutcome]。
      */
     private fun chineseAlias(o: JsonObject, isTv: Boolean): String? {
         // movie 的键是 titles、tv 的是 results；两个都试，免得 TMDB 改结构后整段失效
@@ -502,8 +540,15 @@ object TmdbSource {
 
         // 中文优先：TMDB 可能只翻了简介没翻标题，name 于是回落英文原名。
         // 这种条目用别名/翻译里的中文补上，避免「海报是中文、片名是英文」。
+        // 2.2.11 起只在**中文刮削**时补：选了英文刮削的人要的就是 `en-US` 给的原名，
+        // 再拿中文别名盖回去等于让设置失效（这条路径与 preferChineseTitle 无关，
+        // 它是「TMDB 中文翻译缺失」的补丁，不是「偏好中文」的开关）。
         val apiTitle = o.str("name") ?: o.str("title")
-        val displayTitle = if (apiTitle.hasHan()) apiTitle else chineseAlias(o, isTv) ?: apiTitle
+        val displayTitle = if (apiTitle.hasHan() || !settings.scrapeInChinese) {
+            apiTitle
+        } else {
+            chineseAlias(o, isTv) ?: apiTitle
+        }
 
         var result = ScrapeResult(
             title = displayTitle,
@@ -527,6 +572,8 @@ object TmdbSource {
             // 系列名：TMDB 电影详情的 belongs_to_collection.name。
             // 独立电影没有这个字段（null）；「系列」分类页靠它归组。
             franchise = if (isTv) null else o.obj("belongs_to_collection")?.str("name"),
+            // 标记为详情结果：写回时本地化文本字段可严格按本次刮削语言覆盖（空即空）
+            fromDetail = true,
             source = "TMDB",
         )
 
@@ -540,9 +587,12 @@ object TmdbSource {
             val episodes = LinkedHashMap<String, EpisodeScrape>()
             // 每季总集数：季详情的 episodes 数组长度，和季简介/单集共用这一次请求，不额外发请求
             val seasonCounts = LinkedHashMap<Int, Int>()
+            // 成功拿到响应的季：用于区分「TMDB 在该语言下没填简介」与「季请求失败」
+            val fetchedSeasons = LinkedHashSet<Int>()
 
             for (season in seasons.take(MAX_SEASON_REQUESTS)) {
                 val seasonJson = fetchSeason(hit.id, season, settings) ?: continue
+                fetchedSeasons += season
                 val episodeCount = seasonJson.arr("episodes").orEmpty().size
                 if (episodeCount > 0) seasonCounts[season] = episodeCount
                 if (wantSeasonOverview) {
@@ -573,6 +623,7 @@ object TmdbSource {
                 episodes = episodes,
                 seasonEpisodeCounts = seasonCounts,
                 totalEpisodes = totalEpisodes,
+                fetchedSeasons = fetchedSeasons,
             )
         }
 

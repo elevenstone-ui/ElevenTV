@@ -52,8 +52,13 @@ data class PlaybackHint(
 /**
  * 海报角标。
  *
- * [HDR] / [DOLBY_VISION] 在卡片上画成图形标识（矢量字标），
- * [UHD] / [ANIME] 仍然用文字——「4K」两个字本身就是行业通用写法，做成图标反而认不出。
+ * 四种都是**文字角标**：「4K」是行业通用写法，HDR / DV 是缩写，做成图标反而认不出
+ * （2.2 已删掉 `ic_badge_hdr` / `ic_badge_dolby_vision` 两张旧矢量字标）。
+ *
+ * [ANIME] 只在**首页主视觉**上画。海报墙里每一张卡都已经处在对应的分类页里，再贴一枚
+ * 「动漫」只是重复用户已知的信息，还占掉海报左上角最显眼的位置；主视觉没有分类上下文，
+ * 那枚标签才有说明作用。过滤发生在渲染层（`ui/components/Cards.kt` 的 `posterBadges`），
+ * 数据层照旧给全量角标——两份 UI 共用同一份 `badges`，在数据层删会把主视觉的一起删掉。
  */
 @Serializable
 enum class PosterBadge {
@@ -66,7 +71,7 @@ enum class PosterBadge {
     /** 杜比视界 */
     DOLBY_VISION,
 
-    /** 动漫（没有技术角标时才显示） */
+    /** 动漫（没有技术角标时才补上；只在主视觉上画） */
     ANIME,
 }
 
@@ -700,6 +705,20 @@ data class AppSettings(
     val scrapeBackdrop: Boolean = true,
     val scrapeSeasonOverview: Boolean = true,
     val scrapeEpisodeOverview: Boolean = true,
+    /**
+     * 刮削语言：`zh` 简体 / `zh-TW` 繁体 / `en` 英文。
+     *
+     * 与 [uiLanguage] 刻意分离：很多人界面用英文但要中文元数据，或者反过来。
+     * 默认 `zh`（= 2.2.10 及以前的行为，当时把 `language=zh-CN` 写死在请求里）。
+     *
+     * 改它只影响**之后新刮削**的条目：标题、简介、季/集简介都是刮削那一刻写进库的，
+     * 已入库的要在「媒体库 → 全部重新刮削」跑一遍才会变。已下载的海报也不受影响。
+     *
+     * 只作用于 TMDB（[ScrapeSources] 把它映射成 `language` 参数）。豆瓣没有语言参数，
+     * 所以英文刮削下**拿不到豆瓣的中文简介**——这也正是 [preferChineseTitle] 在非中文
+     * 刮削时会被停用的原因：它补的就是豆瓣那条中文文案。
+     */
+    val scrapeLanguage: String = "zh",
     val preferChineseTitle: Boolean = true,
     val autoScrapeAfterScan: Boolean = true,
     // 扫描
@@ -757,13 +776,32 @@ data class AppSettings(
     /**
      * 界面语言：`auto` 跟随系统 / `zh` 简体 / `zh-TW` 繁体 / `en` 英文。
      *
-     * 只驱动 UI 文案（Android String Resources 的 locale 覆盖），与媒体刮削语言
-     * （scrape* 那组字段、TMDB/豆瓣标题与简介语言）完全分离。切 UI 语言不改
-     * 已刮削的海报/简介，只让界面上的静态文字换语言。
+     * 只驱动 UI 文案（Android String Resources 的 locale 覆盖）。与媒体刮削语言
+     * [scrapeLanguage] **互不影响**，两者各自独立：
+     *
+     * - 这一项管「界面上的按钮、菜单、提示说什么语言」，切了立刻生效，不重建 Activity；
+     * - [scrapeLanguage] 管「新刮削进来的片名与简介是什么语言」，切了要等下次刮削才看得到。
+     *
+     * 分开的理由很实在：界面用英文但想看中文片名（或者反过来）是很常见的组合，
+     * 绑在一起等于逼用户二选一。改这一项不会动已刮削的海报与简介。
      * 老设置没此字段时走默认 `auto`（`JsonStore` 的 `ignoreUnknownKeys` 兜底），不崩。
      */
     val uiLanguage: String = "auto",
 )
+
+/**
+ * 当前刮削语言是不是中文（`zh` / `zh-TW`）。
+ *
+ * 中文刮削时才成立的两件事都靠它判断：
+ *
+ * 1. 要不要用豆瓣的中文标题/简介补 TMDB 的结果（`Scraper.enrich`）；
+ * 2. 设置页里 [AppSettings.preferChineseTitle] 那一行是否可操作。
+ *
+ * 写成扩展属性而不是成员：`AppSettings` 是 `@Serializable` 的数据类，多一个 getter
+ * 属性虽然不会被序列化，但扩展属性更明确地表达「这是推导出来的，不是存储的字段」。
+ */
+val AppSettings.scrapeInChinese: Boolean
+    get() = scrapeLanguage == "zh" || scrapeLanguage == "zh-TW"
 
 /**
  * 一条自定义直播源。

@@ -211,9 +211,26 @@ fun ToggleRow(
     checked: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * 是否可操作。
+     *
+     * `false` 时标签降到弱字色、描述再压一档透明度、开关轨道调淡，按下不触发 [onToggle]。
+     * 用在「这一项此刻不起作用」的场景（例如刮削语言不是中文时的「优先中文标题」）——
+     * 开关还是开着的，但要让用户看得出它现在不管用，而不是按一下发现没反应。
+     *
+     * **刻意仍然可聚焦**：不能把 `enabled = false` 传给 [focusRing]，那会连 clickable
+     * 的焦点节点一起关掉，遥控器按「下」直接跳过这一行（焦点黑洞），上下移动的手感就断了。
+     * 焦点环照画、焦点音照响，只是按下没有动作——用户能停在这里读到「为什么现在不生效」。
+     */
+    enabled: Boolean = true,
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(D.RadiusPoster)
+
+    // 禁用态配色：标签从主字色退到弱字色；描述本来就是弱字色，再压一档透明度，
+    // 让「整行不管用」在视觉上成立。不用整体 alpha 修饰符——那会连焦点环一起变淡。
+    val labelColor = if (enabled) C.Text1 else C.Text3
+    val descColor = if (enabled) C.Text3 else C.Text3.copy(alpha = 0.7f)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -225,38 +242,52 @@ fun ToggleRow(
             // clickable + onFocusChanged 串成焦点链，挂在其后就在焦点目标内侧，
             // 收不到事件 —— 表现是白环正常但整行底色高亮永远不出现
             .onFocusChanged { focused = it.hasFocus }
-            .focusRing(onClick = onToggle, scale = 1.0f, shape = shape)
+            // 点击拦在 lambda 里而不是关掉 focusRing 的 enabled：见上面的 enabled 说明
+            .focusRing(onClick = { if (enabled) onToggle() }, scale = 1.0f, shape = shape)
             .padding(horizontal = D.Lg),
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            TvText(label, style = T.Body2, color = C.Text1, maxLines = 1)
+            TvText(label, style = T.Body2, color = labelColor, maxLines = 1)
             description?.takeIf { it.isNotBlank() }?.let {
-                TvText(it, style = T.Caption, color = C.Text3, maxLines = 1)
+                TvText(it, style = T.Caption, color = descColor, maxLines = 1)
             }
         }
-        SwitchTrack(checked)
+        SwitchTrack(checked, enabled = enabled)
     }
 }
 
-/** 自绘开关轨道：24×13dp，滑块 10dp */
+/**
+ * 自绘开关轨道：24×13dp，滑块 10dp
+ *
+ * @param enabled 关掉时轨道调淡、滑块退到弱字色。**不隐藏勾选状态**：开关还开着这件事
+ *   仍然要看得出来（只是「现在不起作用」），画成灰轨会让用户以为设置被重置了。
+ */
 @Composable
-fun SwitchTrack(checked: Boolean, modifier: Modifier = Modifier) {
+fun SwitchTrack(checked: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    val trackColor = when {
+        // 开着但不可用：保留主色但压到四成，读起来是「开着的，但现在是灰的」
+        checked && !enabled -> C.Brand.copy(alpha = 0.40f)
+        checked -> C.Brand
+        // 关闭态轨道：深色下是白 16% 的提亮，浅色下必须换成灰面，
+        // 写死 Color.White 的 alpha 在浅底上等于没有（开关会消失）
+        else -> C.Ink3
+    }
+    val knobColor = when {
+        !enabled -> C.Text3
+        checked -> C.Text1
+        else -> C.Text2
+    }
     Box(
         modifier = modifier
             .size(D.SwitchTrackW, D.SwitchTrackH)
-            .background(
-                // 关闭态轨道：深色下是白 16% 的提亮，浅色下必须换成灰面，
-                // 写死 Color.White 的 alpha 在浅底上等于没有（开关会消失）
-                if (checked) C.Brand else C.Ink3,
-                CircleShape,
-            ),
+            .background(trackColor, CircleShape),
         contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
         Box(
             modifier = Modifier
                 .padding(horizontal = 1.5.dp)
                 .size(D.SwitchKnob)
-                .background(if (checked) C.Text1 else C.Text2, CircleShape),
+                .background(knobColor, CircleShape),
         )
     }
 }
