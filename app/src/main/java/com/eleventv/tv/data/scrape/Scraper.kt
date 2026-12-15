@@ -552,6 +552,9 @@ private fun yearAffinity(hit: ScrapeHit, year: Int?, wantTv: Boolean): Int {
             files = files,
             scrapedAt = System.currentTimeMillis(),
             scrapeSource = r.source,
+            // 联网刮削成功即接管元数据：之前从 NFO 读进来的标记要清掉，
+            // 否则详情页仍显示来源 NFO、后续自动刮削也会继续跳过它
+            nfoImported = false,
         )
     }
 

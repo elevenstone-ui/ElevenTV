@@ -119,6 +119,8 @@
     <string name="settings_auto_scan_desc">每次打开 App 扫一遍媒体库；改服务器配置后请手动重新扫描</string>
     <string name="settings_incremental">增量扫描</string>
     <string name="settings_incremental_desc">记住上次每个目录的内容指纹，库里没加新片时跳过未变的目录，扫描更快、几乎不占网络。关掉后每次都全量遍历。</string>
+    <string name="settings_nfo_import">导入本地 NFO</string>
+    <string name="settings_nfo_import_desc">扫描时读取影片文件夹里的 movie.nfo、tvshow.nfo 和单集 NFO，直接使用本地信息，不再联网刮削</string>
 
     <string name="settings_scrape">刮削</string>
     <string name="settings_scrape_enabled">启用刮削</string>
@@ -156,6 +158,8 @@
     <string name="settings_unmatched_help">每行：失败原因 ｜ 当前标题 ｜ 文件所在目录名 ｜ 判定类型。\n已按失败原因排序，同类问题连在一起；原因来自上一轮刮削，\n若显示「本轮未记录原因」，请先跑一次刮削再看。</string>
     <string name="settings_unmatched_line_fmt">%1$s ｜ %2$s ｜ 目录：%3$s ｜ %4$s</string>
     <string name="settings_clear_confirm_text">所有海报、简介与评分会被清空，重新刮削需要再联网一次。</string>
+    <string name="settings_nfo_export">导出 NFO 到 NAS</string>
+    <string name="settings_nfo_export_confirm">会把媒体库里的信息写成 movie.nfo、tvshow.nfo 和单集 NFO 存回 NAS，已有同名文件会被覆盖。</string>
 
     <string name="key_edit_field">凭证</string>
     <string name="key_edit_placeholder">清空后保存 = 删除该项凭证（回落到内置）</string>
@@ -584,6 +588,7 @@
     <string name="job_scan_empty_tail">。请确认 NAS 在线、共享名与媒体库根目录是否正确。</string>
     <string name="job_scan_stopped">扫描已停止</string>
     <string name="job_scan_failed">扫描失败</string>
+    <string name="job_scan_done_nfo_fmt">已从 NFO 读取 %1$d 部</string>
 
     <!-- 刮削 -->
     <string name="job_scrape_no_key">未配置 TMDB API Key：请到「设置 → 刮削」填写 TMDB API Key 或读访问令牌</string>
@@ -598,6 +603,9 @@
     <string name="job_scrape_cancelled">刮削已取消</string>
     <string name="job_scrape_failed">刮削失败</string>
     <string name="job_scrape_cleared">已清除刮削结果</string>
+    <string name="job_nfo_export_done_fmt">已写入 %1$d 个 NFO 文件</string>
+    <string name="job_nfo_export_failed_fmt">；%1$d 个写入失败</string>
+    <string name="job_nfo_export_nothing">媒体库里还没有可导出的条目</string>
 
     <!-- 未命中清单 -->
     <string name="miss_cat_network">网络/凭证问题</string>
@@ -681,6 +689,7 @@
     <string name="smb_share_not_found_fmt">找不到共享「%1$s」，请确认共享名</string>
     <string name="smb_connect_failed_reason_fmt">连接 %1$s 失败：%2$s</string>
     <string name="smb_no_server">尚未配置服务器</string>
+    <string name="smb_write_failed_fmt">写入失败：%1$s</string>
 
     <!-- WebDAV -->
     <string name="dav_ssl">HTTPS 证书校验失败：NAS 多为自签证书，改用 HTTP（关掉 TLS）即可</string>
@@ -718,6 +727,7 @@
     <string name="dav_status_507">存储空间不足</string>
     <string name="dav_status_redirect">重定向</string>
     <string name="dav_status_server_error">服务端错误</string>
+    <string name="dav_too_large">文件过大，无法读取</string>
 
     <!-- 播放器数据源 -->
     <string name="player_smb_uri_no_path_fmt">SMB URI 缺少路径：%1$s</string>

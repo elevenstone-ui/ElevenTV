@@ -1,6 +1,7 @@
 package com.eleventv.tv.data.repo
 
 import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.JobState
 import com.eleventv.tv.data.model.Franchise
 import com.eleventv.tv.data.model.LibraryEntry
@@ -83,6 +84,15 @@ interface ElevenRepository {
     suspend fun scrapeAll(force: Boolean = false)
     suspend fun scrapeOne(entryId: String)
     suspend fun clearScraped()
+
+    /**
+     * 把媒体库里的元数据导出成 Kodi / Jellyfin / Emby 风格的 NFO 写回 NAS。
+     *
+     * 电影写 `movie.nfo`（多版本逐个 `<文件名>.nfo`），剧集写 `tvshow.nfo` + 每集
+     * `<文件名>.nfo`。只导出已刮削的条目，避免用只有文件名的空壳覆盖 NAS 上整理好的信息。
+     * 返回一段用户可见的结果文案（成功/失败文件数）。
+     */
+    suspend fun exportNfo(): AppText
 
     /**
      * 手动纠正匹配：把某条目锁定到指定候选（[hit]）上。

@@ -765,6 +765,7 @@ fun AppRoot(
                         onStopScan = { stopScan() },
                         onScrapeAll = { force -> scope.launch { repo.scrapeAll(force) } },
                         onClearScraped = { scope.launch { repo.clearScraped() } },
+                        onExportNfo = { repo.exportNfo() },
                         onDiagnose = {
                             com.eleventv.tv.data.scrape.ScrapeDiagnostics.run(settings)
                         },

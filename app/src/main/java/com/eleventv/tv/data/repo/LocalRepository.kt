@@ -23,10 +23,13 @@ import com.eleventv.tv.data.model.SmbServer
 import com.eleventv.tv.data.model.StorageProtocol
 import com.eleventv.tv.data.model.text
 import com.eleventv.tv.data.model.userText
+import com.eleventv.tv.data.nfo.NfoImporter
+import com.eleventv.tv.data.nfo.NfoWriter
 import com.eleventv.tv.data.scan.Scanner
 import com.eleventv.tv.data.scan.ScanSnapshot
 import com.eleventv.tv.data.scan.FilenameParser
 import com.eleventv.tv.data.scan.mergeEntries
+import com.eleventv.tv.data.smb.SmbStorage
 import com.eleventv.tv.data.iptv.IptvResult
 import com.eleventv.tv.data.iptv.IptvService
 import com.eleventv.tv.data.iptv.IptvTab
@@ -595,12 +598,19 @@ class LocalRepository(
             val result = Scanner(pool).scan(servers, _settings.value, onScanProgress, oldSnapshot)
             // 扫描是整表重建；刮削结果必须继承下来，否则每扫一次海报就全掉，
             // 又得重刮——网络不稳时就会永远停在「只刮到一部分」的状态
-            val fresh = result.entries.map { entry ->
+            val inherited = result.entries.map { entry ->
                 // 一个 bucket 可能同时与多条旧条目有交集（归并规则变了），取交集最多的那条
                 val oldId = entry.files.mapNotNull { previousByFile[it.id] }
                     .groupingBy { it.id }.eachCount()
                     .maxByOrNull { it.value }?.key
                 entry.inheritScrape(oldId?.let { previousById[it] })
+            }
+            // 本地 NFO 导入：NFO 里有的字段覆盖继承来的旧值，并标记为已刮削。
+            // 放在 inheritScrape 之后：重新扫描时 NFO 优先于上一轮刮削结果。
+            val fresh = if (_settings.value.nfoImportEnabled && result.nfoByPath.isNotEmpty()) {
+                NfoImporter.apply(inherited, result.nfoByPath, System.currentTimeMillis())
+            } else {
+                inherited
             }
 
             // 到这里为止，「整库重建」还是不可逆的：下面一写盘，上一份媒体库（含全部
@@ -684,6 +694,7 @@ class LocalRepository(
             saves.joinAll()
 
             val scraped = mergedEntries.count { it.scraped }
+            val nfoCount = mergedEntries.count { it.nfoImported }
             _scanJob.value = JobState(
                 status = JobStatus.Done,
                 message = AppText.Join(
@@ -692,6 +703,9 @@ class LocalRepository(
                         // 收成一条，用合并前的 entries.size 报总数，就和界面「已识别条目」
                         // （= library.entries.size）对不上，看着像扫描丢了片子（实测 349 vs 338）
                         add(text(TextId.SCAN_DONE_BASE, mergedEntries.size, scraped))
+                        if (nfoCount > 0) {
+                            add(text(TextId.SCAN_DONE_NFO, nfoCount))
+                        }
                         // 目录读失败必须说出来：以前静默跳过，用户只看到「片子少了」
                         if (result.failedDirs > 0) {
                             add(countText(TextId.SCAN_DONE_FAILED_DIRS, result.failedDirs))
@@ -930,12 +944,119 @@ class LocalRepository(
                     it.copy(episodeTitle = null, episodeOverview = null, stillUrl = null, rating = null)
                 },
                 scrapedAt = 0L, scrapeSource = null,
+                // 清除后不再算「NFO 导入」：下次扫描会按磁盘上的 NFO 重新导入
+                nfoImported = false,
             )
         }
         publishLibrary(cleared)
         saveLibrary()
         _scrapeFailures.value = emptyMap()
         _scrapeJob.value = JobState(JobStatus.Idle, text(TextId.SCRAPE_CLEARED))
+    }
+
+    /**
+     * 把媒体库里的元数据导出成 NFO 写回 NAS。
+     *
+     * 只导出已刮削的条目：未刮削的条目只有文件名，写出去会在下次扫描时被当成 NFO
+     * 导入结果（scraped 标记 + nfoImported），反而挡住联网刮削。
+     *
+     * 命名与导入规则对齐：
+     * - 电影：独占一个目录的单文件写 `movie.nfo`，平铺目录 / 多版本写 `<文件名>.nfo`；
+     * - 剧集：在所有分集目录的共同上层目录写 `tvshow.nfo`（该目录只有这一部剧时），
+     *   每集写 `<文件名>.nfo`。
+     */
+    override suspend fun exportNfo(): AppText = withContext(Dispatchers.IO) {
+        val allEntries = _library.value.entries
+        val exportable = allEntries.filter { it.scraped && it.files.isNotEmpty() }
+        if (exportable.isEmpty()) return@withContext text(TextId.NFO_EXPORT_NOTHING)
+
+        // 目录 → 视频文件数 / 归属条目：避免平铺目录里多部影片互相覆盖 movie.nfo / tvshow.nfo
+        val videosByDir = HashMap<String, Int>()
+        val ownersByDir = HashMap<String, MutableSet<String>>()
+        for (e in allEntries) {
+            for (f in e.files) {
+                val key = dirKeyOf(f)
+                videosByDir[key] = (videosByDir[key] ?: 0) + 1
+                ownersByDir.getOrPut(key) { HashSet() } += e.id
+            }
+        }
+
+        val writes = LinkedHashMap<String, LinkedHashMap<String, ByteArray>>()
+        fun add(serverId: String, path: String, content: String) {
+            writes.getOrPut(serverId) { LinkedHashMap() }[path] = content.toByteArray(Charsets.UTF_8)
+        }
+
+        for (entry in exportable) {
+            if (entry.kind == MediaKind.MOVIE) {
+                val content = NfoWriter.movie(entry)
+                if (entry.files.size == 1) {
+                    val f = entry.files.first()
+                    val dir = dirOf(f.path)
+                    val onlyHere = videosByDir[dirKeyOf(f)] == 1
+                    val name = if (onlyHere) "movie.nfo" else stemOf(f.fileName) + ".nfo"
+                    add(f.serverId, joinPath(dir, name), content)
+                } else {
+                    for (f in entry.files) {
+                        add(f.serverId, joinPath(dirOf(f.path), stemOf(f.fileName) + ".nfo"), content)
+                    }
+                }
+            } else {
+                val primary = entry.primaryFile ?: entry.files.first()
+                val showDir = commonDirOf(entry.files.map { dirOf(it.path) })
+                val showDirKey = "${primary.serverId}|${primary.share}|$showDir"
+                val ownedByThis = ownersByDir[showDirKey]?.let { it.size == 1 && entry.id in it } == true
+                if (ownedByThis) {
+                    add(primary.serverId, joinPath(showDir, "tvshow.nfo"), NfoWriter.tvShow(entry))
+                }
+                for (f in entry.files) {
+                    add(
+                        f.serverId,
+                        joinPath(dirOf(f.path), stemOf(f.fileName) + ".nfo"),
+                        NfoWriter.episode(entry, f),
+                    )
+                }
+            }
+        }
+
+        val serversById = _servers.value.associateBy { it.id }
+        var ok = 0
+        var failed = 0
+        for ((serverId, files) in writes) {
+            val server = serversById[serverId]
+            if (server == null) {
+                failed += files.size
+                Log.w(TAG, "NFO 导出找不到服务器：$serverId")
+                continue
+            }
+            when (server.protocol) {
+                StorageProtocol.SMB -> for ((path, bytes) in files) {
+                    runCatching {
+                        pool.with(server) { conn -> SmbStorage(conn).write(path, bytes) }
+                    }.onSuccess {
+                        ok++
+                    }.onFailure { e ->
+                        failed++
+                        Log.w(TAG, "NFO 写入失败：${server.display} $path：${e.message}")
+                    }
+                }
+                StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
+                    for ((path, bytes) in files) {
+                        runCatching { dav.write(path, bytes) }
+                            .onSuccess { ok++ }
+                            .onFailure { e ->
+                                failed++
+                                Log.w(TAG, "NFO 写入失败：${server.display} $path：${e.message}")
+                            }
+                    }
+                }
+            }
+        }
+        AppText.Join(
+            buildList {
+                add(text(TextId.NFO_EXPORT_DONE, ok))
+                if (failed > 0) add(text(TextId.NFO_EXPORT_FAILED, failed))
+            },
+        )
     }
 
     override suspend fun lockMatch(entryId: String, hit: ScrapeHit?): LibraryEntry? =
@@ -1050,7 +1171,9 @@ class LocalRepository(
             seasonOverviews = old.seasonOverviews,
             seasonPosters = old.seasonPosters,
             scrapedAt = old.scrapedAt,
-            scrapeSource = old.scrapeSource,
+            // 上一轮来源是 NFO 时先清空来源名：本轮重新读到 NFO 会重新写上 "NFO"；
+            // 读不到（NFO 被删）就只保留旧元数据，来源不再挂着 NFO
+            scrapeSource = if (old.nfoImported) null else old.scrapeSource,
             // 系列名/总集数/每季集数也是刮削产物，必须一并继承。
             // 之前漏了这四项：autoScanOnStart 每次启动都重扫一遍，扫描只重建文件列表，
             // 于是 franchise 被清成 null（「系列」页整页空）、totalEpisodes/每季集数退化，
@@ -1059,6 +1182,9 @@ class LocalRepository(
             totalEpisodes = old.totalEpisodes,
             seasonEpisodeCounts = old.seasonEpisodeCounts,
             matchLocked = old.matchLocked,
+            // NFO 标记不继承：每轮扫描都会重新读取磁盘上的 NFO 并重新打标。
+            // 这样 NFO 被删掉后条目能回到「未从 NFO 导入」，不会被一直误判。
+            nfoImported = false,
             // 文件列表是这次重新枚举的，只把文件级的刮削信息按 id 贴回去
             files = files.map { f ->
                 val o = oldFiles[f.id] ?: return@map f
@@ -1547,6 +1673,25 @@ class LocalRepository(
  * 末尾无数字（就是系列第一部，如「异形」「哈利波特」）返回 0，天然排在任何
  * 带编号的续作前面。按**数值**比而非字典序，避免「10」排在「2」前面。
  */
+private fun dirOf(path: String): String = path.substringBeforeLast('/', "")
+
+private fun stemOf(fileName: String): String = fileName.substringBeforeLast('.', fileName)
+
+private fun dirKeyOf(file: MediaFile): String = "${file.serverId}|${file.share}|${dirOf(file.path)}"
+
+/** 多个目录的共同上层目录（按路径分段比较；没有共同层时返回空串 = 根） */
+private fun commonDirOf(dirs: List<String>): String {
+    if (dirs.isEmpty()) return ""
+    val split = dirs.map { it.trim('/').split('/').filter { s -> s.isNotEmpty() } }
+    var common = split.first()
+    for (parts in split.drop(1)) {
+        var i = 0
+        while (i < common.size && i < parts.size && common[i] == parts[i]) i++
+        common = common.take(i)
+    }
+    return common.joinToString("/")
+}
+
 private fun String.trailingNumber(): Int {
     val m = TRAILING_NUMBER_REGEX.find(this) ?: return 0
     return m.value.toIntOrNull() ?: 0

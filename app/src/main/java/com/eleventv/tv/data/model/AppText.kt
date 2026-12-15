@@ -77,6 +77,7 @@ enum class TextId {
     SCAN_EMPTY_TAIL,
     SCAN_STOPPED,
     SCAN_FAILED,
+    SCAN_DONE_NFO,
 
     // ---------------- 刮削 ----------------
     SCRAPE_NO_KEY,
@@ -91,6 +92,11 @@ enum class TextId {
     SCRAPE_CANCELLED,
     SCRAPE_FAILED,
     SCRAPE_CLEARED,
+
+    // ---------------- NFO 导入 / 导出 ----------------
+    NFO_EXPORT_DONE,
+    NFO_EXPORT_FAILED,
+    NFO_EXPORT_NOTHING,
 
     // 未命中清单的类别名（聚合用，不含片名）
     MISS_CAT_NETWORK,
@@ -177,6 +183,7 @@ enum class TextId {
     SMB_SHARE_NOT_FOUND,
     SMB_CONNECT_FAILED_REASON,
     SMB_NO_SERVER,
+    SMB_WRITE_FAILED,
 
     // ---------------- WebDAV ----------------
     DAV_SSL,
@@ -215,6 +222,7 @@ enum class TextId {
     DAV_STATUS_507,
     DAV_STATUS_REDIRECT,
     DAV_STATUS_SERVER_ERROR,
+    DAV_TOO_LARGE,
 
     // ---------------- 播放器数据源 ----------------
     PLAYER_SMB_URI_NO_PATH,

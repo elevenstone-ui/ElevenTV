@@ -208,7 +208,137 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
         }
     }
 
+    override fun read(path: String, maxBytes: Int): ByteArray {
+        val url = server.davUrl(path)
+        val response = call("GET", url, null, emptyMap())
+        if (response.code !in 200..299) throw statusError("GET", response.code, url)
+        if (response.body.size > maxBytes) {
+            throw DavException(
+                "GET body too large: ${response.body.size} > $maxBytes ${url.safeForLog()}",
+                text = text(TextId.DAV_TOO_LARGE),
+            )
+        }
+        return response.body
+    }
+
+    override fun write(path: String, bytes: ByteArray) {
+        val url = server.davUrl(path)
+        val response = call(
+            "PUT",
+            url,
+            bytes,
+            mapOf("Content-Type" to "application/xml; charset=utf-8"),
+        )
+        if (response.code !in 200..299) throw statusError("PUT", response.code, url)
+    }
+
     override fun close() = Unit
+
+    /** GET / PUT 共用：带统一异常翻译与跳转跟随；返回原始响应，状态码由调用方判定 */
+    private fun call(
+        method: String,
+        url: String,
+        body: ByteArray?,
+        extraHeaders: Map<String, String>,
+        hop: Int = 0,
+    ): DavResponse {
+        val safeUrl = url.safeForLog()
+        val headers = buildMap {
+            put("User-Agent", USER_AGENT)
+            server.davAuthHeader()?.let { put("Authorization", it) }
+            putAll(extraHeaders)
+        }
+        val response = try {
+            DavHttp.exchange(url, method, body, headers, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS)
+        } catch (e: DavException) {
+            throw e
+        } catch (e: javax.net.ssl.SSLHandshakeException) {
+            throw DavException("TLS handshake failed", e, text = text(TextId.DAV_SSL))
+        } catch (e: java.net.SocketTimeoutException) {
+            throw DavException(
+                "$method timeout ${READ_TIMEOUT_MS / 1000}s $safeUrl",
+                e,
+                retryable = true,
+                text = text(TextId.DAV_TIMEOUT, READ_TIMEOUT_MS / 1000, safeUrl),
+            )
+        } catch (e: java.net.ConnectException) {
+            throw DavException(
+                "connect failed ${server.host}:${server.port}",
+                e,
+                retryable = true,
+                text = text(TextId.DAV_CONNECT_FAILED, server.host, server.port),
+            )
+        } catch (e: java.net.UnknownHostException) {
+            throw DavException(
+                "DNS failed ${server.host}",
+                e,
+                text = text(TextId.DAV_DNS, server.host),
+            )
+        } catch (e: IOException) {
+            throw DavException(
+                "connection dropped: ${e.message} $safeUrl",
+                e,
+                retryable = true,
+                text = text(TextId.DAV_INTERRUPTED, e.message ?: "", safeUrl),
+            )
+        }
+        if (response.code in REDIRECTS && hop < 2) {
+            val location = response.headers["location"]
+            if (!location.isNullOrBlank()) {
+                val next = runCatching { URI(url).resolve(location).toString() }.getOrNull()
+                if (!next.isNullOrBlank()) return call(method, next, body, extraHeaders, hop + 1)
+            }
+        }
+        return response
+    }
+
+    /** GET / PUT 非 2xx 时的报错：沿用 PROPFIND 那套按状态码分流的用户文案 */
+    private fun statusError(method: String, code: Int, url: String): DavException {
+        val safeUrl = url.safeForLog()
+        return when (code) {
+            303 -> DavException("$method 303 $safeUrl", text = text(TextId.DAV_303, safeUrl))
+            401 -> DavException(
+                "$method 401 $safeUrl",
+                text = if (server.username.isBlank()) {
+                    text(TextId.DAV_401_NO_USER, safeUrl)
+                } else {
+                    text(TextId.DAV_401, safeUrl)
+                },
+            )
+            403 -> DavException(
+                "$method 403 $safeUrl",
+                text = if (server.basePath.isBlank()) {
+                    text(TextId.DAV_403_ROOT)
+                } else {
+                    text(TextId.DAV_403_PATH, server.basePath)
+                },
+            )
+            404 -> DavException(
+                "$method 404 $safeUrl",
+                notFound = true,
+                text = text(TextId.DAV_404, text(TextId.DAV_PATH_HINT), safeUrl),
+            )
+            405 -> DavException("$method 405 $safeUrl", text = text(TextId.DAV_405, safeUrl))
+            409 -> DavException("$method 409 $safeUrl", text = text(TextId.DAV_409, safeUrl))
+            423 -> DavException("$method 423 $safeUrl", text = text(TextId.DAV_423, safeUrl))
+            500, 502, 503, 504 -> DavException(
+                "$method $code $safeUrl",
+                retryable = true,
+                text = text(TextId.DAV_5XX, code, safeUrl),
+            )
+            else -> {
+                val desc = statusText(code)
+                DavException(
+                    "$method $code $safeUrl",
+                    text = if (desc === AppText.None) {
+                        text(TextId.DAV_OTHER_PLAIN, code, safeUrl)
+                    } else {
+                        text(TextId.DAV_OTHER, code, desc, safeUrl)
+                    },
+                )
+            }
+        }
+    }
 
     // ---------------- HTTP ----------------
 

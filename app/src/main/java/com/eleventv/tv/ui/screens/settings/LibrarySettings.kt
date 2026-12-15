@@ -55,6 +55,7 @@ fun LibrarySettings(
     onStopScan: () -> Unit,
     onScrapeAll: (Boolean) -> Unit,
     onClearScraped: () -> Unit,
+    onExportNfo: suspend () -> com.eleventv.tv.data.model.AppText,
     onDiagnose: suspend () -> List<com.eleventv.tv.data.scrape.ScrapeDiagnostics.Item>,
     onBack: () -> Unit,
 ) {
@@ -63,6 +64,8 @@ fun LibrarySettings(
 
     var keyEdit by remember { mutableStateOf<KeyEdit?>(null) }
     var clearingConfirm by remember { mutableStateOf(false) }
+    var exportConfirm by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<Pair<String, String>?>(null) }
     var diagnosing by remember { mutableStateOf(false) }
 
@@ -170,6 +173,13 @@ fun LibrarySettings(
                     description = stringResource(R.string.settings_incremental_desc),
                     checked = settings.incrementalScan,
                     onToggle = { onUpdateSettings { s -> s.copy(incrementalScan = !s.incrementalScan) } },
+                )
+                ToggleRow(
+                    modifier = focus.bind("toggle_nfo_import"),
+                    label = stringResource(R.string.settings_nfo_import),
+                    description = stringResource(R.string.settings_nfo_import_desc),
+                    checked = settings.nfoImportEnabled,
+                    onToggle = { onUpdateSettings { s -> s.copy(nfoImportEnabled = !s.nfoImportEnabled) } },
                 )
             }
         }
@@ -388,6 +398,19 @@ fun LibrarySettings(
                         variant = TvButtonVariant.Ghost,
                     )
                 }
+                VSpace(D.Lg)
+                Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
+                    val exportTitle = stringResource(R.string.settings_nfo_export)
+                    TvButton(
+                        modifier = focus.bind("action_export_nfo"),
+                        onClick = { exportConfirm = true },
+                        label = exportTitle,
+                        icon = R.drawable.ic_metadata,
+                        variant = TvButtonVariant.Ghost,
+                        enabled = !exporting && entryCount > 0,
+                        loading = exporting,
+                    )
+                }
             }
         }
     }
@@ -395,7 +418,7 @@ fun LibrarySettings(
     RestoreFocusOnSettingsChange(focus, settings)
     RestoreFocusOnDialogClose(
         focus,
-        keyEdit != null || clearingConfirm || message != null || diagnosing,
+        keyEdit != null || clearingConfirm || exportConfirm || message != null || diagnosing || exporting,
     )
 
     keyEdit?.let { edit ->
@@ -425,6 +448,25 @@ fun LibrarySettings(
                 clearingConfirm = false
             },
             onDismiss = { clearingConfirm = false },
+        )
+    }
+
+    if (exportConfirm) {
+        val exportTitle = stringResource(R.string.settings_nfo_export)
+        ConfirmDialog(
+            title = exportTitle,
+            text = stringResource(R.string.settings_nfo_export_confirm),
+            confirmLabel = exportTitle,
+            onConfirm = {
+                exportConfirm = false
+                exporting = true
+                scope.launch {
+                    val result = onExportNfo()
+                    exporting = false
+                    message = exportTitle to result.resolveWith(res)
+                }
+            },
+            onDismiss = { exportConfirm = false },
         )
     }
 

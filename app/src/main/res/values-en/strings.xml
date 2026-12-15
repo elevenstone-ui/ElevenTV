@@ -118,6 +118,8 @@
     <string name="settings_auto_scan_desc">Scans the library every time the app opens; rescan manually after changing server settings</string>
     <string name="settings_incremental">Incremental scan</string>
     <string name="settings_incremental_desc">Remembers a fingerprint per folder and skips unchanged ones when nothing new was added — faster and nearly network-free. Turn off to walk everything each time.</string>
+    <string name="settings_nfo_import">Import local NFO</string>
+    <string name="settings_nfo_import_desc">Reads movie.nfo, tvshow.nfo and episode NFO files during scanning and uses the local metadata instead of scraping online</string>
 
     <string name="settings_scrape">Scraping</string>
     <string name="settings_scrape_enabled">Enable scraping</string>
@@ -155,6 +157,8 @@
     <string name="settings_unmatched_help">Each line: reason | current title | containing folder | detected type.\nSorted by reason so similar failures sit together; reasons come from the previous run —\nif a line says \"not recorded this run\", scrape once first.</string>
     <string name="settings_unmatched_line_fmt">%1$s | %2$s | Folder: %3$s | %4$s</string>
     <string name="settings_clear_confirm_text">All posters, overviews and ratings will be erased; scraping again requires another network round.</string>
+    <string name="settings_nfo_export">Export NFO to NAS</string>
+    <string name="settings_nfo_export_confirm">Writes movie.nfo, tvshow.nfo and episode NFO files with the library metadata back to the NAS. Existing files with the same name will be overwritten.</string>
 
     <string name="key_edit_field">Credential</string>
     <string name="key_edit_placeholder">Save empty = remove this credential (falls back to the built-in)</string>
@@ -584,6 +588,7 @@
     <string name="job_scan_empty_tail">. Check that the NAS is online and that the share and library root are correct.</string>
     <string name="job_scan_stopped">Scan stopped</string>
     <string name="job_scan_failed">Scan failed</string>
+    <string name="job_scan_done_nfo_fmt">Loaded %1$d from NFO</string>
 
     <!-- Scrape -->
     <string name="job_scrape_no_key">No TMDB API key configured: add an API key or read token under Settings → Scraping</string>
@@ -598,6 +603,9 @@
     <string name="job_scrape_cancelled">Scraping cancelled</string>
     <string name="job_scrape_failed">Scraping failed</string>
     <string name="job_scrape_cleared">Scraped metadata cleared</string>
+    <string name="job_nfo_export_done_fmt">Wrote %1$d NFO files</string>
+    <string name="job_nfo_export_failed_fmt">; %1$d failed</string>
+    <string name="job_nfo_export_nothing">Nothing in the library to export yet</string>
 
     <!-- Unmatched list -->
     <string name="miss_cat_network">Network / credentials</string>
@@ -681,6 +689,7 @@
     <string name="smb_share_not_found_fmt">Share %1$s not found, check the share name</string>
     <string name="smb_connect_failed_reason_fmt">Connection to %1$s failed: %2$s</string>
     <string name="smb_no_server">No server configured</string>
+    <string name="smb_write_failed_fmt">Write failed: %1$s</string>
 
     <!-- WebDAV -->
     <string name="dav_ssl">HTTPS certificate check failed. NAS devices usually use self-signed certificates; switch to HTTP (turn TLS off)</string>
@@ -718,6 +727,7 @@
     <string name="dav_status_507">insufficient storage</string>
     <string name="dav_status_redirect">redirect</string>
     <string name="dav_status_server_error">server error</string>
+    <string name="dav_too_large">File is too large to read</string>
 
     <!-- Player data source -->
     <string name="player_smb_uri_no_path_fmt">SMB URI has no path: %1$s</string>

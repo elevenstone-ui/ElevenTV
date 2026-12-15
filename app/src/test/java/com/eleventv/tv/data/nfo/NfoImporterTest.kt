@@ -1,0 +1,170 @@
+package com.eleventv.tv.data.nfo
+
+import com.eleventv.tv.data.model.LibraryEntry
+import com.eleventv.tv.data.model.MediaFile
+import com.eleventv.tv.data.model.MediaKind
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** NFO 应用规则：文件定位、字段覆盖、标记与排序。 */
+class NfoImporterTest {
+
+    private fun file(path: String, season: Int = 1, episode: Int = 1) = MediaFile(
+        id = "s1|media|$path",
+        serverId = "s1",
+        share = "media",
+        path = path,
+        fileName = path.substringAfterLast('/'),
+        seasonNumber = season,
+        episodeNumber = episode,
+    )
+
+    private fun entry(
+        kind: MediaKind,
+        files: List<MediaFile>,
+        title: String = "原始标题",
+    ) = LibraryEntry(
+        id = "e1",
+        kind = kind,
+        rawTitle = title,
+        files = files,
+        addedAt = 1L,
+    )
+
+    private val movieNfo = """
+        <movie>
+          <title>NFO 片名</title>
+          <year>2019</year>
+          <plot>NFO 简介</plot>
+          <rating>7.5</rating>
+          <genre>科幻</genre>
+          <uniqueid type="tmdb">100</uniqueid>
+        </movie>
+    """.trimIndent()
+
+    @Test
+    fun `单文件电影优先使用 movie_nfo`() {
+        val f = file("电影/流浪地球/流浪地球.mkv")
+        val entries = listOf(entry(MediaKind.MOVIE, listOf(f)))
+        val out = NfoImporter.apply(
+            entries,
+            mapOf(
+                "s1|media|电影/流浪地球/movie.nfo" to movieNfo,
+                "s1|media|电影/流浪地球/流浪地球.nfo" to "<movie><title>同名 NFO</title></movie>",
+            ),
+            now = 1234L,
+        ).single()
+        assertEquals("NFO 片名", out.title)
+        assertEquals(2019, out.year)
+        assertEquals("NFO 简介", out.overview)
+        assertEquals(7.5, out.rating!!, 0.0001)
+        assertEquals(listOf("科幻"), out.genres)
+        assertEquals(100, out.tmdbId)
+        assertTrue(out.nfoImported)
+        assertEquals("NFO", out.scrapeSource)
+        assertEquals(1234L, out.scrapedAt)
+        assertTrue(out.scraped)
+    }
+
+    @Test
+    fun `单文件电影没有 movie_nfo 时回落到同名 NFO`() {
+        val f = file("电影/流浪地球.mkv")
+        val out = NfoImporter.apply(
+            listOf(entry(MediaKind.MOVIE, listOf(f))),
+            mapOf("s1|media|电影/流浪地球.nfo" to movieNfo),
+            now = 1L,
+        ).single()
+        assertEquals("NFO 片名", out.title)
+        assertTrue(out.nfoImported)
+    }
+
+    @Test
+    fun `多文件电影逐个读同名 NFO`() {
+        val f1 = file("电影/流浪地球/cd1.mkv")
+        val f2 = file("电影/流浪地球/cd2.mkv")
+        val out = NfoImporter.apply(
+            listOf(entry(MediaKind.MOVIE, listOf(f1, f2))),
+            mapOf(
+                "s1|media|电影/流浪地球/cd1.nfo" to "<movie><title>版本一</title></movie>",
+                "s1|media|电影/流浪地球/cd2.nfo" to "<movie><title>版本二</title></movie>",
+            ),
+            now = 1L,
+        ).single()
+        // 多文件电影取第一个命中的同名 NFO
+        assertEquals("版本一", out.title)
+        assertTrue(out.nfoImported)
+    }
+
+    @Test
+    fun `剧集从上层目录找 tvshow_nfo 并应用单集 NFO`() {
+        val f1 = file("剧集/三体/Season 1/01.mkv", season = 1, episode = 1)
+        val f2 = file("剧集/三体/Season 1/02.mkv", season = 1, episode = 2)
+        val out = NfoImporter.apply(
+            listOf(entry(MediaKind.SERIES, listOf(f2, f1))),
+            mapOf(
+                "s1|media|剧集/三体/tvshow.nfo" to
+                    "<tvshow><title>三体</title><year>2023</year><plot>剧集简介</plot></tvshow>",
+                "s1|media|剧集/三体/Season 1/01.nfo" to
+                    "<episodedetails><title>科学边界</title><plot>第一集简介</plot></episodedetails>",
+                "s1|media|剧集/三体/Season 1/02.nfo" to
+                    "<episodedetails><title>射手和农场主</title><season>1</season><episode>2</episode></episodedetails>",
+            ),
+            now = 9L,
+        ).single()
+        assertEquals("三体", out.title)
+        assertEquals(2023, out.year)
+        assertEquals("剧集简介", out.overview)
+        assertTrue(out.nfoImported)
+        assertEquals("科学边界", out.files.first { it.fileName == "01.mkv" }.episodeTitle)
+        assertEquals("第一集简介", out.files.first { it.fileName == "01.mkv" }.episodeOverview)
+        assertEquals("射手和农场主", out.files.first { it.fileName == "02.mkv" }.episodeTitle)
+    }
+
+    @Test
+    fun `单集 NFO 的季集号会覆盖并重新排序`() {
+        val f1 = file("剧集/Show/01.mkv", season = 1, episode = 1)
+        val f2 = file("剧集/Show/02.mkv", season = 1, episode = 2)
+        val out = NfoImporter.apply(
+            listOf(entry(MediaKind.SERIES, listOf(f1, f2))),
+            mapOf(
+                "s1|media|剧集/Show/01.nfo" to
+                    "<episodedetails><title>第二集</title><season>1</season><episode>2</episode></episodedetails>",
+                "s1|media|剧集/Show/02.nfo" to
+                    "<episodedetails><title>第一集</title><season>1</season><episode>1</episode></episodedetails>",
+            ),
+            now = 1L,
+        ).single()
+        assertEquals(listOf("第一集", "第二集"), out.files.map { it.episodeTitle })
+        assertEquals(listOf(1, 2), out.files.map { it.episodeNumber })
+        assertTrue(out.nfoImported)
+    }
+
+    @Test
+    fun `没有任何 NFO 时条目原样返回`() {
+        val e = entry(MediaKind.MOVIE, listOf(file("电影/某片.mkv")))
+        val out = NfoImporter.apply(listOf(e), mapOf("s1|media|电影/别的.nfo" to movieNfo), now = 1L).single()
+        assertEquals(e, out)
+        assertFalse(out.nfoImported)
+        assertNull(out.title)
+        assertEquals(0L, out.scrapedAt)
+    }
+
+    @Test
+    fun `NFO 里缺失的字段不覆盖已有值`() {
+        val f = file("电影/某片.mkv")
+        val existing = entry(MediaKind.MOVIE, listOf(f)).copy(
+            title = "已有片名",
+            overview = "已有简介",
+        )
+        val out = NfoImporter.apply(
+            listOf(existing),
+            mapOf("s1|media|电影/某片.nfo" to "<movie><title>新片名</title></movie>"),
+            now = 1L,
+        ).single()
+        assertEquals("新片名", out.title)
+        assertEquals("已有简介", out.overview)
+    }
+}

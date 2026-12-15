@@ -25,5 +25,9 @@ class SmbStorage(private val conn: SmbConnection) : RemoteStorage {
             )
         }
 
+    override fun read(path: String, maxBytes: Int): ByteArray = conn.readSmall(path, maxBytes)
+
+    override fun write(path: String, bytes: ByteArray) = conn.writeSmall(path, bytes)
+
     override fun close() = Unit
 }

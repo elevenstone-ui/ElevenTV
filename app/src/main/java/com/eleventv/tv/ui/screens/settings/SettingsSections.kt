@@ -31,6 +31,7 @@ fun SettingsSectionScreen(
     onStopScan: () -> Unit,
     onScrapeAll: (Boolean) -> Unit,
     onClearScraped: () -> Unit,
+    onExportNfo: suspend () -> com.eleventv.tv.data.model.AppText,
     onDiagnose: suspend () -> List<com.eleventv.tv.data.scrape.ScrapeDiagnostics.Item>,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onListBackups: () -> List<com.eleventv.tv.data.store.BackupFile>,
@@ -60,6 +61,7 @@ fun SettingsSectionScreen(
             onStopScan = onStopScan,
             onScrapeAll = onScrapeAll,
             onClearScraped = onClearScraped,
+            onExportNfo = onExportNfo,
             onDiagnose = onDiagnose,
             onBack = onBack,
         )

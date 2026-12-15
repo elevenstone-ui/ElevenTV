@@ -70,6 +70,12 @@ data class ScanResult(
     val newSnapshot: ScanSnapshot = ScanSnapshot(),
     /** 本次有多少个目录因指纹命中快照而跳过了子树遍历 */
     val skippedDirs: Int = 0,
+    /**
+     * 扫描时读到的 NFO 文本：key 与 `MediaFile.id` 同格式（`serverId|share|相对路径`）。
+     *
+     * 只在 [AppSettings.nfoImportEnabled] 开启时收集；目录读取失败的 NFO 自然不在表里。
+     */
+    val nfoByPath: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -161,10 +167,18 @@ class Scanner(private val pool: SmbPool) {
         val failedDirPaths = ArrayList<String>()
         // 超深被跳过的目录单独收集：它不该阻止快照落盘，见 ScanResult.skippedDeepDirs
         val skippedDeepPaths = ArrayList<String>()
+        val nfoByPath = HashMap<String, String>()
         var scanned = 0
 
         for (server in servers.filter { it.enabled }) {
             val counter = intArrayOf(0)
+            val onNfo: ((String, String) -> Unit)? = if (settings.nfoImportEnabled) {
+                { relPath, content ->
+                    nfoByPath["${server.id}|${server.share}|$relPath"] = content
+                }
+            } else {
+                null
+            }
 
             val onFile: (RemoteEntry, String, MediaKind?) -> Unit = onFile@{ entry, relPath, kindOverride ->
                 coroutineContext.ensureActive()
@@ -212,11 +226,11 @@ class Scanner(private val pool: SmbPool) {
             val serverFailed = when (server.protocol) {
                 // SMB：连接由池管理，用完归还（不关闭）
                 StorageProtocol.SMB -> pool.with(server) { conn ->
-                    walkRoots(SmbStorage(conn), server, onFile, snap, skippedDeepPaths)
+                    walkRoots(SmbStorage(conn), server, onFile, snap, skippedDeepPaths, onNfo)
                 }
                 // WebDAV：一次性客户端，用完即弃——它没有需要复用的长连接
                 StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
-                    walkRoots(dav, server, onFile, snap, skippedDeepPaths)
+                    walkRoots(dav, server, onFile, snap, skippedDeepPaths, onNfo)
                 }
             }
             failedDirPaths += serverFailed.map { "${server.display} ${if (it.isBlank()) "/" else it}" }
@@ -277,6 +291,7 @@ class Scanner(private val pool: SmbPool) {
             skippedDeepDirPaths = skippedDeepPaths,
             newSnapshot = ScanSnapshot(settingsSig = settingsSig, dirs = snap.next),
             skippedDirs = snap.skippedDirs,
+            nfoByPath = nfoByPath,
         )
     }
 
@@ -295,6 +310,8 @@ class Scanner(private val pool: SmbPool) {
         snap: SnapshotState? = null,
         /** 收集「层级超限被跳过」的目录（与读失败分开，见 [ScanResult.skippedDeepDirs]） */
         skippedDeep: MutableList<String> = ArrayList(),
+        /** NFO 收集回调（相对路径, 文本）；null 表示未开启 NFO 导入 */
+        onNfo: ((String, String) -> Unit)? = null,
     ): List<String> {
         val dirKeyPrefix = "${server.id}|${server.share}"
         val failed = ArrayList<String>()
@@ -305,7 +322,9 @@ class Scanner(private val pool: SmbPool) {
             val rootOnFile: (RemoteEntry, String) -> Unit = { entry, relPath ->
                 onFile(entry, relPath, root.kind)
             }
-            failed += walk(storage, root.path, 0, visited, rootOnFile, snap, dirKeyPrefix, skippedDeep)
+            failed += walk(
+                storage, root.path, 0, visited, rootOnFile, snap, dirKeyPrefix, skippedDeep, onNfo,
+            )
         }
         return failed
     }
@@ -324,6 +343,7 @@ class Scanner(private val pool: SmbPool) {
         snap: SnapshotState? = null,
         dirKeyPrefix: String = "",
         skippedDeep: MutableList<String> = ArrayList(),
+        onNfo: ((String, String) -> Unit)? = null,
     ): List<String> {
         if (depth > MAX_DEPTH) {
             // 超深目录必须让用户知道：返回空清单会让「零结果保护」和「失败目录增量合并」
@@ -379,7 +399,7 @@ class Scanner(private val pool: SmbPool) {
                 if (prev != null && prevDir != null && prevDir.fingerprint == curFp &&
                     subtreeReplayable(prev, dirKeyPrefix, path)) {
                     snap.skippedDirs++
-                    replaySubtree(snap, dirKeyPrefix, path, onFile)
+                    replaySubtree(snap, dirKeyPrefix, path, onFile, storage, onNfo)
                     return emptyList()
                 }
             }
@@ -399,12 +419,35 @@ class Scanner(private val pool: SmbPool) {
         for (item in visible) {
             val child = if (path.isBlank()) item.name else "$path/${item.name}"
             if (item.isDirectory) {
-                failed += walk(storage, child, depth + 1, visited, onFile, snap, dirKeyPrefix, skippedDeep)
+                failed += walk(
+                    storage, child, depth + 1, visited, onFile, snap, dirKeyPrefix, skippedDeep, onNfo,
+                )
             } else {
                 onFile(item, child)
+                readNfo(storage, item, child, onNfo)
             }
         }
         return failed
+    }
+
+    /** 读一个 `.nfo` 小文件；失败只记日志，绝不拖垮扫描 */
+    private fun readNfo(
+        storage: RemoteStorage,
+        item: RemoteEntry,
+        relPath: String,
+        onNfo: ((String, String) -> Unit)?,
+    ) {
+        if (onNfo == null) return
+        if (!item.name.endsWith(".nfo", ignoreCase = true)) return
+        if (item.sizeBytes > RemoteStorage.DEFAULT_READ_MAX_BYTES) {
+            Log.w(TAG, "NFO 过大，已跳过：$relPath（${item.sizeBytes} 字节）")
+            return
+        }
+        val bytes = runCatching { storage.read(relPath) }.getOrElse { e ->
+            Log.w(TAG, "读取 NFO 失败 $relPath：${e.message}")
+            return
+        }
+        onNfo(relPath, bytes.toString(Charsets.UTF_8))
     }
 
     /**
@@ -445,6 +488,8 @@ class Scanner(private val pool: SmbPool) {
         dirKeyPrefix: String,
         path: String,
         onFile: (RemoteEntry, String) -> Unit,
+        storage: RemoteStorage? = null,
+        onNfo: ((String, String) -> Unit)? = null,
     ) {
         val prev = snap.prev ?: return
         val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
@@ -452,18 +497,26 @@ class Scanner(private val pool: SmbPool) {
         // 搬到 next，下一轮也能命中
         snap.next[dirKey] = snapDir
         for (f in snapDir.files) {
-            onFile(
-                RemoteEntry(
-                    name = f.name,
-                    isDirectory = false,
-                    sizeBytes = f.sizeBytes,
-                    modifiedAt = f.modifiedAt,
-                ),
-                if (path.isBlank()) f.name else "$path/${f.name}",
+            val child = if (path.isBlank()) f.name else "$path/${f.name}"
+            val entry = RemoteEntry(
+                name = f.name,
+                isDirectory = false,
+                sizeBytes = f.sizeBytes,
+                modifiedAt = f.modifiedAt,
             )
+            onFile(entry, child)
+            // 增量回放不重新列目录，但 NFO 内容不在快照里：仍需按需读一次
+            if (storage != null) readNfo(storage, entry, child, onNfo)
         }
         for (sd in snapDir.subDirs) {
-            replaySubtree(snap, dirKeyPrefix, if (path.isBlank()) sd.name else "$path/${sd.name}", onFile)
+            replaySubtree(
+                snap,
+                dirKeyPrefix,
+                if (path.isBlank()) sd.name else "$path/${sd.name}",
+                onFile,
+                storage,
+                onNfo,
+            )
         }
     }
 
@@ -917,5 +970,6 @@ private fun mergeOneGroup(groupKey: String, grp: List<LibraryEntry>): LibraryEnt
         seasonEpisodeCounts = seasonCounts,
         franchise = updated.franchise ?: base.franchise,
         matchLocked = grp.any { it.matchLocked },
+        nfoImported = grp.any { it.nfoImported },
     )
 }

@@ -210,6 +210,94 @@ class SmbConnection internal constructor(
         diskShare().fileExists(toSmbPath(path))
     }.getOrDefault(false)
 
+    /**
+     * 读取整个小文件（NFO 导入用）。
+     *
+     * 超过 [maxBytes] 直接拒绝：NFO 正常只有几 KB，2MB 上限防止异常大文件把内存吃光。
+     */
+    fun readSmall(path: String, maxBytes: Int): ByteArray {
+        open(path).use { file ->
+            if (file.size > maxBytes) {
+                throw SmbException(
+                    "file too large: $path (${file.size} > $maxBytes)",
+                    text = text(TextId.SMB_READ_FAILED, "file too large"),
+                )
+            }
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var offset = 0L
+            while (true) {
+                val n = file.read(offset, buf, 0, buf.size)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                offset += n
+                if (out.size() > maxBytes) {
+                    throw SmbException(
+                        "file too large: $path (> $maxBytes)",
+                        text = text(TextId.SMB_READ_FAILED, "file too large"),
+                    )
+                }
+            }
+            return out.toByteArray()
+        }
+    }
+
+    /**
+     * 覆盖写入一个小文件（NFO 导出用）。
+     *
+     * 用 `FILE_OVERWRITE_IF`：不存在就创建、存在就截断重写，一次请求完成。
+     */
+    fun writeSmall(path: String, bytes: ByteArray) {
+        val share = diskShare()
+        val smbPath = toSmbPath(path)
+        val file = try {
+            share.openFile(
+                smbPath,
+                EnumSet.of(
+                    AccessMask.FILE_WRITE_DATA,
+                    AccessMask.FILE_READ_ATTRIBUTES,
+                    AccessMask.FILE_WRITE_ATTRIBUTES,
+                ),
+                EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
+                EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ, SMB2ShareAccess.FILE_SHARE_WRITE),
+                SMB2CreateDisposition.FILE_OVERWRITE_IF,
+                EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE),
+            )
+        } catch (e: Exception) {
+            throw SmbException(
+                "open for write failed: $smbPath: ${e.message}",
+                e,
+                text = text(TextId.SMB_WRITE_FAILED, smbPath),
+            )
+        }
+        try {
+            var written = 0L
+            while (written < bytes.size) {
+                val offset = written.toInt()
+                val len = minOf(65536, bytes.size - offset)
+                // SMBJ 的签名是 write(buffer, fileOffset, bufferOffset, length)
+                val n = file.write(bytes, written, offset, len)
+                if (n <= 0) {
+                    throw SmbException(
+                        "write returned $n: $smbPath",
+                        text = text(TextId.SMB_WRITE_FAILED, smbPath),
+                    )
+                }
+                written += n
+            }
+        } catch (e: SmbException) {
+            throw e
+        } catch (e: Exception) {
+            throw SmbException(
+                "write failed: $smbPath: ${e.message}",
+                e,
+                text = text(TextId.SMB_WRITE_FAILED, smbPath),
+            )
+        } finally {
+            runCatching { file.close() }
+        }
+    }
+
     override fun close() {
         runCatching { shares.values.forEach { runCatching { it.close() } } }
         shares.clear()

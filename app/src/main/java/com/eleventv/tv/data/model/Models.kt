@@ -492,6 +492,14 @@ data class LibraryEntry(
      * 带默认值 false：老库反序列化自动补 false，行为不变。
      */
     val matchLocked: Boolean = false,
+    /**
+     * 该条目的元数据来自扫描时读取的本地 NFO（movie.nfo / tvshow.nfo / 单集 NFO）。
+     *
+     * 有 NFO 的条目在扫描时就被填好并标记为已刮削，自动刮削会跳过它，
+     * 避免本地整理好的信息被联网结果覆盖；重新扫描时 NFO 优先于旧刮削结果。
+     * 带默认值 false：老库反序列化自动补 false，行为不变。
+     */
+    val nfoImported: Boolean = false,
 ) {
     val displayTitle: String get() = title ?: rawTitle
 
@@ -721,6 +729,13 @@ data class AppSettings(
     val scrapeLanguage: String = "zh",
     val preferChineseTitle: Boolean = true,
     val autoScrapeAfterScan: Boolean = true,
+    /**
+     * 导入本地 NFO：扫描时读取影片文件夹里的 movie.nfo / tvshow.nfo / 单集 NFO。
+     *
+     * 默认开：有 NFO 的条目直接使用本地元数据并跳过自动联网刮削；
+     * 关掉后重新扫描即可恢复完全由 TMDB/豆瓣刮削。老设置没有此字段时走默认 true。
+     */
+    val nfoImportEnabled: Boolean = true,
     // 扫描
     val autoScanOnStart: Boolean = true,
     /**

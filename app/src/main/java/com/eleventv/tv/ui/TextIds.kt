@@ -34,6 +34,7 @@ fun TextId.resRef(): ResRef = when (this) {
     TextId.SCAN_EMPTY_TAIL -> ResRef.Str(R.string.job_scan_empty_tail)
     TextId.SCAN_STOPPED -> ResRef.Str(R.string.job_scan_stopped)
     TextId.SCAN_FAILED -> ResRef.Str(R.string.job_scan_failed)
+    TextId.SCAN_DONE_NFO -> ResRef.Str(R.string.job_scan_done_nfo_fmt)
 
     // ---------------- 刮削 ----------------
     TextId.SCRAPE_NO_KEY -> ResRef.Str(R.string.job_scrape_no_key)
@@ -48,6 +49,11 @@ fun TextId.resRef(): ResRef = when (this) {
     TextId.SCRAPE_CANCELLED -> ResRef.Str(R.string.job_scrape_cancelled)
     TextId.SCRAPE_FAILED -> ResRef.Str(R.string.job_scrape_failed)
     TextId.SCRAPE_CLEARED -> ResRef.Str(R.string.job_scrape_cleared)
+
+    // ---------------- NFO 导入 / 导出 ----------------
+    TextId.NFO_EXPORT_DONE -> ResRef.Str(R.string.job_nfo_export_done_fmt)
+    TextId.NFO_EXPORT_FAILED -> ResRef.Str(R.string.job_nfo_export_failed_fmt)
+    TextId.NFO_EXPORT_NOTHING -> ResRef.Str(R.string.job_nfo_export_nothing)
 
     // ---------------- 未命中清单 ----------------
     TextId.MISS_CAT_NETWORK -> ResRef.Str(R.string.miss_cat_network)
@@ -132,6 +138,7 @@ fun TextId.resRef(): ResRef = when (this) {
     TextId.SMB_SHARE_NOT_FOUND -> ResRef.Str(R.string.smb_share_not_found_fmt)
     TextId.SMB_CONNECT_FAILED_REASON -> ResRef.Str(R.string.smb_connect_failed_reason_fmt)
     TextId.SMB_NO_SERVER -> ResRef.Str(R.string.smb_no_server)
+    TextId.SMB_WRITE_FAILED -> ResRef.Str(R.string.smb_write_failed_fmt)
 
     // ---------------- WebDAV ----------------
     TextId.DAV_SSL -> ResRef.Str(R.string.dav_ssl)
@@ -170,6 +177,7 @@ fun TextId.resRef(): ResRef = when (this) {
     TextId.DAV_STATUS_507 -> ResRef.Str(R.string.dav_status_507)
     TextId.DAV_STATUS_REDIRECT -> ResRef.Str(R.string.dav_status_redirect)
     TextId.DAV_STATUS_SERVER_ERROR -> ResRef.Str(R.string.dav_status_server_error)
+    TextId.DAV_TOO_LARGE -> ResRef.Str(R.string.dav_too_large)
 
     // ---------------- 播放器数据源 ----------------
     TextId.PLAYER_SMB_URI_NO_PATH -> ResRef.Str(R.string.player_smb_uri_no_path_fmt)
