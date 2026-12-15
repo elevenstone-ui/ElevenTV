@@ -95,6 +95,40 @@
     <string name="settings_subtitle_hint">The size above is exactly what you get during playback — take a look from the couch before deciding. Subtitles stay pinned to the bottom and are never cropped, even at the largest size.</string>
     <string name="settings_decoder_hint">Software decoding uses the system codec: broader compatibility, but high-bitrate 4K may drop frames.</string>
 
+    <string name="settings_player_compat">Player compatibility</string>
+    <string name="settings_player_compat_desc">Checks which video/audio codecs and HDR formats this device supports, and suggests a decoder setting.</string>
+    <string name="settings_player_compat_run">Run check</string>
+    <string name="settings_player_compat_title">Player compatibility check</string>
+    <string name="compat_current_decoder">Current decoder</string>
+    <string name="compat_video_h264">H.264</string>
+    <string name="compat_video_hevc">H.265 / HEVC</string>
+    <string name="compat_video_av1">AV1</string>
+    <string name="compat_video_vp9">VP9</string>
+    <string name="compat_audio_aac">AAC audio</string>
+    <string name="compat_audio_ac3">AC-3 audio</string>
+    <string name="compat_audio_eac3">E-AC-3 audio</string>
+    <string name="compat_audio_dts">DTS audio</string>
+    <string name="compat_audio_flac">FLAC audio</string>
+    <string name="compat_audio_opus">Opus audio</string>
+    <string name="compat_hdr">HDR (HDR10)</string>
+    <string name="compat_dolby_vision">Dolby Vision</string>
+    <string name="compat_setting_auto">Auto is safest: falls back to software if hardware decoding fails</string>
+    <string name="compat_setting_hw_ok">Forced hardware decoding: common formats have hardware decoders</string>
+    <string name="compat_setting_hw_risk">Forced hardware decoding, but this device lacks hardware decoding for some video formats; playback may fail</string>
+    <string name="compat_setting_sw_ok">Forced software decoding: better compatibility, but high-bitrate 4K may drop frames</string>
+    <string name="compat_setting_sw_none">No system software decoder is available; switch back to Auto</string>
+    <string name="compat_hw_ok">Hardware decoding available</string>
+    <string name="compat_sw_only">Software decoding only; high bitrate may stutter</string>
+    <string name="compat_missing">Not supported on this device; such videos will fail to play</string>
+    <string name="compat_audio_ok">Supported</string>
+    <string name="compat_audio_missing">Not supported on this device; such audio may be silent or fail to play</string>
+    <string name="compat_hdr_ok">Both display and decoder support HDR10</string>
+    <string name="compat_hdr_no_display">Display does not support HDR; HDR videos will show as normal</string>
+    <string name="compat_hdr_no_decoder">Display supports HDR, but no 10-bit video decoder is available</string>
+    <string name="compat_dv_ok">Dolby Vision supported</string>
+    <string name="compat_dv_no_decoder">Dolby Vision is not supported on this device; DV videos may fail or show wrong colors</string>
+    <string name="compat_dv_no_display">Can decode Dolby Vision, but the display does not support it; it will show as normal</string>
+
     <!-- ==================== Media library ==================== -->
     <string name="settings_library_state">Library status</string>
     <string name="settings_library_entries">Titles found</string>
@@ -554,7 +588,8 @@
     <string name="player_io_last_error_fmt">, last error: %1$s</string>
     <string name="player_io_zero_http_fmt">0 bytes read this session (%1$d HTTP transfers)</string>
     <string name="player_err_file_missing">File not found — it may have been moved or renamed</string>
-    <string name="player_err_decode">Decode failed — try switching the decoder in Settings</string>
+    <string name="player_err_decode">Decode failed — try switching the decoder</string>
+    <string name="player_error_switch_decoder">Switch decoder &amp; retry</string>
     <string name="player_err_nas">Cannot reach the NAS — check the network and server status</string>
     <string name="player_err_play">Playback failed</string>
     <string name="live_connecting">Connecting to the live stream…</string>

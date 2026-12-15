@@ -167,6 +167,7 @@ fun PlayerScreen(state: PlayerState, modifier: Modifier = Modifier) {
         }
 
         state.error?.let { message ->
+            val decodeError = state.errorIsDecode
             StateView(
                 title = stringResource(R.string.player_play_failed),
                 description = message,
@@ -182,12 +183,22 @@ fun PlayerScreen(state: PlayerState, modifier: Modifier = Modifier) {
                             variant = TvButtonVariant.Primary,
                             highlighted = state.errorSelected == 0,
                         )
+                        // 解码失败时多给一个直接换解码方式重试的按钮：用户不必自己摸到设置里
+                        if (decodeError) {
+                            TvButton(
+                                onClick = { state.switchDecoderAndRetry() },
+                                label = stringResource(R.string.player_error_switch_decoder),
+                                icon = R.drawable.ic_speed,
+                                variant = TvButtonVariant.Ghost,
+                                highlighted = state.errorSelected == 1,
+                            )
+                        }
                         TvButton(
                             onClick = { state.exit() },
                             label = stringResource(R.string.player_exit),
                             icon = R.drawable.ic_close,
                             variant = TvButtonVariant.Ghost,
-                            highlighted = state.errorSelected == 1,
+                            highlighted = state.errorSelected == (if (decodeError) 2 else 1),
                         )
                     }
                 },

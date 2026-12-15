@@ -765,6 +765,12 @@ fun AppRoot(
                         onDiagnose = {
                             com.eleventv.tv.data.scrape.ScrapeDiagnostics.run(settings)
                         },
+                        onDiagnosePlayer = {
+                            com.eleventv.tv.ui.player.PlayerCompat.analyze(
+                                com.eleventv.tv.ui.player.PlayerCompatProbe.probe(context),
+                                settings.decoder,
+                            )
+                        },
                         onUpdateSettings = { transform -> scope.launch { repo.updateSettings(transform) } },
                         onListBackups = { repo.listBackups() },
                         onExportBackup = { stamp -> repo.exportBackup(stamp) },

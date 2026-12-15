@@ -33,6 +33,7 @@ fun SettingsSectionScreen(
     onClearScraped: () -> Unit,
     onExportNfo: suspend () -> com.eleventv.tv.data.model.AppText,
     onDiagnose: suspend () -> List<com.eleventv.tv.data.scrape.ScrapeDiagnostics.Item>,
+    onDiagnosePlayer: suspend () -> List<com.eleventv.tv.ui.player.Check>,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onListBackups: () -> List<com.eleventv.tv.data.store.BackupFile>,
     onExportBackup: suspend (String) -> com.eleventv.tv.data.store.ExportResult,
@@ -46,6 +47,7 @@ fun SettingsSectionScreen(
         SettingsSectionId.PLAYBACK -> PlaybackSettings(
             settings = settings,
             onUpdateSettings = onUpdateSettings,
+            onDiagnosePlayer = onDiagnosePlayer,
             onBack = onBack,
         )
 

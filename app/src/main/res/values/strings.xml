@@ -96,6 +96,40 @@
     <string name="settings_subtitle_hint">上面的字号就是播放时的实际大小，坐到沙发上看一眼再定。字幕位置固定贴底，调到「超大」也不会被裁掉。</string>
     <string name="settings_decoder_hint">「软件解码」使用系统自带的软件编解码器，兼容性更好但高码率 4K 可能掉帧。</string>
 
+    <string name="settings_player_compat">播放器兼容性诊断</string>
+    <string name="settings_player_compat_desc">检测本机支持的视频、音频解码和 HDR 能力，并给出当前解码设置的建议。</string>
+    <string name="settings_player_compat_run">开始检测</string>
+    <string name="settings_player_compat_title">播放器兼容性诊断</string>
+    <string name="compat_current_decoder">当前解码设置</string>
+    <string name="compat_video_h264">H.264</string>
+    <string name="compat_video_hevc">H.265 / HEVC</string>
+    <string name="compat_video_av1">AV1</string>
+    <string name="compat_video_vp9">VP9</string>
+    <string name="compat_audio_aac">AAC 音频</string>
+    <string name="compat_audio_ac3">AC-3 音频</string>
+    <string name="compat_audio_eac3">E-AC-3 音频</string>
+    <string name="compat_audio_dts">DTS 音频</string>
+    <string name="compat_audio_flac">FLAC 音频</string>
+    <string name="compat_audio_opus">Opus 音频</string>
+    <string name="compat_hdr">HDR（HDR10）</string>
+    <string name="compat_dolby_vision">杜比视界</string>
+    <string name="compat_setting_auto">自动选择最稳妥，硬解失败会自动回落软解</string>
+    <string name="compat_setting_hw_ok">强制硬件解码，常用格式都有硬件解码</string>
+    <string name="compat_setting_hw_risk">强制硬件解码，但本机缺少部分视频的硬件解码，播放可能失败</string>
+    <string name="compat_setting_sw_ok">强制软件解码，兼容性更好，高码率 4K 可能掉帧</string>
+    <string name="compat_setting_sw_none">本机没有可用的系统软件解码器，建议改回自动</string>
+    <string name="compat_hw_ok">硬件解码可用</string>
+    <string name="compat_sw_only">仅软件解码，高码率可能卡顿</string>
+    <string name="compat_missing">本机不支持，播放这类片源会失败</string>
+    <string name="compat_audio_ok">支持</string>
+    <string name="compat_audio_missing">本机不支持，这类音轨可能没声音或播放失败</string>
+    <string name="compat_hdr_ok">屏幕和解码器都支持 HDR10</string>
+    <string name="compat_hdr_no_display">屏幕不支持 HDR，HDR 片源会按普通画面显示</string>
+    <string name="compat_hdr_no_decoder">屏幕支持 HDR，但本机没有 10 位视频解码器</string>
+    <string name="compat_dv_ok">支持杜比视界</string>
+    <string name="compat_dv_no_decoder">本机不支持杜比视界，DV 片源可能无法播放或偏色</string>
+    <string name="compat_dv_no_display">可解码杜比视界，但屏幕不支持，画面会转成普通画面</string>
+
     <!-- ==================== 媒体库 ==================== -->
     <string name="settings_library_state">媒体库状态</string>
     <string name="settings_library_entries">已识别条目</string>
@@ -554,7 +588,8 @@
     <string name="player_io_last_error_fmt">，最后错误：%1$s</string>
     <string name="player_io_zero_http_fmt">本次读取 0 字节（%1$d 次 HTTP 转移）</string>
     <string name="player_err_file_missing">找不到文件，可能已被移动或改名</string>
-    <string name="player_err_decode">解码失败，试试在设置里切换解码方式</string>
+    <string name="player_err_decode">解码失败，试试换个解码方式</string>
+    <string name="player_error_switch_decoder">换解码方式重试</string>
     <string name="player_err_nas">连不上 NAS，检查网络与服务器状态</string>
     <string name="player_err_play">播放失败</string>
     <string name="live_connecting">正在连接直播流…</string>

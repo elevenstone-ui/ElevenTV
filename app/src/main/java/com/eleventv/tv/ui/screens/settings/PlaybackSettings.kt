@@ -1,20 +1,33 @@
 package com.eleventv.tv.ui.screens.settings
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.Decoder
 import com.eleventv.tv.ui.components.ChoiceRow
+import com.eleventv.tv.ui.components.MessageDialog
 import com.eleventv.tv.ui.components.SettingsCard
 import com.eleventv.tv.ui.components.SubtitlePreview
 import com.eleventv.tv.ui.components.ToggleRow
+import com.eleventv.tv.ui.components.TvButton
+import com.eleventv.tv.ui.components.TvButtonVariant
 import com.eleventv.tv.ui.components.TvText
 import com.eleventv.tv.ui.components.VSpace
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
+import com.eleventv.tv.ui.player.Check
+import com.eleventv.tv.ui.player.CheckDetail
+import com.eleventv.tv.ui.player.CheckKind
+import com.eleventv.tv.ui.player.CheckLevel
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
@@ -22,18 +35,28 @@ import kotlin.math.abs
  *
  * 字幕之所以在这里调、而且带一块真实尺寸的预览：字号只能在三米视距下判断，
  * 以前只能「进播放页看 → 退出 → 改 → 再看」。
+ *
+ * 「播放器兼容性诊断」把本机解码能力与当前解码设置逐项列出来：电视盒子的解码器差异
+ * 很大，播放失败时用户很难判断是设置问题还是设备不支持。
  */
 @Composable
 fun PlaybackSettings(
     settings: AppSettings,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onDiagnosePlayer: suspend () -> List<Check>,
     onBack: () -> Unit,
 ) {
     val focus = rememberSettingsFocus()
+    val scope = rememberCoroutineScope()
     RestoreFocusOnSettingsChange(focus, settings)
+
+    var diagnosing by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val res = LocalResources.current
     val decoderOptions = Decoder.entries.map { it.name to res.getString(it.labelRes) }
+    val colon = stringResource(R.string.common_colon)
+    val compatTitle = stringResource(R.string.settings_player_compat_title)
 
     // 字号档位：基准令牌 T.Subtitle 已从 17sp 提到 19sp，每档的实际大小都是
     // 「旧档 + 2sp」，档位本身按新基准重新折算成倍数。去掉「巨大」——2.6× 在新基准下
@@ -138,5 +161,83 @@ fun PlaybackSettings(
                 )
             }
         }
+
+        item("compat") {
+            SettingsCard(title = stringResource(R.string.settings_player_compat)) {
+                TvText(
+                    text = stringResource(R.string.settings_player_compat_desc),
+                    style = T.Caption,
+                    color = C.Text3,
+                )
+                VSpace(D.Md)
+                TvButton(
+                    modifier = focus.bind("action_player_diagnose"),
+                    onClick = {
+                        diagnosing = true
+                        scope.launch {
+                            val items = onDiagnosePlayer()
+                            diagnosing = false
+                            message = compatTitle to items.joinToString("\n") { item ->
+                                val mark = when (item.level) {
+                                    CheckLevel.OK -> "✓"
+                                    CheckLevel.WARN -> "!"
+                                    CheckLevel.FAIL -> "✗"
+                                }
+                                "$mark ${res.getString(compatNameRes(item.kind))}$colon" +
+                                    res.getString(compatDetailRes(item.detail))
+                            }
+                        }
+                    },
+                    label = stringResource(R.string.settings_player_compat_run),
+                    icon = R.drawable.ic_info,
+                    variant = TvButtonVariant.Ghost,
+                    enabled = !diagnosing,
+                    loading = diagnosing,
+                )
+            }
+        }
     }
+
+    RestoreFocusOnDialogClose(focus, diagnosing || message != null)
+
+    message?.let { (title, text) ->
+        MessageDialog(title = title, text = text, onDismiss = { message = null })
+    }
+}
+
+/** 诊断项名称对应的文案资源。新增 [CheckKind] 时编译期会强制补齐。 */
+private fun compatNameRes(kind: CheckKind): Int = when (kind) {
+    CheckKind.DECODER_SETTING -> R.string.compat_current_decoder
+    CheckKind.VIDEO_H264 -> R.string.compat_video_h264
+    CheckKind.VIDEO_HEVC -> R.string.compat_video_hevc
+    CheckKind.VIDEO_AV1 -> R.string.compat_video_av1
+    CheckKind.VIDEO_VP9 -> R.string.compat_video_vp9
+    CheckKind.AUDIO_AAC -> R.string.compat_audio_aac
+    CheckKind.AUDIO_AC3 -> R.string.compat_audio_ac3
+    CheckKind.AUDIO_EAC3 -> R.string.compat_audio_eac3
+    CheckKind.AUDIO_DTS -> R.string.compat_audio_dts
+    CheckKind.AUDIO_FLAC -> R.string.compat_audio_flac
+    CheckKind.AUDIO_OPUS -> R.string.compat_audio_opus
+    CheckKind.HDR -> R.string.compat_hdr
+    CheckKind.DOLBY_VISION -> R.string.compat_dolby_vision
+}
+
+/** 诊断结论对应的文案资源。新增 [CheckDetail] 时编译期会强制补齐。 */
+private fun compatDetailRes(detail: CheckDetail): Int = when (detail) {
+    CheckDetail.SETTING_AUTO -> R.string.compat_setting_auto
+    CheckDetail.SETTING_HW_OK -> R.string.compat_setting_hw_ok
+    CheckDetail.SETTING_HW_RISK -> R.string.compat_setting_hw_risk
+    CheckDetail.SETTING_SW_OK -> R.string.compat_setting_sw_ok
+    CheckDetail.SETTING_SW_NONE -> R.string.compat_setting_sw_none
+    CheckDetail.HW_OK -> R.string.compat_hw_ok
+    CheckDetail.SW_ONLY -> R.string.compat_sw_only
+    CheckDetail.MISSING -> R.string.compat_missing
+    CheckDetail.AUDIO_OK -> R.string.compat_audio_ok
+    CheckDetail.AUDIO_MISSING -> R.string.compat_audio_missing
+    CheckDetail.HDR_OK -> R.string.compat_hdr_ok
+    CheckDetail.HDR_NO_DISPLAY -> R.string.compat_hdr_no_display
+    CheckDetail.HDR_NO_DECODER -> R.string.compat_hdr_no_decoder
+    CheckDetail.DV_OK -> R.string.compat_dv_ok
+    CheckDetail.DV_NO_DECODER -> R.string.compat_dv_no_decoder
+    CheckDetail.DV_NO_DISPLAY -> R.string.compat_dv_no_display
 }

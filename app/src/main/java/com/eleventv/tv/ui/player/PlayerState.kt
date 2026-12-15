@@ -156,13 +156,22 @@ class PlayerState(
         private set
 
     /**
-     * 错误页当前高亮的按钮：0=重试，1=退出。
+     * 错误页当前高亮的按钮：0=重试，1=换解码方式重试（仅解码类错误）/ 退出，2=退出。
      *
-     * 播放页遥控器按键不走 Compose 焦点（见 [PlayerActivity.onKeyDown]），错误页的两个
+     * 播放页遥控器按键不走 Compose 焦点（见 [PlayerActivity.onKeyDown]），错误页的
      * 按钮若不靠它驱动高亮，左右键就切不动、OK 也按不到，用户被彻底卡在错误页。
      * 随 [error] 一起重置：start() 清 error 时也归 0。
      */
     var errorSelected by mutableIntStateOf(0)
+        private set
+
+    /**
+     * 当前错误是不是解码类（解码失败 / 解码器初始化失败）。
+     *
+     * 只有这类错误才在错误页多给一个「换解码方式重试」按钮——网络或文件找不到时
+     * 换解码器没有意义。
+     */
+    var errorIsDecode by mutableStateOf(false)
         private set
 
     var toast by mutableStateOf<String?>(null)
@@ -418,18 +427,32 @@ class PlayerState(
     /** 切换解码方式：属性名 decoder 已经占用了 setDecoder 的 JVM 签名，这里换个名字 */
     fun switchDecoder(target: Decoder) {
         if (target == decoder) return
-        val resumeAt = player.currentPosition
+        applyDecoder(target, player.currentPosition, player.isPlaying)
+    }
+
+    /**
+     * 解码失败时换一种解码方式并立刻重试。
+     *
+     * 只在错误页出现（[errorIsDecode]），目标档位由 [PlayerCompat.nextDecoderOnFailure]
+     * 决定：自动 / 硬解失败改软解，软解失败改硬解。
+     */
+    fun switchDecoderAndRetry() {
+        val target = PlayerCompat.nextDecoderOnFailure(decoder)
+        applyDecoder(target, positionMs, autoPlay = true)
+    }
+
+    private fun applyDecoder(target: Decoder, startMs: Long, autoPlay: Boolean) {
+        if (target == decoder) return
         decoder = target
         // 回写设置：不回写的话退出播放器再进来又回到旧值
         onDecoderChosen(target)
-        val wasPlaying = player.isPlaying
         // 先摘 ticker 再释放旧 player，避免释放期间的同步回调把旧状态写入新播放器；
         // ticker 在 start() 里会重新 post
         handler.removeCallbacks(ticker)
         runCatching { player.release() }
         player = buildPlayer()
         playerToken++
-        start(file, resumeAt, autoPlay = wasPlaying)
+        start(file, startMs, autoPlay = autoPlay)
         // 解码档位名走资源：Decoder.label 是数据层中文，英文/繁中界面下提示会夹简中
         showToast(context.getString(target.labelRes))
     }
@@ -447,7 +470,7 @@ class PlayerState(
 
     /** 错误页：左右切换选中按钮，OK 激活。全消费，不给系统。 */
     private fun onHorizontalError(dir: Int): Boolean {
-        errorSelected = (errorSelected + dir + 2) % 2
+        errorSelected = (errorSelected + dir + errorButtonCount) % errorButtonCount
         return true
     }
 
@@ -455,9 +478,16 @@ class PlayerState(
     private fun onVerticalError(dir: Int): Boolean = true
 
     private fun onCenterError(): Boolean {
-        if (errorSelected == 0) retry() else exit()
+        when (errorSelected) {
+            0 -> retry()
+            1 -> if (errorIsDecode) switchDecoderAndRetry() else exit()
+            else -> exit()
+        }
         return true
     }
+
+    /** 错误页按钮数：解码类错误多一个「换解码方式重试」 */
+    private val errorButtonCount: Int get() = if (errorIsDecode) 3 else 2
 
     /**
      * 设置里的字幕字号倍数，夹在可视范围内防止调出屏外。
@@ -1239,6 +1269,7 @@ class PlayerState(
         // 每次换片 / 重试 / 切解码器都作废旧代际，让排队中的自动重试自动失效
         playGeneration++
         error = null
+        errorIsDecode = false
         errorSelected = 0
         isBuffering = true
         durationMs = 0L
@@ -1700,6 +1731,8 @@ class PlayerState(
 
         // 播放器自己报的错是终局，不跟着「恢复播放」自动消失
         errorFromStall = false
+        errorIsDecode = e.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+            e.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
         error = when (e.errorCode) {
             PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
                 context.getString(R.string.player_err_file_missing)
