@@ -1,8 +1,5 @@
 package com.eleventv.tv.ui
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -50,10 +47,19 @@ class NavFocusState {
     var focusNavTab: () -> Unit = {}
 
     /**
-     * 当前页的入口类型，由 App 换页时更新。用 mutableStateOf 是为了让读取它的组件
-     * （海报网格）在换页时重组，及时挂上/摘掉 contentEntry——否则会残留上一页的挂载。
+     * 当前页的入口类型，由 App 在组合期同步更新（B-13-4：不再放在 SideEffect 里，
+     * 避免换页首帧子组件读到上一页的值而多重组一次）。换页时 AppRoot 必然重组，
+     * 子组件在本次组合里直接读到新值，因此不需要是可观察状态。
      */
-    var contentEntryTarget by mutableStateOf(ContentEntryTarget.POSTER_FIRST)
+    var contentEntryTarget: ContentEntryTarget = ContentEntryTarget.POSTER_FIRST
+
+    /**
+     * 当前页是否显示顶部菜单（[FocusRules.hasNavBar]）。
+     *
+     * 没有菜单的页面（合集/系列详情）首行按↑不能被 `focusNavTab()` 吞掉（B-07），
+     * 由 [com.eleventv.tv.ui.components.TvPosterGrid] 据此决定是否拦截。
+     */
+    var hasNavBar: Boolean = true
 }
 
 val LocalNavFocus = staticCompositionLocalOf<NavFocusState?> { null }

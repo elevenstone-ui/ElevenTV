@@ -67,4 +67,36 @@ class ScanSnapshotTest {
     fun `file signature encodes name size and mtime`() {
         assertEquals("01.mkv:123:456", ScanSnapshot.fileSignature("01.mkv", 123L, 456L))
     }
+
+    @Test
+    fun `snapshot round-trips read nfo records`() {
+        // P-01：快照要记住「上一轮已成功读过的 .nfo」，增量回放时才能跳过网络读取；
+        // 字段没序列化进去的话每次启动都会退回全量重读。
+        val snap = ScanSnapshot(
+            version = ScanSnapshot.VERSION,
+            settingsSig = "mkv|50",
+            dirs = mapOf(
+                "s1|media|TV/Show/Season 1" to ScanSnapshot.DirSnapshot(
+                    fingerprint = "f1",
+                    files = listOf(ScanSnapshot.SnapFile("S01E01.mkv", 10L, 100L)),
+                    subDirs = emptyList(),
+                    nfoFiles = listOf(ScanSnapshot.SnapFile("S01E01.nfo", 200L, 300L)),
+                ),
+            ),
+        )
+        val encoded = json.encodeToString(ScanSnapshot.serializer(), snap)
+        val decoded = json.decodeFromString(ScanSnapshot.serializer(), encoded)
+        assertEquals(snap, decoded)
+        assertEquals(
+            listOf(ScanSnapshot.SnapFile("S01E01.nfo", 200L, 300L)),
+            decoded.dirs.values.single().nfoFiles,
+        )
+    }
+
+    @Test
+    fun `snapshot version is bumped so old snapshots without nfo records are discarded`() {
+        // 旧快照没有 nfoFiles 字段，直接沿用会被当成「没读过 NFO」或反之，
+        // 通过提升版本让旧快照整份作废一次，走全量重建。
+        assertEquals(2, ScanSnapshot.VERSION)
+    }
 }

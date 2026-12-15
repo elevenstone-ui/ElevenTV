@@ -11,7 +11,6 @@ import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +28,8 @@ import com.eleventv.tv.data.iptv.LiveChannel
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.MediaKind
+import com.eleventv.tv.data.model.PlaybackRecord
+import com.eleventv.tv.data.model.TitleSummary
 import com.eleventv.tv.data.repo.ElevenRepository
 import com.eleventv.tv.data.repo.continueFileFor
 import com.eleventv.tv.data.repo.toSummary
@@ -357,14 +358,16 @@ fun AppRoot(
     var navHasFocus by remember { mutableStateOf(false) }
 
     // 菜单 ↔ 内容 的焦点桥：下键固定落到第一张卡，上键固定回到当前页的标签。
-    // focusNavTab 每次组合刷新一次（navSelected 会随页面变），所以放在 SideEffect 里赋值。
+    // 换页时 AppRoot 必然重组，所以在组合期直接同步：子组件本次组合就能读到新值。
+    // 原来放在 SideEffect 里要等组合提交后才写回，换页首帧的子组件会读到上一页的
+    // 入口类型/菜单可见性，焦点桥多重组一次甚至落错位置（B-13-4）。
     val navFocus = remember { NavFocusState() }
-    SideEffect {
-        navFocus.focusNavTab = { navFocusIntent = navSelected }
-        // 换页时更新内容入口类型：海报网格据此挂/摘 contentEntry，
-        // 搜索页挂输入框、设置页挂首按钮，避免菜单↓被海报网格抢走或无人接。
-        navFocus.contentEntryTarget = FocusRules.contentEntryTarget(current)
-    }
+    navFocus.focusNavTab = { navFocusIntent = navSelected }
+    // 换页时更新内容入口类型：海报网格据此挂/摘 contentEntry，
+    // 搜索页挂输入框、设置页挂首按钮，避免菜单↓被海报网格抢走或无人接。
+    navFocus.contentEntryTarget = FocusRules.contentEntryTarget(current)
+    // 合集/系列详情页没有顶部菜单，首行按↑不能被 focusNavTab 吞掉（B-07）
+    navFocus.hasNavBar = showNav
 
     // 进入带顶部菜单的页面时清掉上一页残留的菜单焦点态，避免刚进页面就被当成“已在菜单”
     LaunchedEffect(current) { navHasFocus = false }
@@ -419,8 +422,12 @@ fun AppRoot(
         }
     }
 
-    // 首页行由「媒体库 + 播放记录」计算，任一变化都要重算
-    val homeRows = remember(library, playback) { repo.homeRows() }
+    // 首页行由「媒体库 + 播放记录」计算。key 只保留属于媒体库的播放记录：
+    // 播放器写进度时，已删除条目或外部来源的记录变动不会让首页整表重算。
+    val homePlayback = remember(library, playback) {
+        playback.filter { repo.entry(it.entryId) != null }
+    }
+    val homeRows = remember(library, homePlayback) { repo.homeRows() }
 
     /**
      * 首页的主视觉与「最近添加」。
@@ -448,41 +455,29 @@ fun AppRoot(
      * 状态留在这里，用户从设置页或详情页回来时能落回原处（规范 7.3）。
      */
     val homeRowScroll = remember { RowScrollMemory() }
-    val browseItems = remember(library, playback, current) {
-        (current as? Screen.Browse)?.let { screen ->
-            repo.titlesOf(screen.kind).map { entry ->
-                entry.toSummary(playbackByEntry[entry.id])
-            }
-        }.orEmpty()
+    val browseEntries = remember(library, current) {
+        (current as? Screen.Browse)?.let { screen -> repo.titlesOf(screen.kind) }.orEmpty()
     }
+    val browseItems = rememberSummaries(browseEntries, playbackByEntry)
 
     // 同标签海报墙：电影与剧集分开算，页面里再用标签切换
     val collection = current as? Screen.Collection
-    val collectionMovies = remember(library, playback, collection) {
-        collection?.let { filter ->
-            repo.titlesOfCollection(filter, moviesOnly = true).map { entry ->
-                entry.toSummary(playbackByEntry[entry.id])
-            }
-        }.orEmpty()
+    val collectionMovieEntries = remember(library, collection) {
+        collection?.let { filter -> repo.titlesOfCollection(filter, moviesOnly = true) }.orEmpty()
     }
-    val collectionSeries = remember(library, playback, collection) {
-        collection?.let { filter ->
-            repo.titlesOfCollection(filter, moviesOnly = false).map { entry ->
-                entry.toSummary(playbackByEntry[entry.id])
-            }
-        }.orEmpty()
+    val collectionMovies = rememberSummaries(collectionMovieEntries, playbackByEntry)
+    val collectionSeriesEntries = remember(library, collection) {
+        collection?.let { filter -> repo.titlesOfCollection(filter, moviesOnly = false) }.orEmpty()
     }
+    val collectionSeries = rememberSummaries(collectionSeriesEntries, playbackByEntry)
 
     // 系列分类页：系列入口列表 + 当前打开的某系列下的全部电影
     val franchiseList = remember(library) { repo.franchises() }
     val franchiseDetail = current as? Screen.FranchiseDetail
-    val franchiseDetailItems = remember(library, playback, franchiseDetail) {
-        franchiseDetail?.let { screen ->
-            repo.titlesOfFranchise(screen.name).map { entry ->
-                entry.toSummary(playbackByEntry[entry.id])
-            }
-        }.orEmpty()
+    val franchiseEntries = remember(library, franchiseDetail) {
+        franchiseDetail?.let { screen -> repo.titlesOfFranchise(screen.name) }.orEmpty()
     }
+    val franchiseDetailItems = rememberSummaries(franchiseEntries, playbackByEntry)
 
     // 界面语言：把当前语言对应的 Resources 挂在树根。
     //
@@ -582,15 +577,14 @@ fun AppRoot(
                         },
                         // 「继续播放」行不进详情页，按续播口径（上次那集）直接起播
                         onPlayContinue = { summary ->
-                            val entry = library.entries.firstOrNull { it.id == summary.id } ?: return@HomeScreen
-                            val file = entry.continueFileFor(
-                                playback.firstOrNull { it.entryId == entry.id },
-                            ) ?: return@HomeScreen
+                            val entry = repo.entry(summary.id) ?: return@HomeScreen
+                            val file = entry.continueFileFor(playbackByEntry[entry.id])
+                                ?: return@HomeScreen
                             onPlayFile(entry, file)
                         },
                         // 主视觉播放沿用同一条续播口径，避免「主视觉从头播、继续观看行接着播」
                         onPlayHero = { id ->
-                            val entry = library.entries.firstOrNull { it.id == id }
+                            val entry = repo.entry(id)
                             val file = entry?.continueFileFor(playbackByEntry[id])
                             if (entry != null && file != null) onPlayFile(entry, file)
                         },
@@ -628,10 +622,10 @@ fun AppRoot(
                     // 把剧照糊成一片。这里直接套一层深色主题，进页面时整棵树重建一次。
                     is Screen.Detail -> ElevenTheme(dark = true) {
                         // 详情页要用服务器名填「媒体来源」那一行，先把实体取出来算一次
-                        val detailEntry = library.entries.firstOrNull { it.id == current.entryId }
+                        val detailEntry = repo.entry(current.entryId)
                         DetailScreen(
                             entry = detailEntry,
-                            record = playback.firstOrNull { it.entryId == current.entryId },
+                            record = playbackByEntry[current.entryId],
                             // 条目里的文件属于哪台服务器：取第一个文件的 serverId 反查名字。
                             // 找不到就传 null，面板那一行直接不出现，不写「未知来源」
                             serverName = detailEntry?.files?.firstOrNull()?.serverId
@@ -640,12 +634,12 @@ fun AppRoot(
                             onPlay = { entry, file -> onPlayFile(entry, file) },
                             onRematch = { openRematch(current.entryId) },
                             onOpenGenre = { genre ->
-                                val source = library.entries.firstOrNull { it.id == current.entryId }
+                                val source = repo.entry(current.entryId)
                                 collectionGroupMovies = source?.kind == MediaKind.MOVIE
                                 go(Screen.Collection(label = genre, genre = genre))
                             },
                             onOpenCast = { name ->
-                                val source = library.entries.firstOrNull { it.id == current.entryId }
+                                val source = repo.entry(current.entryId)
                                 collectionGroupMovies = source?.kind == MediaKind.MOVIE
                                 go(Screen.Collection(label = name, person = name))
                             },
@@ -817,7 +811,7 @@ fun AppRoot(
         }
 
         rematchFor?.let { rematchTarget ->
-            val rematchEntry = library.entries.firstOrNull { it.id == rematchTarget.entryId }
+            val rematchEntry = repo.entry(rematchTarget.entryId)
             if (rematchEntry != null) {
                 RematchDialog(
                     entry = rematchEntry,
@@ -848,6 +842,24 @@ private fun ElevenRepository.titlesOfCollection(
     filter.person?.let { return titlesOfCast(it, moviesOnly) }
     filter.genre?.let { return titlesOfGenre(it, moviesOnly) }
     return emptyList()
+}
+
+/**
+ * 把「条目列表 + 播放记录索引」映射成页面用的 [TitleSummary] 列表。
+ *
+ * `remember` 的 key 只取本页条目对应的播放记录：播放中每 15 秒写一次进度时，
+ * 其他条目的记录变了这串内容也不变（列表按值比较），remember 命中、不重算整页摘要。
+ */
+@Composable
+private fun rememberSummaries(
+    entries: List<LibraryEntry>,
+    playbackByEntry: Map<String, PlaybackRecord>,
+): List<TitleSummary> {
+    val records = entries.mapNotNull { playbackByEntry[it.id] }
+    return remember(entries, records) {
+        val byId = records.associateBy { it.entryId }
+        entries.map { entry -> entry.toSummary(byId[entry.id]) }
+    }
 }
 
 // 注：这里原来有个 Context.findActivity()，只为「切语言时 recreate()」服务。

@@ -100,6 +100,7 @@ fun StorageSettings(
                     ServerBlock(
                         server = server,
                         testing = testingServerId == server.id,
+                        focus = focus,
                         onTest = {
                             scope.launch {
                                 testingServerId = server.id
@@ -170,8 +171,9 @@ fun StorageSettings(
         }
     }
 
-    // settings 变化（启用/停用、保存服务器）后焦点重建，还给刚点的控件
-    RestoreFocusOnSettingsChange(focus, settings)
+    // 服务器列表变化（启用/停用、保存、删除）后焦点重建，还给刚点的控件。
+    // 监听 servers 而不是 settings：saveServer/deleteServer 不改 settings（B-10）。
+    RestoreFocusOnSettingsChange(focus, servers)
     RestoreFocusOnDialogClose(focus, editorOpen || deleting != null || message != null)
 
     if (editorOpen) {

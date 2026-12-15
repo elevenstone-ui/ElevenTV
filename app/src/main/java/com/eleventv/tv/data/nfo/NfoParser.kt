@@ -53,21 +53,32 @@ sealed interface ParsedNfo {
 object NfoParser {
 
     private const val MAX_CAST = 12
+    private val DIGITS = Regex("""\d+""")
+    private val YEAR = Regex("""(?:19|20)\d{2}""")
+
+    /**
+     * 解析工厂按线程复用：每次 `newInstance` 都要重新加载并校验工厂，
+     * 扫描时一次要读几百个 NFO，这笔开销会明显拖慢导入。
+     * `DocumentBuilder` 本身不是线程安全的，所以每个线程各持一份、每次新建 builder。
+     */
+    private val factory: ThreadLocal<DocumentBuilderFactory> = ThreadLocal.withInitial {
+        DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = false
+            // 禁止 DTD / 外部实体，避免恶意 NFO 触发 XXE
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            runCatching { isXIncludeAware = false }
+            runCatching { isExpandEntityReferences = false }
+        }
+    }
 
     fun parse(xml: String): ParsedNfo {
         val text = xml.trim().removePrefix("\uFEFF")
         if (text.isEmpty()) return ParsedNfo.Unknown
         val doc = runCatching {
-            val factory = DocumentBuilderFactory.newInstance().apply {
-                isNamespaceAware = false
-                // 禁止 DTD / 外部实体，避免恶意 NFO 触发 XXE
-                runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
-                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
-                runCatching { isXIncludeAware = false }
-                runCatching { isExpandEntityReferences = false }
-            }
-            factory.newDocumentBuilder().parse(ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)))
+            factory.get().newDocumentBuilder()
+                .parse(ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)))
         }.getOrNull() ?: return ParsedNfo.Unknown
         val root = doc.documentElement ?: return ParsedNfo.Unknown
         return when (root.tagName.lowercase(Locale.ROOT)) {
@@ -81,7 +92,7 @@ object NfoParser {
     private fun metaOf(root: Element): NfoMeta {
         val rating = parseRating(root)
         val runtime = root.textOf("runtime")?.let { raw ->
-            Regex("""\d+""").find(raw)?.value?.toIntOrNull()
+            DIGITS.find(raw)?.value?.toIntOrNull()
         }?.takeIf { it > 0 }
         val cast = root.childElements("actor").mapNotNull { actor ->
             val name = actor.textOf("name") ?: return@mapNotNull null
@@ -162,7 +173,7 @@ object NfoParser {
     }
 
     private fun firstYear(date: String?): Int? =
-        date?.let { Regex("""(?:19|20)\d{2}""").find(it)?.value?.toIntOrNull() }
+        date?.let { YEAR.find(it)?.value?.toIntOrNull() }
 
     private fun Element.uniqueId(type: String): String? =
         childElements("uniqueid")

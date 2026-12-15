@@ -101,7 +101,10 @@ class Scraper(private val settings: AppSettings) {
                     TmdbSource.detailOutcome(hit, entry.kind, settings, seasons)
                 }.getOrNull() ?: TmdbSource.DetailOutcome(null, text(TextId.TMDB_REQUEST_ERROR))
                 if (detail.result != null) {
-                    return applyResult(entry, enrich(entry, detail.result, query))
+                    return applyResult(
+                        entry,
+                        enrich(entry, detail.result, query, isMovie = hit.mediaType == "movie"),
+                    )
                 }
                 // 把数据源记录的原因带上（429 / 401 / 连不上 / 解析失败）。
                 // 只写片名的话，清单里 71 条全是「详情拉取失败」，仍然分不出
@@ -167,12 +170,15 @@ class Scraper(private val settings: AppSettings) {
             entry.seasons.ifEmpty { listOf(1) }
         }
         val query = searchQueries(entry).firstOrNull() ?: entry.rawTitle
+        val isMovieHit = hit.mediaType == "movie"
         val detail = runCatchingCancellable {
-            TmdbSource.detail(hit, entry.kind, settings, seasons)
+            TmdbSource.detail(hit, if (isMovieHit) MediaKind.MOVIE else MediaKind.SERIES, settings, seasons)
         }.getOrNull()
 
         val result = if (detail != null) {
-            enrich(entry, detail, query)
+            // Fanart 端点按**候选的媒体类型**选，不按条目 kind（B-13-3）：
+            // 跨类型纠正匹配时（条目被解析成电影、用户手挑了剧集候选）端点不能错配
+            enrich(entry, detail, query, isMovie = isMovieHit)
         } else {
             // 详情拉不下来（下架 / 429 / 抖动）：用搜索结果自带的字段兜底，
             // 宁可少字段也不要让用户手选的正确条目丢成空白
@@ -340,7 +346,7 @@ class Scraper(private val settings: AppSettings) {
             .replace(YEAR_TOKEN, " ")
             .replace(SEASON_TOKEN, " ")
             .replace(SOURCE_TAG, " ")
-            .replace(Regex("""\s+"""), " ")
+            .replace(WHITESPACE_RUN, " ")
             .trim(' ', '-', '.', '_', '·')
 
     /** 标题里是否含 CJK 汉字（用于判断「当前标题是英文，需要补中文」）。 */
@@ -348,7 +354,13 @@ class Scraper(private val settings: AppSettings) {
         this != null && any { it in '\u4e00'..'\u9fff' }
 
     /** 详情拿到后补齐中文标题/简介与背景图。两个补充源互不依赖，并行发起。 */
-    private suspend fun enrich(entry: LibraryEntry, detail: ScrapeResult, query: String): ScrapeResult =
+    private suspend fun enrich(
+        entry: LibraryEntry,
+        detail: ScrapeResult,
+        query: String,
+        /** 候选的媒体类型是否为电影；Fanart 的端点按它选，不能用 entry.kind 顶替（B-13-3） */
+        isMovie: Boolean = entry.kind == MediaKind.MOVIE,
+    ): ScrapeResult =
         coroutineScope {
             var result = detail
 
@@ -389,7 +401,7 @@ class Scraper(private val settings: AppSettings) {
                 result.tmdbId?.let { id ->
                     async(Dispatchers.IO) {
                         runCatchingCancellable {
-                            FanartSource.backdrop(id, entry.kind == MediaKind.MOVIE, key)
+                            FanartSource.backdrop(id, isMovie, key)
                         }.getOrNull()
                     }
                 }
@@ -537,6 +549,9 @@ class Scraper(private val settings: AppSettings) {
 
         /** 方括号里的单个分段（不跨括号）：`[Kimetsu no Yaiba]` 取 `Kimetsu no Yaiba` */
         private val BRACKET_SEG = Regex("""[（(\[【][^（）(\)\]】]+[）)\]】]""")
+
+        /** 连续空白（P-05-2：提为常量，避免每次 cleanQuery 重复编译） */
+        private val WHITESPACE_RUN = Regex("""\s+""")
     }
 }
 

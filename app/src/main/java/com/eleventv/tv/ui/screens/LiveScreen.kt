@@ -137,8 +137,13 @@ fun LiveScreen(
 
     // **不把焦点放进 key**：旧实现每按一次方向键就对全部频道重过滤并生成新 List
     // 交给 LazyColumn，world 源上万台时按键明显发滞。这里只依赖源数据与探测结果。
-    val aliveChannels = remember(channels, probe, isFavoritesTab) {
-        if (isFavoritesTab) channels else channels.filter { probe[it.id] != false }
+    //
+    // 依赖只收「明确没信号」的 id 集合：探测每写一条（哪怕只是新探到可用台）都会换新 Map，
+    // 直接拿 probe 当 key 会让整张列表每批结果都白重建一次。集合本身按值比较，
+    // 没有新增死链时内容相等，remember 命中、列表实例不变。
+    val deadIds = remember(probe) { probe.filterValues { alive -> !alive }.keys }
+    val aliveChannels = remember(channels, deadIds, isFavoritesTab) {
+        if (isFavoritesTab) channels else channels.filter { it.id !in deadIds }
     }
 
     // 焦点所在那一行即使探到没信号也先留着：列表项在焦点脚下消失会让 Compose
@@ -146,7 +151,7 @@ fun LiveScreen(
     //
     // 插回原位而不是重算整表：常态下 `any` 命中直接返回同一实例，LazyColumn 零 diff；
     // 只有焦点行真的被探死时才构造一次新列表，插入位置按它在全集中的原始次序推出来。
-    val shownChannels = remember(channels, aliveChannels, focusedChannelId) {
+    val shownChannels = remember(channels, aliveChannels, deadIds, focusedChannelId) {
         val id = focusedChannelId
         if (id == null || aliveChannels.any { it.id == id }) {
             aliveChannels
@@ -156,14 +161,14 @@ fun LiveScreen(
                 aliveChannels
             } else {
                 var insertAt = 0
-                for (i in 0 until original) if (probe[channels[i].id] != false) insertAt++
+                for (i in 0 until original) if (channels[i].id !in deadIds) insertAt++
                 aliveChannels.toMutableList().apply { add(insertAt, channels[original]) }
             }
         }
     }
     val hiddenByProbe = channels.size - aliveChannels.size
     val probedCount = remember(channels, probe) {
-        if (channels.isEmpty()) 0 else channels.count { probe.containsKey(it.id) }
+        if (channels.isEmpty()) 0 else probe.size
     }
 
     // 台名筛选：打几个字就把上千台收窄到几个（匹配台名 / 分组 / 语言，忽略大小写）。

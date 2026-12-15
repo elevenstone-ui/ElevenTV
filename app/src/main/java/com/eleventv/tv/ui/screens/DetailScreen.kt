@@ -141,7 +141,10 @@ fun DetailScreen(
 
     // 同一集可能有两份文件（同一台 NAS 的 SMB 与 WebDAV 条目都启用时各扫了一遍，
     // 合并后一个条目里同集重复）。按集号去重，否则选集列表里每集会显示两次。
-    val episodes = entry.filesOfSeason(season).distinctBy { it.episodeNumber }
+    // 文件表可能上百条，按条目/季/文件表缓存，别每次重组都重算一遍。
+    val episodes = remember(entry.id, season, entry.files) {
+        entry.filesOfSeason(season).distinctBy { it.episodeNumber }
+    }
     val primary = entry.primaryFile
     val playLabel = stringResource(R.string.common_play)
     val resumeLabel = when {

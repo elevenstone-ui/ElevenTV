@@ -368,23 +368,22 @@ object TmdbSource {
         // 1) 带年份精确搜索：命中则最准（电影尤其如此）
         if (year != null) {
             // 「连不上 / 401 / 429」不是「没搜到」，继续退化只会把同一个超时再等两遍。
-            // 判据用 searchOnce 是否返回 null（= 本次请求本身失败），不再读全局
-            // lastErrorText：那是进程级共享字段，3 个并发协程里别的条目一次成功就把它
-            // 清空，反过来也可能拿别人的旧错误误判。
+            // 判据用 searchOnce 返回的本次结果（hits == null 即请求本身失败），不再读全局
+            // lastErrorText：那是进程级共享字段，并发下可能取到别的协程的错误（B-13-3）。
             val exact = searchOnce(query, year, wantedMovie, settings)
-                ?: return failed(lastErrorText)
-            if (exact.isNotEmpty()) return SearchOutcome(exact, false, null)
+            val exactHits = exact.hits ?: return failed(exact.error)
+            if (exactHits.isNotEmpty()) return SearchOutcome(exactHits, false, null)
         }
 
         // 2) 去掉年份重搜：这一步救回绝大多数剧集
         val loose = searchOnce(query, null, wantedMovie, settings)
-            ?: return failed(lastErrorText)
-        if (loose.isNotEmpty()) return SearchOutcome(loose, false, null)
+        val looseHits = loose.hits ?: return failed(loose.error)
+        if (looseHits.isNotEmpty()) return SearchOutcome(looseHits, false, null)
 
         // 3) 换端点：电影放进剧集库、剧集被当成电影都属于常见误判
         val swapped = searchOnce(query, null, !wantedMovie, settings)
-            ?: return failed(lastErrorText)
-        return SearchOutcome(swapped.filter { it.strongMatch(query) }, false, null)
+        val swappedHits = swapped.hits ?: return failed(swapped.error)
+        return SearchOutcome(swappedHits.filter { it.strongMatch(query) }, false, null)
     }
 
     private fun failed(reason: AppText?): SearchOutcome = SearchOutcome(
@@ -407,18 +406,22 @@ object TmdbSource {
     private fun String.squash(): String =
         lowercase().replace(Regex("""[\s._\-:：·'’!！?？,，]"""), "")
 
+    /** 单次搜索请求的结果：hits 为 null 表示请求本身失败，error 是**本次**失败原因 */
+    private data class SearchOnceOutcome(val hits: List<ScrapeHit>?, val error: AppText?)
+
     /**
      * 单次搜索请求；`year` 为 null 时不带年份参数。
      *
-     * @return 命中列表（可能为空 = 确实没搜到）；**null 表示请求本身失败**
-     *   （未配置凭证 / 连不上 / 401 / 429 / 5xx），调用方据此决定要不要继续退化搜索
+     * @return [SearchOnceOutcome.hits] 命中列表（可能为空 = 确实没搜到）；
+     *   **null 表示请求本身失败**（未配置凭证 / 连不上 / 401 / 429 / 5xx），
+     *   失败原因随本次结果返回，调用方据此决定要不要继续退化搜索（B-13-3）
      */
     private suspend fun searchOnce(
         query: String,
         year: Int?,
         isMovie: Boolean,
         settings: AppSettings,
-    ): List<ScrapeHit>? {
+    ): SearchOnceOutcome {
         val params = buildList {
             add("query" to query.enc())
             add("include_adult" to "false")
@@ -426,9 +429,12 @@ object TmdbSource {
                 add(if (isMovie) "year" to "$year" else "first_air_date_year" to "$year")
             }
         }
-        val body = tmdbGet(if (isMovie) "/search/movie" else "/search/tv", params, settings) ?: return null
+        val outcome = tmdbGetOutcome(if (isMovie) "/search/movie" else "/search/tv", params, settings)
+        // 全局字段仍按原样写，仅供诊断/设置页探活使用；search 本身不再读它
+        if (outcome.error != null) lastErrorText = outcome.error
+        val body = outcome.json ?: return SearchOnceOutcome(null, outcome.error)
 
-        return body.arr("results").orEmpty().mapNotNull { item ->
+        val hits = body.arr("results").orEmpty().mapNotNull { item ->
             val o = item.obj() ?: return@mapNotNull null
             ScrapeHit(
                 id = o.int("id") ?: return@mapNotNull null,
@@ -441,6 +447,7 @@ object TmdbSource {
                 popularity = o.dbl("popularity") ?: 0.0,
             )
         }.sortedByDescending { it.popularity }
+        return SearchOnceOutcome(hits, null)
     }
 
     /** 按 id 取详情；剧集会补齐季简介与单集信息。 */

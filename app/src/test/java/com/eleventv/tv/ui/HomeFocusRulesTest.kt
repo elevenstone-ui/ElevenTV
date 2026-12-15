@@ -177,4 +177,20 @@ class HomeFocusRulesTest {
         assertFalse(HomeFocusRules.returnScrollsToTop(Screen.Settings, navHasFocus = true))
         assertFalse(HomeFocusRules.returnScrollsToTop(Screen.Search, navHasFocus = true))
     }
+
+    // ---- 空库扫描完成后要不要重新落焦（B-13-2） ----
+
+    @Test
+    fun `空库扫描完成翻成非空时要重新落焦`() {
+        // 空态按钮落过焦后 focusRequested 已是 true，扫描中该按钮销毁；
+        // 库变非空这一帧若不重置，焦点就丢了
+        assertTrue(HomeFocusRules.shouldRelandAfterScan(wasEmpty = true, nowEmpty = false))
+    }
+
+    @Test
+    fun `其余三种变化都不重新落焦`() {
+        assertFalse(HomeFocusRules.shouldRelandAfterScan(wasEmpty = true, nowEmpty = true))
+        assertFalse(HomeFocusRules.shouldRelandAfterScan(wasEmpty = false, nowEmpty = false))
+        assertFalse(HomeFocusRules.shouldRelandAfterScan(wasEmpty = false, nowEmpty = true))
+    }
 }

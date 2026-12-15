@@ -9,13 +9,23 @@ import com.eleventv.tv.data.model.SmbServer
 import com.eleventv.tv.data.model.StorageProtocol
 import com.eleventv.tv.data.smb.SmbPool
 import com.eleventv.tv.data.smb.SmbStorage
+import com.eleventv.tv.data.scrape.TmdbSource
 import com.eleventv.tv.data.storage.RemoteEntry
 import com.eleventv.tv.data.storage.RemoteStorage
 import com.eleventv.tv.data.webdav.WebDavStorage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.coroutineContext
 
 /** 扫描进度 */
@@ -105,8 +115,9 @@ class Scanner(private val pool: SmbPool) {
         val enabled: Boolean,
         val prev: ScanSnapshot?,
     ) {
-        val next: MutableMap<String, ScanSnapshot.DirSnapshot> = HashMap()
-        var skippedDirs: Int = 0
+        /** 目录遍历并发进行，所有共享集合都必须是线程安全的（P-02） */
+        val next: MutableMap<String, ScanSnapshot.DirSnapshot> = ConcurrentHashMap()
+        val skippedDirs: AtomicInteger = AtomicInteger(0)
     }
 
     /**
@@ -143,6 +154,13 @@ class Scanner(private val pool: SmbPool) {
         onProgress: (ScanProgress) -> Unit = {},
         /** 上一份扫描快照；`incrementalScan` 开时命中指纹的目录跳过子树遍历 */
         snapshot: ScanSnapshot? = null,
+        /**
+         * 增量回放时是否允许复用快照里已读过的 `.nfo`（P-01）。
+         *
+         * 只有上一轮媒体库非空时才能复用：恢复备份/清空媒体库后上一轮的条目没了，
+         * 即使目录没变也必须重新读 NFO 把元数据灌回来。`clearScraped()` 会作废快照。
+         */
+        reuseNfo: Boolean = true,
     ): ScanResult = withContext(Dispatchers.IO) {
         val minBytes = settings.minFileSizeMb.toLong() * 1024 * 1024
         // 影响「哪些文件被接受」的设置签名；与快照里的不一致就强制全量
@@ -163,15 +181,17 @@ class Scanner(private val pool: SmbPool) {
             .filter { it.isNotEmpty() }
             .toSet()
         val raw = ArrayList<RawFile>()
-        val seenIds = HashSet<String>()
-        val failedDirPaths = ArrayList<String>()
+        val rawLock = Any()
+        val foundCount = AtomicInteger(0)
+        val seenIds = ConcurrentHashMap.newKeySet<String>()
+        val failedDirPaths = Collections.synchronizedList(ArrayList<String>())
         // 超深被跳过的目录单独收集：它不该阻止快照落盘，见 ScanResult.skippedDeepDirs
-        val skippedDeepPaths = ArrayList<String>()
-        val nfoByPath = HashMap<String, String>()
+        val skippedDeepPaths = Collections.synchronizedList(ArrayList<String>())
+        val nfoByPath = ConcurrentHashMap<String, String>()
         var scanned = 0
 
         for (server in servers.filter { it.enabled }) {
-            val counter = intArrayOf(0)
+            val counter = AtomicInteger(0)
             val onNfo: ((String, String) -> Unit)? = if (settings.nfoImportEnabled) {
                 { relPath, content ->
                     nfoByPath["${server.id}|${server.share}|$relPath"] = content
@@ -190,14 +210,14 @@ class Scanner(private val pool: SmbPool) {
                 val ext = entry.name.substringAfterLast('.', "").lowercase()
                 if (ext !in allowedExt) return@onFile
 
-                counter[0]++
+                val n = counter.incrementAndGet()
                 val accepted = entry.sizeBytes <= 0 || entry.sizeBytes >= minBytes
 
                 if (accepted) {
                     val id = "${server.id}|${server.share}|$relPath"
                     // 同一个文件可能被两个根目录都遍历到（比如根填了 /Video 又填了 /Video/Tv）
                     if (seenIds.add(id)) {
-                        raw += RawFile(
+                        val rf = RawFile(
                             id = id,
                             serverId = server.id,
                             share = server.share,
@@ -207,14 +227,16 @@ class Scanner(private val pool: SmbPool) {
                             modifiedAt = if (entry.modifiedAt > 0) entry.modifiedAt else entry.createdAt,
                             kindOverride = kindOverride,
                         )
+                        synchronized(rawLock) { raw += rf }
+                        foundCount.incrementAndGet()
                     }
                 }
 
-                if (counter[0] % 25 == 0) {
+                if (n % 25 == 0) {
                     onProgress(
                         ScanProgress(
-                            scanned = scanned + counter[0],
-                            found = raw.size,
+                            scanned = scanned + n,
+                            found = foundCount.get(),
                             currentPath = relPath,
                             failedDirs = failedDirPaths.size,
                             skippedDeepDirs = skippedDeepPaths.size,
@@ -223,20 +245,30 @@ class Scanner(private val pool: SmbPool) {
                 }
             }
 
+            // 每个服务器按协议限并发：WebDAV 可以放宽到 5 路（纯 HTTP，NAS 压力小），
+            // SMB 保守 3 路（同一会话多路复用）。语义与串行完全一致：所有共享集合线程安全。
+            val semaphore = Semaphore(
+                if (server.protocol == StorageProtocol.WEBDAV) SCAN_CONCURRENCY_WEBDAV
+                else SCAN_CONCURRENCY_SMB,
+            )
             val serverFailed = when (server.protocol) {
-                // SMB：连接由池管理，用完归还（不关闭）
-                StorageProtocol.SMB -> pool.with(server) { conn ->
-                    walkRoots(SmbStorage(conn), server, onFile, snap, skippedDeepPaths, onNfo)
-                }
+                // SMB：每次 list/read 通过池取用连接（用完归还，不关闭），并发遍历各走各的调用
+                StorageProtocol.SMB -> walkRoots(
+                    PooledSmbStorage(pool, server), server, onFile, snap, skippedDeepPaths, onNfo,
+                    semaphore, reuseNfo,
+                )
                 // WebDAV：一次性客户端，用完即弃——它没有需要复用的长连接
                 StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
-                    walkRoots(dav, server, onFile, snap, skippedDeepPaths, onNfo)
+                    walkRoots(
+                        dav, server, onFile, snap, skippedDeepPaths, onNfo,
+                        semaphore, reuseNfo,
+                    )
                 }
             }
             failedDirPaths += serverFailed.map { "${server.display} ${if (it.isBlank()) "/" else it}" }
 
-            scanned += counter[0]
-            onProgress(ScanProgress(scanned, raw.size, server.display, failedDirPaths.size, skippedDeepPaths.size))
+            scanned += counter.get()
+            onProgress(ScanProgress(scanned, foundCount.get(), server.display, failedDirPaths.size, skippedDeepPaths.size))
         }
 
         if (failedDirPaths.isNotEmpty()) {
@@ -249,11 +281,13 @@ class Scanner(private val pool: SmbPool) {
         // 第二遍：先把「哪些目录靠文件名里的连续数字当集号」统计出来，再解析。
         // 这一步不能省——`/剧集/Show/xxx01xxx.mkv` 这种命名，纯看一个文件
         // 无从判断 `01` 是第 1 集还是片名，于是每集都成了一条独立「电影」。
-        val numericDirs = numericEpisodeDirs(raw)
+        // 并发遍历下 raw 的收集顺序不稳定：按 id 排序后再解析，保证归并/多数票结果确定。
+        val rawFiles = synchronized(rawLock) { raw.sortedBy { it.id } }
+        val numericDirs = numericEpisodeDirs(rawFiles)
         // 每个目录里有多少视频文件：≥2 说明是「合集/导演文件夹」，目录名不能当片名
-        val videoCountByDir = raw.groupingBy { it.dirKey }.eachCount()
-        val found = ArrayList<Found>(raw.size)
-        for (r in raw) {
+        val videoCountByDir = rawFiles.groupingBy { it.dirKey }.eachCount()
+        val found = ArrayList<Found>(rawFiles.size)
+        for (r in rawFiles) {
             coroutineContext.ensureActive()
             val episodeFromDir = numericDirs[r.dirKey]?.get(r.id)
             val parsed = FilenameParser.parse(
@@ -290,7 +324,7 @@ class Scanner(private val pool: SmbPool) {
             skippedDeepDirs = skippedDeepPaths.size,
             skippedDeepDirPaths = skippedDeepPaths,
             newSnapshot = ScanSnapshot(settingsSig = settingsSig, dirs = snap.next),
-            skippedDirs = snap.skippedDirs,
+            skippedDirs = snap.skippedDirs.get(),
             nfoByPath = nfoByPath,
         )
     }
@@ -303,7 +337,7 @@ class Scanner(private val pool: SmbPool) {
      *
      * @return 读取失败的目录路径清单（裸相对路径，含递归下去的；空清单 = 全部读通）
      */
-    private fun walkRoots(
+    private suspend fun walkRoots(
         storage: RemoteStorage,
         server: SmbServer,
         onFile: (RemoteEntry, String, MediaKind?) -> Unit,
@@ -312,18 +346,22 @@ class Scanner(private val pool: SmbPool) {
         skippedDeep: MutableList<String> = ArrayList(),
         /** NFO 收集回调（相对路径, 文本）；null 表示未开启 NFO 导入 */
         onNfo: ((String, String) -> Unit)? = null,
+        /** 并发限流器（同一服务器的所有目录共享） */
+        semaphore: Semaphore? = null,
+        reuseNfo: Boolean = true,
     ): List<String> {
         val dirKeyPrefix = "${server.id}|${server.share}"
         val failed = ArrayList<String>()
         for (root in server.roots) {
             // visited 按根独立：两个根存在包含关系时（/Video 与 /Video/Tv），后一个根仍要
             // 按自己的 kindOverride 走一遍，否则类型覆写会丢。防环只针对「单个根内部的目录自引用」。
-            val visited = HashSet<String>()
+            val visited: MutableSet<String> = ConcurrentHashMap.newKeySet()
             val rootOnFile: (RemoteEntry, String) -> Unit = { entry, relPath ->
                 onFile(entry, relPath, root.kind)
             }
             failed += walk(
                 storage, root.path, 0, visited, rootOnFile, snap, dirKeyPrefix, skippedDeep, onNfo,
+                semaphore, reuseNfo,
             )
         }
         return failed
@@ -334,7 +372,7 @@ class Scanner(private val pool: SmbPool) {
      *
      * @return 读取失败的目录路径清单（含递归下去的；空清单 = 全部读通）
      */
-    private fun walk(
+    private suspend fun walk(
         storage: RemoteStorage,
         path: String,
         depth: Int,
@@ -344,6 +382,8 @@ class Scanner(private val pool: SmbPool) {
         dirKeyPrefix: String = "",
         skippedDeep: MutableList<String> = ArrayList(),
         onNfo: ((String, String) -> Unit)? = null,
+        semaphore: Semaphore? = null,
+        reuseNfo: Boolean = true,
     ): List<String> {
         if (depth > MAX_DEPTH) {
             // 超深目录必须让用户知道：返回空清单会让「零结果保护」和「失败目录增量合并」
@@ -366,136 +406,163 @@ class Scanner(private val pool: SmbPool) {
             Log.w(TAG, "检测到重复目录路径，已跳过：$path")
             return emptyList()
         }
-        val items = runCatching { storage.list(path) }.getOrElse { e ->
+        val items = try {
+            if (semaphore == null) storage.list(path) else semaphore.withPermit { storage.list(path) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Log.w(TAG, "跳过目录 $path：${e.message}")
             return listOf(path)
         }
 
-        // 过滤掉跳过的目录/隐藏文件，只保留有效项（与旧行为一致）
-        val visible = items.filter {
-            !it.name.startsWith(".") &&
-            !it.name.startsWith("@") &&
-            it.name.lowercase() !in SKIP_DIRS
+        // 单次遍历完成「过滤隐藏项 + 拆出文件签名 / 子目录 name·mtime」（P-05-4）：
+        // 大目录下少 3 次临时集合分配。
+        val visible = ArrayList<RemoteEntry>(items.size)
+        val fileSigs = ArrayList<String>(items.size)
+        val subDirMtimes = ArrayList<Pair<String, Long>>()
+        for (it in items) {
+            if (it.name.startsWith(".") || it.name.startsWith("@") || it.name.lowercase() in SKIP_DIRS) {
+                continue
+            }
+            visible += it
+            if (it.isDirectory) {
+                subDirMtimes += it.name to it.modifiedAt
+            } else {
+                fileSigs += ScanSnapshot.fileSignature(it.name, it.sizeBytes, it.modifiedAt)
+            }
         }
-
-        // 当前层的指纹素材：可直接接受的视频文件 + 子目录 name/mtime
-        val fileSigs = visible.filter { !it.isDirectory }
-            .map { ScanSnapshot.fileSignature(it.name, it.sizeBytes, it.modifiedAt) }
-        val subDirMtimes = visible.filter { it.isDirectory }
-            .map { it.name to it.modifiedAt }
         val curFp = ScanSnapshot.fingerprint(fileSigs, subDirMtimes)
 
         val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
 
-        // 增量模式：指纹命中（本目录直接内容 + 所有子目录的 name/mtime 都没变）
-        // 且子目录 mtime 都可用（>0，能证明「内部没动」）→ 整棵子树原样回放，一层都不再 list。
-        // 这是「库里没加新片时近零网络」的核心路径。
-        if (snap != null) {
-            if (snap.enabled) {
-                val prev = snap.prev
-                val prevDir = prev?.dirs?.get(dirKey)
-                // 指纹相等（本目录直接内容没变）+ 整棵子树都可靠（每层子目录 mtime 都可信、
-                // 且都还在快照里）→ 回放整棵子树，一层都不 list。
-                if (prev != null && prevDir != null && prevDir.fingerprint == curFp &&
-                    subtreeReplayable(prev, dirKeyPrefix, path)) {
-                    snap.skippedDirs++
-                    replaySubtree(snap, dirKeyPrefix, path, onFile, storage, onNfo)
-                    return emptyList()
-                }
+        // 增量模式：指纹命中（本目录直接内容 + 所有直接子目录的 name/mtime 都没变）
+        // 且直接子目录都是叶子（没有更深一层子目录）→ 整棵子树原样回放，一层都不再 list。
+        // 只有叶子层能这样跳：目录 mtime 不向祖父传播，存在孙目录时必须继续向下 list 一层，
+        // 否则往 Season 1 里新加一集时，上层目录指纹不变会整棵回放、永远发现不了新集（B-06）。
+        if (snap != null && snap.enabled) {
+            val prev = snap.prev
+            val prevDir = prev?.dirs?.get(dirKey)
+            if (prev != null && prevDir != null && prevDir.fingerprint == curFp &&
+                subtreeReplayable(prev, dirKeyPrefix, path)) {
+                snap.skippedDirs.incrementAndGet()
+                replaySubtree(snap, dirKeyPrefix, path, onFile, storage, onNfo, reuseNfo)
+                return emptyList()
             }
-            // 未命中 / 增量不可用（首次扫描）→ 全量走，并把当前目录写进新快照供下次比对
-            snap.next[dirKey] = ScanSnapshot.DirSnapshot(
-                fingerprint = curFp,
-                files = visible.filter { !it.isDirectory }.map {
-                    ScanSnapshot.SnapFile(it.name, it.sizeBytes, it.modifiedAt)
-                },
-                subDirs = visible.filter { it.isDirectory }.map {
-                    ScanSnapshot.SnapDir(it.name, it.modifiedAt)
-                },
-            )
         }
 
         val failed = ArrayList<String>()
-        for (item in visible) {
+        val nfoFiles = ArrayList<ScanSnapshot.SnapFile>()
+        val children = visible.filter { it.isDirectory }
+        val files = visible.filter { !it.isDirectory }
+
+        for (item in files) {
             val child = if (path.isBlank()) item.name else "$path/${item.name}"
-            if (item.isDirectory) {
-                failed += walk(
-                    storage, child, depth + 1, visited, onFile, snap, dirKeyPrefix, skippedDeep, onNfo,
-                )
-            } else {
-                onFile(item, child)
-                readNfo(storage, item, child, onNfo)
+            onFile(item, child)
+            if (onNfo != null && item.name.endsWith(".nfo", ignoreCase = true) &&
+                readNfo(storage, item, child, onNfo, semaphore)) {
+                nfoFiles += ScanSnapshot.SnapFile(item.name, item.sizeBytes, item.modifiedAt)
             }
+        }
+
+        if (children.isNotEmpty()) {
+            // 子目录并行遍历，限流由共享的 semaphore 控制（P-02）；返回后合并失败清单。
+            coroutineScope {
+                children.map { item ->
+                    async {
+                        val child = if (path.isBlank()) item.name else "$path/${item.name}"
+                        walk(
+                            storage, child, depth + 1, visited, onFile, snap, dirKeyPrefix,
+                            skippedDeep, onNfo, semaphore, reuseNfo,
+                        )
+                    }
+                }.awaitAll().forEach { failed += it }
+            }
+        }
+
+        // 新快照在遍历结束后再写：nfoFiles 只记录「读取成功」的 .nfo，失败的下一轮会重试。
+        // 并发下 next 是 ConcurrentHashMap，各目录写各自的 dirKey，不冲突。
+        if (snap != null) {
+            snap.next[dirKey] = ScanSnapshot.DirSnapshot(
+                fingerprint = curFp,
+                files = files.map { ScanSnapshot.SnapFile(it.name, it.sizeBytes, it.modifiedAt) },
+                subDirs = children.map { ScanSnapshot.SnapDir(it.name, it.modifiedAt) },
+                nfoFiles = nfoFiles,
+            )
         }
         return failed
     }
 
-    /** 读一个 `.nfo` 小文件；失败只记日志，绝不拖垮扫描 */
-    private fun readNfo(
+    /** 读一个 `.nfo` 小文件；失败只记日志，绝不拖垮扫描。@return 是否成功读到并回调 */
+    private suspend fun readNfo(
         storage: RemoteStorage,
         item: RemoteEntry,
         relPath: String,
         onNfo: ((String, String) -> Unit)?,
-    ) {
-        if (onNfo == null) return
-        if (!item.name.endsWith(".nfo", ignoreCase = true)) return
+        semaphore: Semaphore? = null,
+    ): Boolean {
+        if (onNfo == null) return false
+        if (!item.name.endsWith(".nfo", ignoreCase = true)) return false
         if (item.sizeBytes > RemoteStorage.DEFAULT_READ_MAX_BYTES) {
             Log.w(TAG, "NFO 过大，已跳过：$relPath（${item.sizeBytes} 字节）")
-            return
+            return false
         }
-        val bytes = runCatching { storage.read(relPath) }.getOrElse { e ->
+        val bytes = try {
+            if (semaphore == null) storage.read(relPath) else semaphore.withPermit { storage.read(relPath) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Log.w(TAG, "读取 NFO 失败 $relPath：${e.message}")
-            return
+            return false
         }
         onNfo(relPath, bytes.toString(Charsets.UTF_8))
+        return true
     }
 
     /**
-     * 判断 [prev] 里以 [path] 为根的整棵子树是否「全程可回放」：
-     * 每个目录的每个子目录 mtime 都必须 > 0。
+     * 判断 [prev] 里以 [path] 为根的整棵子树是否「全程可回放」。
      *
-     * 之所以要 DFS 到叶子：某目录的子目录 mtime==0（服务器不给目录 mtime）时，
-     * 无法凭父目录指纹判断「它内部有没有变」，只能对该子树照旧全量 list，
-     * 否则会漏扫新片。任一层出现 mtime==0，整棵子树都不走回放（安全优先于省）。
-     * 纯内存遍历 [prev]，不发网络请求。
+     * 只有当所有直接子目录本身都是叶子（没有更深一层子目录）时，才能凭本目录指纹
+     * （含子目录 name/mtime）断定整棵子树未变：目录 mtime 只在增删直接子项时更新，
+     * 不会向祖父传播。只要存在孙目录，往更深层加文件不会改变上层目录的 mtime，
+     * 必须继续向下 list 一层才能发现（B-06）。
+     *
+     * 另外每个子目录 mtime 必须 > 0：服务器不给目录 mtime 时无法判断内部是否变化，
+     * 只能对该子树照旧全量 list。纯内存遍历 [prev]，不发网络请求。
      */
-    private fun subtreeReplayable(prev: ScanSnapshot, dirKeyPrefix: String, path: String): Boolean {
-        val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
-        val cur = prev.dirs[dirKey] ?: return false
-        for (sd in cur.subDirs) {
-            if (sd.mtime <= 0) return false
-            val childPath = if (path.isBlank()) sd.name else "$path/${sd.name}"
-            if (!subtreeReplayable(prev, dirKeyPrefix, childPath)) return false
-        }
-        return true
-    }
+    private fun subtreeReplayable(prev: ScanSnapshot, dirKeyPrefix: String, path: String): Boolean =
+        subtreeReplayableInSnapshot(prev, dirKeyPrefix, path)
 
     /**
      * 从 [snap.prev] 快照递归回放整棵子树：把快照里记下的文件逐个回放进 [onFile]，
      * 再对每个子目录递归回放，**全程不发起任何 `list` 请求**。
      * 同时把整棵子树的目录原样搬进 [snap].next，保证下一轮仍能比对、优化可持续。
      *
-     * 只在 [walk] 的指纹命中分支调用——此时已证明本目录及所有子目录的 name/mtime 都没变，
-     * 内部文件必然也没变，回放等价于重新扫一遍。这是「库里没加新片时近零网络」的实现。
+     * 只在 [walk] 的指纹命中分支调用——此时已证明本目录及所有直接子目录的 name/mtime 都没变，
+     * 且直接子目录都是叶子，内部文件必然也没变，回放等价于重新扫一遍。
+     *
+     * NFO 复用（P-01）：指纹已覆盖本目录所有直接文件（含 `.nfo`）的 size/mtime，命中即
+     * 说明 NFO 没变；若该 NFO 已在上一轮成功读过（记在 [ScanSnapshot.DirSnapshot.nfoFiles]），
+     * 且上一轮媒体库非空（[reuseNfo]），就不再发起网络读取，由上层 `inheritScrape` 继承
+     * 上一轮的 NFO 元数据。未记录过的（首次开启 NFO 导入）照旧读取并补记进新快照。
      *
      * @param snap  共享的 [SnapshotState]，prev 是上一份快照，next 是本轮要落盘的新快照
      * @param dirKeyPrefix `${serverId}|${share}`，与 [walk] 拼 dirKey 的前缀一致
      * @param path 当前目录相对路径（空串 = 共享根）
      * @param onFile 与 [walk] 同源的回调（已绑定本根的 kindOverride），保证回放与实扫归类一致
      */
-    private fun replaySubtree(
+    private suspend fun replaySubtree(
         snap: SnapshotState,
         dirKeyPrefix: String,
         path: String,
         onFile: (RemoteEntry, String) -> Unit,
         storage: RemoteStorage? = null,
         onNfo: ((String, String) -> Unit)? = null,
+        reuseNfo: Boolean = true,
     ) {
         val prev = snap.prev ?: return
         val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
         val snapDir = prev.dirs[dirKey] ?: return
-        // 搬到 next，下一轮也能命中
-        snap.next[dirKey] = snapDir
+        var updatedNfo: ArrayList<ScanSnapshot.SnapFile>? = null
         for (f in snapDir.files) {
             val child = if (path.isBlank()) f.name else "$path/${f.name}"
             val entry = RemoteEntry(
@@ -505,9 +572,20 @@ class Scanner(private val pool: SmbPool) {
                 modifiedAt = f.modifiedAt,
             )
             onFile(entry, child)
-            // 增量回放不重新列目录，但 NFO 内容不在快照里：仍需按需读一次
-            if (storage != null) readNfo(storage, entry, child, onNfo)
+            if (storage != null && onNfo != null && f.name.endsWith(".nfo", ignoreCase = true)) {
+                val alreadyRead = reuseNfo && snapDir.nfoFiles.any {
+                    it.name == f.name && it.sizeBytes == f.sizeBytes && it.modifiedAt == f.modifiedAt
+                }
+                if (!alreadyRead && readNfo(storage, entry, child, onNfo)) {
+                    val list = updatedNfo
+                        ?: ArrayList<ScanSnapshot.SnapFile>(snapDir.nfoFiles.size + 1).also { updatedNfo = it }
+                    list += ScanSnapshot.SnapFile(f.name, f.sizeBytes, f.modifiedAt)
+                }
+            }
         }
+        // 搬到 next，下一轮也能命中；本轮补读成功的 NFO 一并记上
+        val mergedNfo = updatedNfo
+        snap.next[dirKey] = if (mergedNfo != null) snapDir.copy(nfoFiles = mergedNfo) else snapDir
         for (sd in snapDir.subDirs) {
             replaySubtree(
                 snap,
@@ -516,6 +594,7 @@ class Scanner(private val pool: SmbPool) {
                 onFile,
                 storage,
                 onNfo,
+                reuseNfo,
             )
         }
     }
@@ -549,31 +628,10 @@ class Scanner(private val pool: SmbPool) {
      *
      * @return dirKey → (文件 id → 集号)
      */
-    private fun numericEpisodeDirs(raw: List<RawFile>): Map<String, Map<String, Int>> {
-        val byDir = HashMap<String, MutableList<Pair<RawFile, List<Int>>>>()
-        for (r in raw) {
-            val nums = FilenameParser.episodeNumbersInName(r.fileName)
-            if (nums.isEmpty()) continue
-            byDir.getOrPut(r.dirKey) { ArrayList() } += r to nums
-        }
-
-        val out = HashMap<String, Map<String, Int>>()
-        for ((dirKey, files) in byDir) {
-            if (files.size < 2) continue
-
-            // 每个文件只保留一个「能和邻居排成序列」的数字。
-            // 多数文件只有一个候选；多个候选时取最小且 >=1 的那个（片名里
-            // 的大数字通常是年份/分辨率残留，已被 episodeNumbersInName 剥掉）。
-            val picked = files.map { (file, nums) -> file.id to nums.min() }
-            val distinct = picked.map { it.second }.distinct().sorted()
-            // 连续序列判据：≥2 个不同编号，且跨度不超过「编号个数 + 2」
-            // （允许缺一两集，例如 01/02/04；跨度过大说明是片名数字，不是集号）
-            if (distinct.size < 2) continue
-            if (distinct.last() - distinct.first() > distinct.size + 2) continue
-            out[dirKey] = picked.toMap()
-        }
-        return out
-    }
+    private fun numericEpisodeDirs(raw: List<RawFile>): Map<String, Map<String, Int>> =
+        numericEpisodeDirMap(
+            raw.map { NumericEpisodeCandidate(it.id, it.dirKey, it.fileName, it.kindOverride) }
+        )
 
     /**
      * 把解析过的文件归并成条目。
@@ -761,11 +819,118 @@ class Scanner(private val pool: SmbPool) {
         private const val HEX = "0123456789abcdef"
         private const val UNKNOWN_YEAR = 0
 
+        /** 扫描遍历的并发上限（P-02）：WebDAV 纯 HTTP 可放宽，SMB 保守一些避免把 NAS 打满 */
+        private const val SCAN_CONCURRENCY_WEBDAV = 5
+        private const val SCAN_CONCURRENCY_SMB = 3
+
         private val SKIP_DIRS = setOf(
             "#recycle", "\$recycle.bin", "recycle", "system volume information",
             "lost+found", ".git", "node_modules", "备份", "backup",
         )
     }
+}
+
+/** 条目级归并时剥末尾季号数字尾巴用的正则（P-05-1：避免每次调用重复编译） */
+private val TRAILING_SEASON_DIGITS = Regex("""[._\s-]*(\d{1,2})$""")
+
+/**
+ * 并发扫描时按需取用连接池的 SMB 适配器（P-02）。
+ *
+ * 原来整台服务器的遍历包在一个 `pool.with(server) { ... }` 里，无法在块内并发；
+ * 这里每次 list/read 各自经池取用同一条连接（池按 key 复用，不会重复握手），
+ * 让多个目录可以并行发起请求。
+ */
+private class PooledSmbStorage(
+    private val pool: SmbPool,
+    private val server: SmbServer,
+) : RemoteStorage {
+
+    override val label: String
+        get() = "smb://${server.display}/${server.share}"
+
+    override fun list(path: String): List<RemoteEntry> =
+        pool.with(server) { conn -> SmbStorage(conn).list(path) }
+
+    override fun read(path: String, maxBytes: Int): ByteArray =
+        pool.with(server) { conn -> SmbStorage(conn).read(path, maxBytes) }
+
+    override fun write(path: String, bytes: ByteArray) =
+        pool.with(server) { conn -> SmbStorage(conn).write(path, bytes) }
+
+    override fun close() = Unit
+}
+
+/**
+ * [subtreeReplayable] 的纯逻辑实现：快照 [prev] 里以 [path] 为根的子树是否可整棵回放。
+ *
+ * 只有所有直接子目录都是叶子（没有更深一层子目录）才返回 true：目录 mtime 不会向
+ * 祖父目录传播，存在孙目录时上层指纹证明不了内部未变，必须继续向下 list（B-06）。
+ * 子目录缺 mtime（<= 0）或快照里没有该目录时也返回 false，退回正常遍历。
+ */
+internal fun subtreeReplayableInSnapshot(prev: ScanSnapshot, dirKeyPrefix: String, path: String): Boolean {
+    val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
+    val cur = prev.dirs[dirKey] ?: return false
+    for (sd in cur.subDirs) {
+        if (sd.mtime <= 0) return false
+        val childPath = if (path.isBlank()) sd.name else "$path/${sd.name}"
+        val child = prev.dirs[dirKeyPrefix + "|" + childPath] ?: return false
+        // 直接子目录还有下一层子目录 → 本层指纹不足以证明整棵子树未变，必须向下 list
+        if (child.subDirs.isNotEmpty()) return false
+    }
+    return true
+}
+
+/** [numericEpisodeDirMap] 的输入：一个候选视频文件的最小信息 */
+internal class NumericEpisodeCandidate(
+    val id: String,
+    val dirKey: String,
+    val fileName: String,
+    val kindOverride: MediaKind? = null,
+)
+
+/**
+ * 判定「哪些目录是靠文件名里的连续数字当集号」，并给出**每个文件的集号**。
+ *
+ * 数字可以在文件名任意位置（`Show_01_xxx.mkv`、`xxx02xxx.mkv`），
+ * 不再要求开头。判定用「同目录候选数字构成连续序列」这个强信号：
+ * 至少 2 个不同的数字、且排序后是连续递增（允许同集多版本）。
+ * 这样 `/电影/合集/01.mkv 02.mkv` 仍会误判成剧集 —— 这是既有取舍，
+ * 但比「每个文件一条、海报墙全是数字标题」更容易发现。
+ *
+ * 用户明确标成电影的根目录（[NumericEpisodeCandidate.kindOverride] == MOVIE）不参与：
+ * 平铺电影目录里《Kill Bill 1.mkv》《Kill Bill 2.mkv》会被误判成剧集分集，
+ * 再被 buildEntry 采纳 kindOverride=MOVIE 生成一条含多文件但类型为电影的条目，
+ * 续集无处可播（B-11）。
+ *
+ * @return dirKey → (文件 id → 集号)
+ */
+internal fun numericEpisodeDirMap(
+    candidates: List<NumericEpisodeCandidate>,
+): Map<String, Map<String, Int>> {
+    val byDir = HashMap<String, MutableList<Pair<NumericEpisodeCandidate, List<Int>>>>()
+    for (r in candidates) {
+        if (r.kindOverride == MediaKind.MOVIE) continue
+        val nums = FilenameParser.episodeNumbersInName(r.fileName)
+        if (nums.isEmpty()) continue
+        byDir.getOrPut(r.dirKey) { ArrayList() } += r to nums
+    }
+
+    val out = HashMap<String, Map<String, Int>>()
+    for ((dirKey, files) in byDir) {
+        if (files.size < 2) continue
+
+        // 每个文件只保留一个「能和邻居排成序列」的数字。
+        // 多数文件只有一个候选；多个候选时取最小且 >=1 的那个（片名里
+        // 的大数字通常是年份/分辨率残留，已被 episodeNumbersInName 剥掉）。
+        val picked = files.map { (file, nums) -> file.id to nums.min() }
+        val distinct = picked.map { it.second }.distinct().sorted()
+        // 连续序列判据：≥2 个不同编号，且跨度不超过「编号个数 + 2」
+        // （允许缺一两集，例如 01/02/04；跨度过大说明是片名数字，不是集号）
+        if (distinct.size < 2) continue
+        if (distinct.last() - distinct.first() > distinct.size + 2) continue
+        out[dirKey] = picked.toMap()
+    }
+    return out
 }
 
 /**
@@ -809,7 +974,7 @@ internal fun epKeySet(parsed: List<ParsedName>, bucketHasKnownSeason: Boolean): 
 internal fun normalizeDisplayName(raw: String, season: Int? = null): String {
     if (season != null) return FilenameParser.normalizeForGroup(raw, season, seasonKnown = true)
     // 兜底：末尾带季号数字尾巴（蓝色星球2）→ 剥掉再归一化；剩余须有字母/汉字，避免把纯数字片名剥空
-    Regex("""[._\s-]*(\d{1,2})$""").find(raw)?.let { m ->
+    TRAILING_SEASON_DIGITS.find(raw)?.let { m ->
         val rest = raw.substring(0, m.range.first).trim()
         if (rest.isNotEmpty() && rest.any { it.isLetterOrDigit() }) {
             return FilenameParser.normalizeForGroup(rest).ifBlank { raw.lowercase() }
@@ -961,7 +1126,10 @@ private fun mergeOneGroup(groupKey: String, grp: List<LibraryEntry>): LibraryEnt
         backdropUrl = updated.backdropUrl ?: base.backdropUrl,
         genres = (updated.genres + base.genres).distinct(),
         tags = (updated.tags + base.tags).distinct(),
-        cast = cast.toList(),
+        // 同名但 character/profileUrl/personId 不同的演员（一条来自 NFO、一条来自 TMDB）
+        // 会被 data class 集合同时保留，详情页 items(key = { it.name }) 撞 key 直接崩。
+        // 按名字去重并按 TMDB 上限截断（B-03）。
+        cast = cast.distinctBy { it.name }.take(TmdbSource.MAX_CAST),
         runtimeMin = updated.runtimeMin ?: base.runtimeMin,
         tmdbId = updated.tmdbId ?: base.tmdbId,
         imdbId = updated.imdbId ?: base.imdbId,

@@ -204,6 +204,11 @@ fun ServerBlock(
     onDelete: () -> Unit,
     /** 启用 / 停用。停用的服务器完全不参与扫描，媒体库里不会留下它的文件 */
     onToggle: () -> Unit = {},
+    /**
+     * 设置页焦点记忆（B-10）：四个按钮各自绑定稳定 key，服务器列表变化后
+     * RestoreFocusOnSettingsChange 才能把焦点还给刚操作的那个按钮。
+     */
+    focus: SettingsFocusState? = null,
 ) {
     val sep = enumSeparator()
     val kindTpl = stringResource(R.string.settings_server_root_kind_fmt)
@@ -277,12 +282,14 @@ fun ServerBlock(
             // 两个都启用会让扫描把同一部片扫两遍（条目内同一集出现两份文件），
             // 播放用哪个协议就变得不可预期。这里给用户一个直接的选择。
             TvButton(
+                modifier = focus?.bind("srv_${server.id}_toggle") ?: Modifier,
                 onClick = onToggle,
                 label = stringResource(if (server.enabled) R.string.common_disable else R.string.common_enable),
                 icon = if (server.enabled) R.drawable.ic_check_circle else R.drawable.ic_alert,
                 variant = TvButtonVariant.Ghost,
             )
             TvButton(
+                modifier = focus?.bind("srv_${server.id}_test") ?: Modifier,
                 onClick = onTest,
                 label = stringResource(if (testing) R.string.common_testing else R.string.common_test),
                 icon = R.drawable.ic_globe,
@@ -290,12 +297,14 @@ fun ServerBlock(
                 enabled = !testing,
             )
             TvButton(
+                modifier = focus?.bind("srv_${server.id}_edit") ?: Modifier,
                 onClick = onEdit,
                 label = stringResource(R.string.common_edit),
                 icon = R.drawable.ic_metadata,
                 variant = TvButtonVariant.Ghost,
             )
             TvButton(
+                modifier = focus?.bind("srv_${server.id}_delete") ?: Modifier,
                 onClick = onDelete,
                 label = stringResource(R.string.common_delete),
                 icon = R.drawable.ic_close,
@@ -489,6 +498,11 @@ fun ServerEditorDialog(
             .filter { it.isNotBlank() }
             .distinct()
             .map { path -> MediaRoot(path, initial?.roots?.firstOrNull { it.path == path }?.kind) },
+        // 编辑已有服务器时透传这三个字段（B-09）：漏掉会让保存后 enabled 被重置为 true、
+        // lastScanAt 归零、tls 被关掉。
+        enabled = initial?.enabled ?: true,
+        tls = initial?.tls ?: false,
+        lastScanAt = initial?.lastScanAt ?: 0L,
     )
 
     // WebDAV 不需要共享名（路径直接在 URL 里），所以必填项随协议变

@@ -158,6 +158,15 @@ class LocalRepository(
     /** 当前在跑的探测 Job；重开页面/切栏目时先取消旧的，保证同一时刻只有一批在探 */
     private var probeJob: kotlinx.coroutines.Job? = null
 
+    /**
+     * 探测代际（B-04）：每次 startProbe/stopProbe 自增。
+     *
+     * `cancel()` 是协作式取消，旧 Job 的 `finally { flush() }` 仍可能在下一批启动后
+     * 才执行；靠代际号让旧 Job 的所有写回（UI 表与缓存文件）自动失效。
+     */
+    @Volatile
+    private var probeGeneration: Int = 0
+
     override val servers: StateFlow<List<SmbServer>> = _servers.asStateFlow()
     override val settings: StateFlow<AppSettings> = _settings.asStateFlow()
     override val library: StateFlow<LibrarySnapshot> = _library.asStateFlow()
@@ -209,6 +218,10 @@ class LocalRepository(
 
     override suspend fun init() {
         withContext(Dispatchers.IO) {
+            // 重新载入（冷启动 / 备份恢复）时先清空上一轮的待重填集合：恢复后的条目可能
+            // 已经能用新 Keystore 解开，残留的旧 id 会让 persistServers() 把内存里的
+            // 明文密码直接写盘（B-05）。
+            passwordNeedsRefill.clear()
             // 落盘时加密了 SMB 密码（见 SecretBox）；内存里保持明文，连接时要用。
             // 解不开的条目保留原始密文并登记，避免被空串回写覆盖（见 BUG-07）。
             _servers.value = serverStore.read(serversSerializer, emptyList()).map { stored ->
@@ -595,7 +608,15 @@ class LocalRepository(
                     total = 0,
                 )
             }
-            val result = Scanner(pool).scan(servers, _settings.value, onScanProgress, oldSnapshot)
+            val result = Scanner(pool).scan(
+                servers,
+                _settings.value,
+                onScanProgress,
+                oldSnapshot,
+                // 上一轮媒体库为空（首次扫描 / 恢复备份后）时不能复用快照里的 NFO 读取记录：
+                // 没有旧条目可以继承元数据，必须重新读一遍 NFO 才能导入（P-01）
+                reuseNfo = previous.isNotEmpty(),
+            )
             // 扫描是整表重建；刮削结果必须继承下来，否则每扫一次海报就全掉，
             // 又得重刮——网络不稳时就会永远停在「只刮到一部分」的状态
             val inherited = result.entries.map { entry ->
@@ -919,7 +940,13 @@ class LocalRepository(
     }
 
     override suspend fun scrapeOne(entryId: String) = withContext(Dispatchers.IO) {
-        val entry = entry(entryId) ?: return@withContext
+        // 与批量刮削互斥：否则批量结束时的全表合并会用旧快照覆盖这里刚写回的结果（B-12）
+        scrapeMutex.withLock { scrapeOneLocked(entryId) }
+    }
+
+    /** 已持有 [scrapeMutex] 的单条刮削实现（[unlockMatch] 与 [scrapeOne] 共用，避免重入死锁） */
+    private suspend fun scrapeOneLocked(entryId: String) {
+        val entry = entry(entryId) ?: return
         val scraper = Scraper(_settings.value)
         val result = runCatchingCancellable { scraper.scrape(entry) }.getOrElse { entry }
         // 单条重刮也要同步清单里的原因：成功了就抹掉，失败了换成新的
@@ -934,27 +961,39 @@ class LocalRepository(
     }
 
     override suspend fun clearScraped() = withContext(Dispatchers.IO) {
-        val cleared = _library.value.entries.map { entry ->
-            // 手动锁定过匹配的条目是用户亲手纠正的结果，不清：一旦清空，重新刮削
-            // 只会又刮回那个错配，用户白纠正一次
-            if (entry.matchLocked) entry else entry.copy(
-                title = null, originalTitle = null, overview = null, rating = null,
-                posterUrl = null, backdropUrl = null, genres = emptyList(), tags = emptyList(),
-                cast = emptyList(),
-                seasonOverviews = emptyMap(), seasonPosters = emptyMap(),
-                files = entry.files.map {
-                    it.copy(episodeTitle = null, episodeOverview = null, stillUrl = null, rating = null)
-                },
-                scrapedAt = 0L, scrapeSource = null,
-                // 清除后不再算「NFO 导入」：下次扫描会按磁盘上的 NFO 重新导入
-                nfoImported = false,
-                matchUnlocked = false,
-            )
+        scrapeMutex.withLock {
+            val cleared = _library.value.entries.map { entry ->
+                // 手动锁定过匹配的条目是用户亲手纠正的结果，不清：一旦清空，重新刮削
+                // 只会又刮回那个错配，用户白纠正一次
+                if (entry.matchLocked) entry else entry.copy(
+                    title = null, originalTitle = null, overview = null, rating = null,
+                    posterUrl = null, backdropUrl = null, genres = emptyList(), tags = emptyList(),
+                    cast = emptyList(),
+                    seasonOverviews = emptyMap(), seasonPosters = emptyMap(),
+                    files = entry.files.map {
+                        it.copy(episodeTitle = null, episodeOverview = null, stillUrl = null, rating = null)
+                    },
+                    scrapedAt = 0L, scrapeSource = null,
+                    // 清除后不再算「NFO 导入」：下次扫描会按磁盘上的 NFO 重新导入
+                    nfoImported = false,
+                    matchUnlocked = false,
+                    // 身份与聚合字段一并清空：否则「系列」页仍残留旧系列、重新匹配弹窗
+                    // 仍把旧 tmdbId 标成「当前匹配」（B-12）
+                    tmdbId = null, imdbId = null, doubanId = null,
+                    franchise = null, totalEpisodes = null, seasonEpisodeCounts = emptyMap(),
+                    runtimeMin = null,
+                )
+            }
+            publishLibrary(cleared)
+            saveLibrary()
+            // 下次扫描必须重新读磁盘上的 NFO：清空上面的 NFO 元数据后，若增量快照仍记着
+            // 「这些 NFO 已读过」，回放会跳过读取导致 NFO 永远导不回来（P-01）。作废快照
+            // 让下一轮全量扫一次，之后重新建立增量基线。
+            runCatching { scanSnapshotStore.write(scanSnapshotSerializer, ScanSnapshot()) }
+                .onFailure { Log.w(TAG, "清空刮削后作废扫描快照失败：${it.message}") }
+            _scrapeFailures.value = emptyMap()
+            _scrapeJob.value = JobState(JobStatus.Idle, text(TextId.SCRAPE_CLEARED))
         }
-        publishLibrary(cleared)
-        saveLibrary()
-        _scrapeFailures.value = emptyMap()
-        _scrapeJob.value = JobState(JobStatus.Idle, text(TextId.SCRAPE_CLEARED))
     }
 
     /**
@@ -1004,12 +1043,18 @@ class LocalRepository(
                     }
                 }
             } else {
-                val primary = entry.primaryFile ?: entry.files.first()
-                val showDir = commonDirOf(entry.files.map { dirOf(it.path) })
-                val showDirKey = "${primary.serverId}|${primary.share}|$showDir"
-                val ownedByThis = ownersByDir[showDirKey]?.let { it.size == 1 && entry.id in it } == true
-                if (ownedByThis) {
-                    add(primary.serverId, joinPath(showDir, "tvshow.nfo"), NfoWriter.tvShow(entry))
+                // 按 (serverId, share) 分组分别计算公共上层目录：同一部剧的文件可能
+                // 分散在 SMB 与 WebDAV 两个条目里，跨共享算出的公共目录没有意义（B-02）。
+                for ((shareKey, files) in entry.files.groupBy { it.serverId to it.share }) {
+                    val (serverId, share) = shareKey
+                    val showDir = commonDirOf(files.map { dirOf(it.path) })
+                    // 归属判断必须看 showDir 及其**所有下层目录**的归属条目：分季存放时
+                    // `TV/剧名` 本身没有直接视频文件，ownersByDir[showDirKey] 恒为 null，
+                    // 只看直接 key 会导致所有多季剧集永远导不出 tvshow.nfo（B-02）。
+                    val owners = nfoShowDirOwners(ownersByDir, serverId, share, showDir)
+                    if (owners.isNotEmpty() && owners.all { it == entry.id }) {
+                        add(serverId, joinPath(showDir, "tvshow.nfo"), NfoWriter.tvShow(entry))
+                    }
                 }
                 for (f in entry.files) {
                     add(
@@ -1022,71 +1067,93 @@ class LocalRepository(
         }
 
         val serversById = _servers.value.associateBy { it.id }
-        var ok = 0
-        var failed = 0
-        for ((serverId, files) in writes) {
-            val server = serversById[serverId]
-            if (server == null) {
-                failed += files.size
-                Log.w(TAG, "NFO 导出找不到服务器：$serverId")
-                continue
-            }
-            when (server.protocol) {
-                StorageProtocol.SMB -> for ((path, bytes) in files) {
-                    runCatching {
-                        pool.with(server) { conn -> SmbStorage(conn).write(path, bytes) }
-                    }.onSuccess {
-                        ok++
-                    }.onFailure { e ->
-                        failed++
-                        Log.w(TAG, "NFO 写入失败：${server.display} $path：${e.message}")
-                    }
+        val ok = AtomicInteger(0)
+        val failed = AtomicInteger(0)
+        // 有限并发写出（P-02）：每个文件一次 PUT/写请求，串行时整库导出耗时随文件数线性增长。
+        // 计数用原子变量；单台服务器失败不影响其它文件继续写。
+        coroutineScope {
+            val sem = Semaphore(NFO_EXPORT_CONCURRENCY)
+            for ((serverId, files) in writes) {
+                val server = serversById[serverId]
+                if (server == null) {
+                    failed.addAndGet(files.size)
+                    Log.w(TAG, "NFO 导出找不到服务器：$serverId")
+                    continue
                 }
-                StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
-                    for ((path, bytes) in files) {
-                        runCatching { dav.write(path, bytes) }
-                            .onSuccess { ok++ }
-                            .onFailure { e ->
-                                failed++
-                                Log.w(TAG, "NFO 写入失败：${server.display} $path：${e.message}")
+                when (server.protocol) {
+                    StorageProtocol.SMB -> coroutineScope {
+                        files.map { (path, bytes) ->
+                            async {
+                                sem.withPermit {
+                                    runCatching {
+                                        pool.with(server) { conn -> SmbStorage(conn).write(path, bytes) }
+                                    }.onSuccess {
+                                        ok.incrementAndGet()
+                                    }.onFailure { e ->
+                                        failed.incrementAndGet()
+                                        Log.w(TAG, "NFO 写入失败：${server.display} $path：${e.message}")
+                                    }
+                                }
                             }
+                        }.awaitAll()
+                    }
+                    StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
+                        coroutineScope {
+                            files.map { (path, bytes) ->
+                                async {
+                                    sem.withPermit {
+                                        runCatching { dav.write(path, bytes) }
+                                            .onSuccess { ok.incrementAndGet() }
+                                            .onFailure { e ->
+                                                failed.incrementAndGet()
+                                                Log.w(TAG, "NFO 写入失败：${server.display} $path：${e.message}")
+                                            }
+                                    }
+                                }
+                            }.awaitAll()
+                        }
                     }
                 }
             }
         }
         AppText.Join(
             buildList {
-                add(text(TextId.NFO_EXPORT_DONE, ok))
-                if (failed > 0) add(text(TextId.NFO_EXPORT_FAILED, failed))
+                add(text(TextId.NFO_EXPORT_DONE, ok.get()))
+                if (failed.get() > 0) add(text(TextId.NFO_EXPORT_FAILED, failed.get()))
             },
         )
     }
 
     override suspend fun lockMatch(entryId: String, hit: ScrapeHit?): LibraryEntry? =
         withContext(Dispatchers.IO) {
-            val entry = entry(entryId) ?: return@withContext null
-            if (hit == null) {
-                // 没有候选可选（比如网络诊断全挂）：只解除旧的锁定，回到自动刮削
-                val unlocked = entry.copy(matchLocked = false, matchUnlocked = true)
-                mergeAndSave(mapOf(unlocked.id to unlocked))
-                return@withContext unlocked
+            // 与批量刮削互斥，避免批量收尾用旧条目快照覆盖刚锁定的匹配（B-12）
+            scrapeMutex.withLock {
+                val entry = entry(entryId) ?: return@withLock null
+                if (hit == null) {
+                    // 没有候选可选（比如网络诊断全挂）：只解除旧的锁定，回到自动刮削
+                    val unlocked = entry.copy(matchLocked = false, matchUnlocked = true)
+                    mergeAndSave(mapOf(unlocked.id to unlocked))
+                    return@withLock unlocked
+                }
+                val scraper = Scraper(_settings.value)
+                val result = runCatchingCancellable { scraper.lockTo(entry, hit) }.getOrElse {
+                    // 详情拉不下来也保留锁定意图，不让自动刮削再把它冲掉
+                    entry.copy(matchLocked = true, matchUnlocked = false)
+                }
+                mergeAndSave(mapOf(result.id to result))
+                result
             }
-            val scraper = Scraper(_settings.value)
-            val result = runCatchingCancellable { scraper.lockTo(entry, hit) }.getOrElse {
-                // 详情拉不下来也保留锁定意图，不让自动刮削再把它冲掉
-                entry.copy(matchLocked = true, matchUnlocked = false)
-            }
-            mergeAndSave(mapOf(result.id to result))
-            result
         }
 
     override suspend fun unlockMatch(entryId: String) = withContext(Dispatchers.IO) {
-        val entry = entry(entryId) ?: return@withContext
-        // 保留现有海报/简介，只把「待自动重刮」标上：下次「刮削未刮削」会重新纳入它
-        val unlocked = entry.copy(matchLocked = false, matchUnlocked = true)
-        mergeAndSave(mapOf(unlocked.id to unlocked))
-        // 立刻按自动规则重刮一次；失败时 matchUnlocked 仍在，下次批量刮削会再试
-        scrapeOne(entryId)
+        scrapeMutex.withLock {
+            val entry = entry(entryId) ?: return@withLock
+            // 保留现有海报/简介，只把「待自动重刮」标上：下次「刮削未刮削」会重新纳入它
+            val unlocked = entry.copy(matchLocked = false, matchUnlocked = true)
+            mergeAndSave(mapOf(unlocked.id to unlocked))
+            // 立刻按自动规则重刮一次；失败时 matchUnlocked 仍在，下次批量刮削会再试
+            scrapeOneLocked(entryId)
+        }
     }
 
     override suspend fun matchCandidates(entryId: String): List<ScrapeHit> = withContext(Dispatchers.IO) {
@@ -1105,10 +1172,11 @@ class LocalRepository(
         if (merged.isEmpty()) return
         // 索引必须与快照同步更新：entry(id) 走 libraryIndex，漏更新会让 lockMatch /
         // scrapeOne 之后立刻调用 matchCandidates / searchHits 仍读到旧条目（旧 tmdbId、旧标题）
+        //
+        // 不再对整表 sortedByDescending { addedAt }：刮削只改元数据、不改入库时间，
+        // 整表重排在批量落盘时每 20 条跑一次纯属浪费（P-04）；列表顺序沿用当前快照。
         synchronized(saveLock) {
-            val next = _library.value.entries
-                .map { merged[it.id] ?: it }
-                .sortedByDescending { it.addedAt }
+            val next = _library.value.entries.map { merged[it.id] ?: it }
             publishLibrary(next)
         }
         saveLibrary()
@@ -1552,8 +1620,13 @@ class LocalRepository(
      * 探测本身有 6 小时缓存，重复进入页面不会重探新鲜结果。
      */
     override fun startProbe(channels: List<LiveChannel>) {
-        probeJob?.cancel()
-        if (channels.isEmpty()) return
+        val prevJob = probeJob
+        prevJob?.cancel()
+        val generation = ++probeGeneration
+        if (channels.isEmpty()) {
+            probeJob = null
+            return
+        }
         // 丢掉不属于当前栏目的历史结果：这张表整场会话只增不减，world 源上万台、
         // 反复切源后会一直膨胀（每次 flush 还要整表复制），而旧栏目的结果再也用不上。
         // 收藏栏不探测，那一栏的 id 自然不在 channels 里，会被一并裁掉——收藏栏本来
@@ -1562,12 +1635,18 @@ class LocalRepository(
         _liveProbe.update { old -> old.filterKeys { it in ids } }
 
         probeJob = scope.launch {
+            // 等旧 Job 彻底结束再开始新一批：避免两批同时读写 live_probe.json（B-04）。
+            // 旧 Job 的 UI 写回另有代际校验，即使等待期间被取消也不会污染新栏目。
+            prevJob?.join()
+            if (generation != probeGeneration) return@launch
             // 探测结果动辄上千条：逐条 update 会让直播页对全表重过滤 + 整页重组上千次，
             // 上千台的栏目在探测期间会明显卡顿。这里攒成小批（最长 ~250ms 刷一次）再推给 UI，
             // 观感上仍是「随探随从列表消失」，但重组次数从「上千次」降到「几十次」。
             val pendingProbe = HashMap<String, Boolean>()
             val lastEmit = java.util.concurrent.atomic.AtomicLong(0L)
             fun flush() {
+                // 旧代际（已被取消/被新栏目取代）的 Job 不允许再写回 UI 表
+                if (generation != probeGeneration) return
                 val delta = synchronized(pendingProbe) {
                     if (pendingProbe.isEmpty()) return
                     pendingProbe.toMap().also { pendingProbe.clear() }
@@ -1576,6 +1655,7 @@ class LocalRepository(
             }
             try {
                 liveProbeService.run(channels) { id, alive ->
+                    if (generation != probeGeneration) return@run
                     // 多协程并发回调：pending/emit 都要同步；update 本身是原子 CAS
                     synchronized(pendingProbe) { pendingProbe[id] = alive }
                     val now = System.currentTimeMillis()
@@ -1593,6 +1673,7 @@ class LocalRepository(
 
     /** 停掉正在跑的探测（离开直播页时调，别再后台空转烧流量） */
     override fun stopProbe() {
+        probeGeneration++
         probeJob?.cancel()
         probeJob = null
     }
@@ -1654,6 +1735,8 @@ class LocalRepository(
         /** 探测结果推给 UI 的最小间隔：攒批减少重组，又不至于让失效台「半天不消失」 */
         const val PROBE_UI_THROTTLE_MS = 250L
         const val MAX_SCRAPE_CONCURRENCY = 3
+        /** NFO 导出并发（P-02）：每个文件一次写请求，4 路足够缩短耗时又不至于压垮 NAS */
+        const val NFO_EXPORT_CONCURRENCY = 4
         /** 刮削期间批量落盘间隔（条）；结束时另有一次无条件兜底写 */
         const val SAVE_BATCH = 20
 
@@ -1684,6 +1767,32 @@ class LocalRepository(
  * 带编号的续作前面。按**数值**比而非字典序，避免「10」排在「2」前面。
  */
 private fun dirOf(path: String): String = path.substringBeforeLast('/', "")
+
+/**
+ * 计算「[serverId]/[share] 下 [showDir] 这棵子树里所有视频文件的归属条目集合」（B-02）。
+ *
+ * 分季存放的剧集（`TV/剧名/Season 1`、`TV/剧名/Season 2`）在 `TV/剧名` 这层没有直接
+ * 视频文件，只看 `ownersByDir[showDirKey]` 会恒为 null。这里合并 `showDir` 自身与
+ * 所有以 `showDir/` 为前缀的下层目录的归属条目：只有集合恰好是当前这一条时，
+ * 才认为该目录是这部剧独占的、可以安全写 `tvshow.nfo`。
+ *
+ * 纯函数，供 `exportNfo()` 调用，JVM 单测可直接覆盖。
+ */
+internal fun nfoShowDirOwners(
+    ownersByDir: Map<String, Set<String>>,
+    serverId: String,
+    share: String,
+    showDir: String,
+): Set<String> {
+    val base = "$serverId|$share|"
+    val dirKey = base + showDir
+    val prefix = if (showDir.isEmpty()) base else "$base$showDir/"
+    val out = HashSet<String>()
+    for ((key, owners) in ownersByDir) {
+        if (key == dirKey || key.startsWith(prefix)) out += owners
+    }
+    return out
+}
 
 private fun stemOf(fileName: String): String = fileName.substringBeforeLast('.', fileName)
 

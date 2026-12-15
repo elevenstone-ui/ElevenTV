@@ -10,6 +10,9 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalResources
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -33,6 +36,16 @@ class PlayerActivity : ComponentActivity() {
 
     private var state: PlayerHost? = null
 
+    /**
+     * 跟随界面语言（B-08）：播放页是独立 Activity，冷启动时按 settings.json 里的
+     * uiLanguage 覆盖 locale，避免在设置页切语言后直接起播仍显示旧语言。
+     */
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(
+            LocaleHelper.applyLanguage(newBase, LocaleHelper.readUiLanguage(newBase)),
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -48,13 +61,20 @@ class PlayerActivity : ComponentActivity() {
          */
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        // 语言以内存里的设置为准（设置页刚切换时可能还没落盘完成）：
+        // 播放状态机与 Compose 文案共用同一份本地化 Resources（B-08）。
+        val repo = (application as ElevenApp).repository
+        val uiLanguage = repo.settings.value.uiLanguage
+        val playerContext = LocaleHelper.applyLanguage(this, uiLanguage)
+        val playerResources = playerContext.resources
+
         // 直播流（带 EXTRA_LIVE_URI）走精简的 [LivePlayerState]；点播走 [PlayerState]。
         // 两条路径都实现 [PlayerHost]，Activity 的按键 / 生命周期分发对两者一致。
         val liveUri = intent.getStringExtra(EXTRA_LIVE_URI)
         if (liveUri != null) {
             val channelName = intent.getStringExtra(EXTRA_LIVE_NAME) ?: ""
             val live = LivePlayerState(
-                context = this,
+                context = playerContext,
                 url = liveUri,
                 channelName = channelName,
                 onExit = { finish() },
@@ -71,14 +91,18 @@ class PlayerActivity : ComponentActivity() {
                 },
             )
             setContent {
-                ElevenTheme(dark = true) {
-                    LivePlayerScreen(state = live)
+                CompositionLocalProvider(
+                    LocalResources provides playerResources,
+                    LocalConfiguration provides playerResources.configuration,
+                ) {
+                    ElevenTheme(dark = true) {
+                        LivePlayerScreen(state = live)
+                    }
                 }
             }
             return
         }
 
-        val repo = (application as ElevenApp).repository
         val entryId = intent.getStringExtra(EXTRA_ENTRY_ID)
         val fileId = intent.getStringExtra(EXTRA_FILE_ID)
 
@@ -105,7 +129,7 @@ class PlayerActivity : ComponentActivity() {
         }
 
         val player = PlayerState(
-            context = this,
+            context = playerContext,
             repo = RepoPlayerDeps(repo),
             entry = entry,
             initialFile = file,
@@ -139,8 +163,13 @@ class PlayerActivity : ComponentActivity() {
         )
 
         setContent {
-            ElevenTheme(dark = true) {
-                PlayerScreen(state = player)
+            CompositionLocalProvider(
+                LocalResources provides playerResources,
+                LocalConfiguration provides playerResources.configuration,
+            ) {
+                ElevenTheme(dark = true) {
+                    PlayerScreen(state = player)
+                }
             }
         }
     }
@@ -228,6 +257,8 @@ class PlayerActivity : ComponentActivity() {
         // 从后台回来时再声明一次。个别 ROM 会在窗口重新可见时清掉窗口标志，
         // 而 addFlags 本身是幂等的，重复调用没有代价。
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // 解除「后台中不自动起播」的抑制（B-13-1）
+        state?.onHostResume()
     }
 
     override fun onPause() {

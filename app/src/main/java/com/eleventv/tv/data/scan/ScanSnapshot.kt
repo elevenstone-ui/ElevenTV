@@ -39,6 +39,15 @@ data class ScanSnapshot(
         val files: List<SnapFile> = emptyList(),
         /** 子目录及其 mtime；回放时逐个按 mtime 判断能否跳 */
         val subDirs: List<SnapDir> = emptyList(),
+        /**
+         * 已成功读取过的 `.nfo` 文件（P-01）。
+         *
+         * 增量回放命中时指纹已保证本目录直接文件（含 `.nfo`）的 name/size/mtime 都没变，
+         * 这些 NFO 的内容不会变，不必每次扫描都重新发起一次网络读取；只有不在表里
+         * （首次开启 NFO 导入、或旧快照）的 `.nfo` 才需要读。表里只记读取成功的文件，
+         * 读取失败的下一轮会重试。
+         */
+        val nfoFiles: List<SnapFile> = emptyList(),
     )
 
     /** 子目录项：名字 + 目录 mtime（0 = 服务器不给，不可靠）。 */
@@ -58,7 +67,8 @@ data class ScanSnapshot(
     )
 
     companion object {
-        const val VERSION = 1
+        /** 2：DirSnapshot 新增 nfoFiles（P-01），旧快照整份作废一次走全量 */
+        const val VERSION = 2
         private const val HEX = "0123456789abcdef"
 
         /** 一个文件的签名：name:size:mtime。任一变化都算不同。 */

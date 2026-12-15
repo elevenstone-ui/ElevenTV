@@ -158,6 +158,15 @@ class LiveProbeService(
     @Volatile
     private var memo: Map<String, ProbeEntry>? = null
 
+    /**
+     * 串行化「裁剪 → 更新内存副本 → 落盘」整段（B-04）。
+     *
+     * 多个探测协程每 100 条调一次 persist、finally 还会兜底调一次，并发进入时
+     * 若无锁会出现「线程 A 算出较旧的 pruned 快照 → 线程 B 写完较新的 → A 恢复后
+     * 用旧快照覆盖内存与磁盘」的写回倒挂。
+     */
+    private val persistLock = Any()
+
     /** 读出全部缓存（不过期判断，调用方按需用 [freshCache]） */
     fun cached(): Map<String, ProbeEntry> =
         memo ?: store.read(serializer, emptyMap()).also { memo = it }
@@ -241,9 +250,11 @@ class LiveProbeService(
 
     /** 落盘并同步内存副本；顺手裁掉超长过期项，缓存别随源更新无限膨胀 */
     private fun persist(updated: Map<String, ProbeEntry>) {
-        val pruned = prune(updated, System.currentTimeMillis())
-        memo = pruned
-        store.write(serializer, pruned)
+        synchronized(persistLock) {
+            val pruned = prune(updated, System.currentTimeMillis())
+            memo = pruned
+            store.write(serializer, pruned)
+        }
     }
 
     /** 丢掉超过 3×TTL 都没再被探到的老记录，避免缓存文件随源更新无限变大 */

@@ -1,8 +1,10 @@
 package com.eleventv.tv.data.scan
 
+import com.eleventv.tv.data.model.CastMember
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.MediaKind
+import com.eleventv.tv.data.scrape.TmdbSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -198,5 +200,34 @@ class ScannerMergeTest {
         val first = mergeEntries(listOf(a, b)).single().id
         val second = mergeEntries(listOf(b, a)).single().id
         assertEquals(first, second)
+    }
+
+    // ---------------- B-03：合并时演员按名字去重并截断 ----------------
+
+    @Test
+    fun `同名不同信息的演员合并后只留一条`() {
+        // 一条来自 NFO、一条来自 TMDB：同名但 character/profileUrl 不同。
+        // 若都留下，详情页 items(key = { it.name }) 撞 key 直接崩溃。
+        val castA = listOf(CastMember(name = "张三", character = "NFO 角色", profileUrl = null))
+        val castB = listOf(CastMember(name = "张三", character = "TMDB 角色", profileUrl = "https://img/a.jpg"))
+        val a = entry("idA", "蓝色星球", "蓝色星球", tmdbId = 1, files = listOf(file("f1"))).copy(cast = castA)
+        val b = entry("idB", "蓝色星球2", "蓝色星球", tmdbId = 1, files = listOf(file("f2"))).copy(cast = castB)
+
+        val merged = mergeEntries(listOf(a, b)).single()
+
+        assertEquals("同名演员必须按名字去重，否则详情页撞 key 崩溃", 1, merged.cast.size)
+        assertEquals("张三", merged.cast.single().name)
+    }
+
+    @Test
+    fun `合并后的演员数量不超过上限`() {
+        val many = (1..30).map { CastMember(name = "演员$it", character = "角色$it") }
+        val a = entry("idA", "蓝色星球", "蓝色星球", tmdbId = 1, files = listOf(file("f1"))).copy(cast = many)
+        val b = entry("idB", "蓝色星球2", "蓝色星球", tmdbId = 1, files = listOf(file("f2")))
+            .copy(cast = listOf(CastMember(name = "额外演员", character = "额外角色")))
+
+        val merged = mergeEntries(listOf(a, b)).single()
+
+        assertEquals(TmdbSource.MAX_CAST, merged.cast.size)
     }
 }

@@ -260,10 +260,13 @@ fun TvPosterGrid(
         onFocusHandled()
     }
 
-    // 第一行按↑的落点：页面指定优先（分类页回筛选行），否则维持原行为（入口在首卡时交还菜单）
+    // 第一行按↑的落点：页面指定优先（分类页回筛选行），否则维持原行为（入口在首卡时交还菜单）。
+    // 没有顶部菜单的页面（合集/系列详情）不能拦截：否则按键被吞、焦点困在海报墙第一行（B-07）。
     val upHandler: (() -> Boolean)? = onFirstRowUp ?: run {
         val nav = navFocus
-        if (attachContentEntry && nav != null && nav.contentEntryTarget == ContentEntryTarget.POSTER_FIRST) {
+        if (nav != null && nav.hasNavBar && attachContentEntry &&
+            nav.contentEntryTarget == ContentEntryTarget.POSTER_FIRST
+        ) {
             {
                 nav.focusNavTab()
                 true

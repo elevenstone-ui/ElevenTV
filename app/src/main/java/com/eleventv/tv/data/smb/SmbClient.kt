@@ -223,7 +223,9 @@ class SmbConnection internal constructor(
                     text = text(TextId.SMB_READ_FAILED, "file too large"),
                 )
             }
-            val out = java.io.ByteArrayOutputStream()
+            // NFO 正常只有几 KB：按文件大小预分配，读多少写多少，省掉反复扩容拷贝
+            val initial = if (file.size > 0) file.size.coerceAtMost(maxBytes.toLong()).toInt() else 32
+            val out = java.io.ByteArrayOutputStream(initial)
             val buf = ByteArray(8192)
             var offset = 0L
             while (true) {
@@ -449,6 +451,10 @@ class SmbPool {
     private val slots = ConcurrentHashMap<String, Slot>()
     private val locks = ConcurrentHashMap<String, Any>()
 
+    /** 上次 sweep 的时刻：并发扫描时每个文件都会进 [with]，不能每次都全表扫一遍 */
+    @Volatile
+    private var lastSweepAt = 0L
+
     /** 已摘出池子、但还等着空闲后关闭的连接 */
     private val zombies = java.util.Collections.newSetFromMap(ConcurrentHashMap<Slot, Boolean>())
 
@@ -459,7 +465,7 @@ class SmbPool {
     /** 取连接执行 [block]，连接失效时自动重连一次。 */
     fun <T> with(server: SmbServer, block: (SmbConnection) -> T): T {
         val key = keyOf(server)
-        sweep()
+        maybeSweep()
 
         slots[key]?.let { slot ->
             // 先问一句「还活着吗」。空闲一段时间后 SMBJ 会自己把连接标成断开
@@ -579,7 +585,21 @@ class SmbPool {
      * 就会一直挂到进程结束（NAS 侧能看到一条常驻会话）。现在由进程级定时任务
      * 周期性调用（见 `ElevenApp`），[with] 里保留一份作为「用前先清」的双保险。
      */
-    fun sweepIdle() = sweep()
+    fun sweepIdle() {
+        lastSweepAt = System.currentTimeMillis()
+        sweep()
+    }
+
+    /**
+     * [with] 开头的「用前先清」：30 秒内已经扫过就直接跳过。
+     * 扫描时每个目录/文件都要取一次连接，原本每次都遍历整张 slots 表，白白吃掉锁与 CPU。
+     */
+    private fun maybeSweep() {
+        val now = System.currentTimeMillis()
+        if (now - lastSweepAt < SWEEP_THROTTLE_MS) return
+        lastSweepAt = now
+        sweep()
+    }
 
     private fun sweep() {
         val now = System.currentTimeMillis()
@@ -604,6 +624,7 @@ class SmbPool {
     companion object {
         private const val TAG = "ElevenTV"
         private const val IDLE_MS = 3 * 60 * 1000L
+        private const val SWEEP_THROTTLE_MS = 30_000L
     }
 }
 

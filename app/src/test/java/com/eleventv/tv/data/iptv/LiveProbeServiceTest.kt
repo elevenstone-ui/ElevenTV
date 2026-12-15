@@ -156,4 +156,17 @@ class LiveProbeServiceTest {
         val persisted = store.read(probeMapSerializer, emptyMap())
         assertTrue("取消后应保留已探到的结果，实际 ${persisted.size} 条", persisted.isNotEmpty())
     }
+
+    @Test
+    fun `large batch with concurrent flushes persists every result`() = runBlocking {
+        // 超过每 100 条落盘的阈值，且多个协程并发进入 persist 与 finally：
+        // 落盘必须串行，不能出现旧快照覆盖新快照导致结果丢失（B-04）。
+        val service = LiveProbeService(store, probe = { delay(2); true })
+        val channels = (1..250).map { ch("p$it") }
+
+        service.run(channels, concurrency = 8) { _, _ -> }
+
+        assertEquals(250, service.cached().size)
+        assertEquals(250, store.read(probeMapSerializer, emptyMap()).size)
+    }
 }

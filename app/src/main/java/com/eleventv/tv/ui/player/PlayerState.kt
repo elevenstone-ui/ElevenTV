@@ -42,6 +42,7 @@ import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.Decoder
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaFile
+import com.eleventv.tv.data.model.SmbServer
 import com.eleventv.tv.data.model.StorageProtocol
 import com.eleventv.tv.data.model.TrackPref
 import com.eleventv.tv.data.player.SmbDataSource
@@ -233,7 +234,7 @@ class PlayerState(
      * 靠「哪个条目排在前」这种隐式规则去猜。
      */
     val sourceLabel: String
-        get() = when (server?.protocol) {
+        get() = when (boundServer?.protocol) {
             StorageProtocol.SMB ->
                 context.getString(
                     R.string.player_prefetch_fmt,
@@ -285,13 +286,22 @@ class PlayerState(
     /** start() 时拉取的本文件轨道偏好快照，onTracksChanged 里消费；null 表示没有记录 */
     private var pendingTrackPref: com.eleventv.tv.data.model.TrackPref? = null
 
-    private val server = repo.serverOf(initialFile.serverId)
+    /**
+     * 当前播放器绑定的服务器（B-01）。
+     *
+     * 合并条目里的文件可能来自不同服务器/协议（同一部剧 S1 在 SMB、S2 在 WebDAV），
+     * 换集时必须按目标文件重新解析服务器；与当前绑定不同就重建 ExoPlayer，
+     * 否则会拿旧协议/旧凭证的数据源去打开新文件。
+     */
+    // 用 Compose 状态：跨服换集后 sourceLabel 要跟着刷新
+    private var boundServer: SmbServer? by mutableStateOf(repo.serverOf(initialFile.serverId))
 
     /** 外挂字幕列目录专用：独立于播放器，release() 时取消，避免 Activity 销毁后回调 */
     private val subtitleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
-     * 按目录缓存文件名清单：同一季换集不再列目录；换到别的季目录会自动重新列。
+     * 按「服务器|共享|目录」缓存文件名清单（B-01：带上 serverId/share，避免多服务器
+     * 同名目录串用字幕清单）；同一季换集不再列目录，换到别的季目录会自动重新列。
      * 用 ConcurrentHashMap：快速换集时会有多个 IO 协程并发查/写缓存，
      * 普通 HashMap 并发写是未定义行为（ART 上可能损坏桶链）。
      */
@@ -304,10 +314,17 @@ class PlayerState(
      */
     private var released = false
 
+    /**
+     * Activity 已进入后台（B-13-1）：异步列外挂字幕期间若切到后台，回调回到主线程时
+     * 不能把视频在后台直接拉起播放；[onHostResume] 时清掉。
+     */
+    @Volatile
+    private var pausedByHost = false
+
     /** 每次 start() 递增：作废「换集 / 切解码器 / 退出前就已排队」的异步任务 */
     private var playGeneration = 0
 
-    private var player: ExoPlayer = buildPlayer()
+    private var player: ExoPlayer = buildPlayer(boundServer)
     private val handler = Handler(Looper.getMainLooper())
 
     /** 只给 SurfaceView 绑定画面用；其余控制一律走本类方法，避免 UI 直接改播放器状态 */
@@ -342,7 +359,7 @@ class PlayerState(
     }
 
     init {
-        if (server == null) {
+        if (boundServer == null) {
             error = context.getString(R.string.player_no_server)
         } else {
             start(file, resumePositionOf(file))
@@ -369,8 +386,14 @@ class PlayerState(
         // finish() 是异步的：onPause 完全可能晚于 onDestroy 里的 release() 到达，
         // 此时碰 player 会抛 IllegalStateException（LivePlayerState 早已加了这个守卫）。
         if (released) return
+        pausedByHost = true
         runCatching { if (player.isPlaying) player.pause() }
         saveProgress()
+    }
+
+    /** 回到前台：允许后续异步起播回调恢复自动播放（B-13-1） */
+    override fun onHostResume() {
+        pausedByHost = false
     }
 
     // ---------------- 播放控制 ----------------
@@ -450,7 +473,7 @@ class PlayerState(
         // ticker 在 start() 里会重新 post
         handler.removeCallbacks(ticker)
         runCatching { player.release() }
-        player = buildPlayer()
+        player = buildPlayer(boundServer)
         playerToken++
         start(file, startMs, autoPlay = autoPlay)
         // 解码档位名走资源：Decoder.label 是数据层中文，英文/繁中界面下提示会夹简中
@@ -1146,7 +1169,7 @@ class PlayerState(
 
     // ---------------- 播放器构建 ----------------
 
-    private fun buildPlayer(): ExoPlayer {
+    private fun buildPlayer(srv: SmbServer?): ExoPlayer {
         val renderers = DefaultRenderersFactory(context).apply {
             setEnableDecoderFallback(true)
             // PREFER：优先用扩展软解。av1 走 dav1d（这台电视没有 AV1 硬解，只能软解）；
@@ -1160,7 +1183,7 @@ class PlayerState(
         val builder = ExoPlayer.Builder(context, renderers)
         // 没有服务器时也允许建播放器：构造函数里要先能拿到 player 才能报错，
         // 直接抛异常会让 Activity 起不来，用户连「为什么播不了」都看不到
-        server?.let {
+        srv?.let {
             val factory: DataSource.Factory = when (it.protocol) {
                 StorageProtocol.SMB -> SmbDataSource.Factory(repo.smb, it)
                 // WebDAV 直接用 Media3 的 HTTP 栈：重连、退避、Range 断点续传都由它负责，
@@ -1265,7 +1288,17 @@ class PlayerState(
     }
 
     private fun start(target: MediaFile, startMs: Long, autoPlay: Boolean = true) {
-        val srv = server ?: return
+        // 按目标文件实时解析服务器：合并条目可能跨服务器/协议（B-01），不能沿用初始化时的 server
+        val srv = repo.serverOf(target.serverId) ?: return
+        if (srv != boundServer) {
+            // 换了服务器/协议：旧 ExoPlayer 的 DataSource.Factory 已绑死旧 Host/协议/凭证，
+            // 必须重建；playerToken 自增让 SurfaceView 重新绑定到新实例。
+            boundServer = srv
+            handler.removeCallbacks(ticker)
+            runCatching { player.release() }
+            player = buildPlayer(srv)
+            playerToken++
+        }
         // 每次换片 / 重试 / 切解码器都作废旧代际，让排队中的自动重试自动失效
         playGeneration++
         error = null
@@ -1332,7 +1365,8 @@ class PlayerState(
                 player.setMediaItem(buildMediaItem(srv, target, uri, siblings))
                 player.prepare()
                 if (startMs > 0L) player.seekTo(startMs)
-                player.playWhenReady = autoPlay
+                // 列字幕期间已切到后台：不能在后台直接起播（B-13-1）
+                player.playWhenReady = autoPlay && !pausedByHost
             }
         }
         // 起播/换集/重试都必须让进度同步循环活着：ticker 在「停止自动连播的 ENDED」
@@ -1353,7 +1387,9 @@ class PlayerState(
      */
     private suspend fun siblingNamesOf(target: MediaFile): List<String> {
         val dir = target.path.substringBeforeLast('/', "")
-        siblingCache[dir]?.let { return it }
+        // 缓存键带上服务器与共享（B-01）：多服务器/多协议的同名目录不能串用字幕清单
+        val cacheKey = "${target.serverId}|${target.share}|$dir"
+        siblingCache[cacheKey]?.let { return it }
 
         val names: List<String>? = withTimeoutOrNull(SUBTITLE_SCAN_TIMEOUT_MS) {
             runCatching { subtitleSiblings(target) }
@@ -1364,7 +1400,7 @@ class PlayerState(
             Log.w(TAG, "外挂字幕列目录超时或失败（${SUBTITLE_SCAN_TIMEOUT_MS}ms），不写缓存，换集时重试")
             return emptyList()
         }
-        siblingCache[dir] = names
+        siblingCache[cacheKey] = names
         return names
     }
 

@@ -177,6 +177,8 @@ fun HomeScreen(
     val localEntryFocus = remember { FocusRequester() }
     val entryRequester = if (navFocus != null) navFocus.contentEntry else localEntryFocus
     var focusRequested by remember { mutableStateOf(false) }
+    // 记录上一次的 libraryEmpty：空库→非空时重置落焦标志（B-13-2）
+    var wasEmpty by remember { mutableStateOf(libraryEmpty) }
 
     // 行序列：最近添加 → 各类型行。空行不进列表（不显示占位）。
     //
@@ -237,6 +239,11 @@ fun HomeScreen(
     // 执行交给 [landHomeEntry]：逐帧重试 + 需要时把竖向滚动拉回顶部。这两件事以前
     // 在启动、菜单↓、首行↑ 三处各写了一遍、注释也解释了三遍，现在只有一份。
     LaunchedEffect(heroes, displayRows.size, libraryEmpty) {
+        // 空库扫描完成翻成有内容：此前落焦在已被销毁的空态按钮上，必须允许再落一次焦
+        if (HomeFocusRules.shouldRelandAfterScan(wasEmpty, libraryEmpty)) {
+            focusRequested = false
+        }
+        wasEmpty = libraryEmpty
         if (focusRequested) return@LaunchedEffect
         if (focusId != null) {
             focusRequested = true

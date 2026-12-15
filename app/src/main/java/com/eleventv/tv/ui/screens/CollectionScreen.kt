@@ -179,6 +179,8 @@ fun CollectionScreen(
                         autoFocus = false
                         onFocusHandled()
                     },
+                    // 本页没有顶部导航栏：不挂内容入口，首行按↑走空间导航回到顶栏控件（B-07）
+                    attachContentEntry = false,
                 )
             }
         }

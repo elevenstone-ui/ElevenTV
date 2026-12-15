@@ -106,6 +106,17 @@ object HomeFocusRules {
     fun returnScrollsToTop(screen: Screen, navHasFocus: Boolean): Boolean =
         screen == Screen.Home && navHasFocus
 
+    /**
+     * 空库扫描完成后是否需要重新执行首页落焦（B-13-2）。
+     *
+     * 空态页的「扫描媒体库」按钮被首次落焦后 `focusRequested` 已置 true；随后扫描中
+     * 视图切到「停止扫描」进度页（该按钮未绑定入口，原焦点节点销毁），扫描完成
+     * `libraryEmpty` 由 true→false 时若仍按「已落过焦」跳过，焦点就丢失了。
+     * 因此空库翻成非空库这一帧必须允许重新落焦一次。
+     */
+    fun shouldRelandAfterScan(wasEmpty: Boolean, nowEmpty: Boolean): Boolean =
+        wasEmpty && !nowEmpty
+
     /** 没有可去的页 / 页不存在 */
     const val NO_PAGE = -1
 }

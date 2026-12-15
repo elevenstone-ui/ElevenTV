@@ -31,6 +31,9 @@ interface PlayerHost {
     /** 页面暂停时回调（Activity onPause）。默认空实现，需要暂停播放器的覆写。 */
     fun onHostPause() = Unit
 
+    /** 页面回到前台时回调（Activity onResume）。默认空实现，需要恢复状态的覆写。 */
+    fun onHostResume() = Unit
+
     /** 释放播放器（Activity onDestroy） */
     fun release()
 }
