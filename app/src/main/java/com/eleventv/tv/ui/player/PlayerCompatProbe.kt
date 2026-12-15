@@ -45,6 +45,16 @@ object PlayerCompatProbe {
         MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10Plus,
     )
 
+    /** 进程内缓存：设备解码能力不会在运行期间变化，详情页/诊断页重复调用不必反复枚举 */
+    @Volatile
+    private var cached: DeviceProfile? = null
+
+    /** 带缓存的能力快照。首次调用会枚举一次解码器，之后直接返回。 */
+    fun probeCached(context: Context): DeviceProfile =
+        cached ?: synchronized(this) {
+            cached ?: probe(context).also { cached = it }
+        }
+
     fun probe(context: Context): DeviceProfile {
         val infos = runCatching {
             MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos

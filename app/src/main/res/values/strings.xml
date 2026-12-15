@@ -130,6 +130,41 @@
     <string name="compat_dv_no_decoder">本机不支持杜比视界，DV 片源可能无法播放或偏色</string>
     <string name="compat_dv_no_display">可解码杜比视界，但屏幕不支持，画面会转成普通画面</string>
 
+    <string name="settings_format_test">播放格式兼容性测试</string>
+    <string name="settings_format_test_desc">检查常见封装、视频编码、音频编码、HDR 和字幕格式能不能被正确识别，不联网、不改文件。</string>
+    <string name="settings_format_test_run">运行测试</string>
+    <string name="settings_format_test_title">播放格式兼容性测试</string>
+    <string name="format_test_all_pass_fmt">全部 %1$d 项通过：常见格式都能正确识别。</string>
+    <string name="format_test_some_fail_fmt">通过 %1$d / %2$d 项，以下未通过：</string>
+    <string name="format_test_failure_line_fmt">✗ %1$s（%2$s）：应为 %3$s，实际 %4$s</string>
+    <string name="format_test_field_container">封装</string>
+    <string name="format_test_field_support">封装支持</string>
+    <string name="format_test_field_video">视频编码</string>
+    <string name="format_test_field_audio">音频编码</string>
+    <string name="format_test_field_range">动态范围</string>
+    <string name="format_test_field_quality">画质</string>
+    <string name="format_test_field_subtitle">字幕格式</string>
+    <string name="compat_summary_ok">可正常播放</string>
+    <string name="compat_summary_warn_fmt">有风险：%1$s</string>
+    <string name="compat_summary_fail_fmt">可能无法播放：%1$s</string>
+    <string name="format_detail_container_full">封装格式支持（%1$s）</string>
+    <string name="format_detail_container_partial">%1$s 封装兼容性一般，老编码可能放不了</string>
+    <string name="format_detail_container_unsupported">播放器不支持 %1$s 封装</string>
+    <string name="format_detail_container_unknown">未知封装格式（%1$s）</string>
+    <string name="format_detail_video_hw">%1$s 硬件解码可用</string>
+    <string name="format_detail_video_sw">%1$s 仅软件解码，高码率可能卡顿</string>
+    <string name="format_detail_video_missing">本机没有 %1$s 解码器，可能无法播放</string>
+    <string name="format_detail_video_legacy">%1$s 是老编码，能否播放取决于设备</string>
+    <string name="format_detail_audio_ok">%1$s 音频支持</string>
+    <string name="format_detail_audio_missing">本机不支持 %1$s 音频，可能没声音</string>
+    <string name="format_detail_audio_dependent">%1$s 音频取决于设备或功放支持</string>
+    <string name="format_detail_hdr_ok">%1$s 支持</string>
+    <string name="format_detail_hdr_no_display">屏幕不支持 %1$s，会按普通画面显示</string>
+    <string name="format_detail_hdr_no_decoder">本机没有 10 位解码器，%1$s 无法正常显示</string>
+    <string name="format_detail_hdr10plus_no_display">屏幕不支持 HDR10+，%1$s 会按 HDR10 显示</string>
+    <string name="format_detail_dv_no_decoder">本机不支持杜比视界，DV 片源可能无法播放或偏色</string>
+    <string name="format_detail_dv_no_display">可解码杜比视界，但屏幕不支持，画面会转成普通画面</string>
+
     <!-- ==================== 媒体库 ==================== -->
     <string name="settings_library_state">媒体库状态</string>
     <string name="settings_library_entries">已识别条目</string>
@@ -508,6 +543,7 @@
     <string name="tech_quality">画质</string>
     <string name="tech_codec">编码</string>
     <string name="tech_source">媒体来源</string>
+    <string name="tech_compatibility">兼容性</string>
     <string name="tech_files_count_fmt">%1$d 个</string>
     <string name="tech_duration_hm_fmt">%1$d 小时 %2$d 分</string>
     <string name="tech_duration_h_fmt">%1$d 小时</string>

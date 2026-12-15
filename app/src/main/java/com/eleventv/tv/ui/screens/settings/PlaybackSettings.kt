@@ -11,6 +11,7 @@ import androidx.compose.ui.res.stringResource
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.Decoder
+import com.eleventv.tv.ui.FormatCompatText
 import com.eleventv.tv.ui.components.ChoiceRow
 import com.eleventv.tv.ui.components.MessageDialog
 import com.eleventv.tv.ui.components.SettingsCard
@@ -27,6 +28,7 @@ import com.eleventv.tv.ui.player.Check
 import com.eleventv.tv.ui.player.CheckDetail
 import com.eleventv.tv.ui.player.CheckKind
 import com.eleventv.tv.ui.player.CheckLevel
+import com.eleventv.tv.ui.player.FormatSelfTest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -51,12 +53,14 @@ fun PlaybackSettings(
     RestoreFocusOnSettingsChange(focus, settings)
 
     var diagnosing by remember { mutableStateOf(false) }
+    var formatTesting by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val res = LocalResources.current
     val decoderOptions = Decoder.entries.map { it.name to res.getString(it.labelRes) }
     val colon = stringResource(R.string.common_colon)
     val compatTitle = stringResource(R.string.settings_player_compat_title)
+    val formatTestTitle = stringResource(R.string.settings_format_test_title)
 
     // 字号档位：基准令牌 T.Subtitle 已从 17sp 提到 19sp，每档的实际大小都是
     // 「旧档 + 2sp」，档位本身按新基准重新折算成倍数。去掉「巨大」——2.6× 在新基准下
@@ -191,14 +195,58 @@ fun PlaybackSettings(
                     label = stringResource(R.string.settings_player_compat_run),
                     icon = R.drawable.ic_info,
                     variant = TvButtonVariant.Ghost,
-                    enabled = !diagnosing,
+                    enabled = !diagnosing && !formatTesting,
                     loading = diagnosing,
+                )
+            }
+        }
+
+        item("formatTest") {
+            SettingsCard(title = stringResource(R.string.settings_format_test)) {
+                TvText(
+                    text = stringResource(R.string.settings_format_test_desc),
+                    style = T.Caption,
+                    color = C.Text3,
+                )
+                VSpace(D.Md)
+                TvButton(
+                    modifier = focus.bind("action_format_test"),
+                    onClick = {
+                        formatTesting = true
+                        scope.launch {
+                            val result = FormatSelfTest.run()
+                            formatTesting = false
+                            val text = if (result.ok) {
+                                res.getString(R.string.format_test_all_pass_fmt, result.total)
+                            } else {
+                                res.getString(
+                                    R.string.format_test_some_fail_fmt,
+                                    result.passed,
+                                    result.total,
+                                ) + "\n" + result.failures.joinToString("\n") { f ->
+                                    res.getString(
+                                        R.string.format_test_failure_line_fmt,
+                                        f.fileName,
+                                        res.getString(FormatCompatText.fieldName(f.field)),
+                                        f.expected,
+                                        f.actual,
+                                    )
+                                }
+                            }
+                            message = formatTestTitle to text
+                        }
+                    },
+                    label = stringResource(R.string.settings_format_test_run),
+                    icon = R.drawable.ic_check_circle,
+                    variant = TvButtonVariant.Ghost,
+                    enabled = !formatTesting && !diagnosing,
+                    loading = formatTesting,
                 )
             }
         }
     }
 
-    RestoreFocusOnDialogClose(focus, diagnosing || message != null)
+    RestoreFocusOnDialogClose(focus, diagnosing || formatTesting || message != null)
 
     message?.let { (title, text) ->
         MessageDialog(title = title, text = text, onDismiss = { message = null })

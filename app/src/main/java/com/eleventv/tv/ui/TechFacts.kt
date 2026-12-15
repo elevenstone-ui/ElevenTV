@@ -77,6 +77,11 @@ object TechFacts {
         strings: TechStrings,
         files: List<MediaFile>,
         serverName: String? = null,
+        /**
+         * 本机格式兼容性结论（由 [com.eleventv.tv.ui.player.PlaybackFormats] 评估、
+         * [com.eleventv.tv.ui.FormatCompatText] 渲染）；拿不到设备能力时传 null 不显示。
+         */
+        compatibility: String? = null,
     ): List<TechFact> {
         if (files.isEmpty()) return emptyList()
         val facts = mutableListOf<TechFact>()
@@ -112,6 +117,9 @@ object TechFacts {
 
         serverName?.takeIf { it.isNotBlank() }
             ?.let { facts += TechFact(R.string.tech_source, it) }
+
+        compatibility?.takeIf { it.isNotBlank() }
+            ?.let { facts += TechFact(R.string.tech_compatibility, it) }
 
         return facts
     }

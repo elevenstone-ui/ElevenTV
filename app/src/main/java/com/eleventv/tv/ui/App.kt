@@ -767,7 +767,7 @@ fun AppRoot(
                         },
                         onDiagnosePlayer = {
                             com.eleventv.tv.ui.player.PlayerCompat.analyze(
-                                com.eleventv.tv.ui.player.PlayerCompatProbe.probe(context),
+                                com.eleventv.tv.ui.player.PlayerCompatProbe.probeCached(context),
                                 settings.decoder,
                             )
                         },

@@ -724,6 +724,9 @@ object FilenameParser {
     /** 分辨率角标。供 UI 从已入库的文件名回算——旧库没有这个字段时也能显示。 */
     fun qualityOf(fileName: String): String? = detectQuality(fileName.substringBeforeLast('.', fileName))
 
+    /** 视频编码角标：`H.265` / `H.264` / `AV1` / `VP9`，无则 null。与 [parse] 共用同一套规则。 */
+    fun codecOf(fileName: String): String? = detectCodec(fileName.substringBeforeLast('.', fileName))
+
     /**
      * 动态范围角标：`DV` / `HDR10+` / `HDR10` / `HDR`，无则 null。
      *

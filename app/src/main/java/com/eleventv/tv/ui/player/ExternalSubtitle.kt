@@ -33,15 +33,8 @@ data class ExternalSubtitleMatch(
     val score: Int,
 )
 
-/** 只支持 Media3 能直接作为 SingleSample 文本字幕解析的格式 */
-private val MIME_BY_EXT = mapOf(
-    "srt" to "application/x-subrip",
-    "ass" to "text/x-ssa",
-    "ssa" to "text/x-ssa",
-    "vtt" to "text/vtt",
-    "ttml" to "application/ttml+xml",
-    "dfxp" to "application/ttml+xml",
-)
+/** 只支持 Media3 能直接作为 SingleSample 文本字幕解析的格式（与格式矩阵共用一份清单） */
+private val MIME_BY_EXT: Map<String, String> = PlaybackFormats.SUBTITLE_MIMES
 
 /** 字幕文件名尾部的语言标记：匹配时要剥掉，否则 `Movie.chs.srt` 配不上 `Movie.mkv` */
 private val LANGUAGE_TAGS = mapOf(

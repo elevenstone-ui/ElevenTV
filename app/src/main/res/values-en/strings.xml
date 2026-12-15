@@ -129,6 +129,41 @@
     <string name="compat_dv_no_decoder">Dolby Vision is not supported on this device; DV videos may fail or show wrong colors</string>
     <string name="compat_dv_no_display">Can decode Dolby Vision, but the display does not support it; it will show as normal</string>
 
+    <string name="settings_format_test">Playback format check</string>
+    <string name="settings_format_test_desc">Checks whether common containers, video/audio codecs, HDR and subtitle formats are recognized correctly. Works offline and changes nothing.</string>
+    <string name="settings_format_test_run">Run test</string>
+    <string name="settings_format_test_title">Playback format check</string>
+    <string name="format_test_all_pass_fmt">All %1$d checks passed: common formats are recognized correctly.</string>
+    <string name="format_test_some_fail_fmt">%1$d of %2$d checks passed; failures:</string>
+    <string name="format_test_failure_line_fmt">✗ %1$s (%2$s): expected %3$s, got %4$s</string>
+    <string name="format_test_field_container">Container</string>
+    <string name="format_test_field_support">Container support</string>
+    <string name="format_test_field_video">Video codec</string>
+    <string name="format_test_field_audio">Audio codec</string>
+    <string name="format_test_field_range">Dynamic range</string>
+    <string name="format_test_field_quality">Quality</string>
+    <string name="format_test_field_subtitle">Subtitle format</string>
+    <string name="compat_summary_ok">Plays normally</string>
+    <string name="compat_summary_warn_fmt">Risk: %1$s</string>
+    <string name="compat_summary_fail_fmt">May not play: %1$s</string>
+    <string name="format_detail_container_full">%1$s container supported</string>
+    <string name="format_detail_container_partial">%1$s container has limited support; old codecs may not play</string>
+    <string name="format_detail_container_unsupported">%1$s container is not supported by the player</string>
+    <string name="format_detail_container_unknown">Unknown container format (%1$s)</string>
+    <string name="format_detail_video_hw">%1$s hardware decoding available</string>
+    <string name="format_detail_video_sw">%1$s software decoding only; high bitrate may stutter</string>
+    <string name="format_detail_video_missing">No %1$s decoder on this device; may fail to play</string>
+    <string name="format_detail_video_legacy">%1$s is a legacy codec; playback depends on the device</string>
+    <string name="format_detail_audio_ok">%1$s audio supported</string>
+    <string name="format_detail_audio_missing">%1$s audio is not supported; sound may be missing</string>
+    <string name="format_detail_audio_dependent">%1$s audio depends on device or receiver support</string>
+    <string name="format_detail_hdr_ok">%1$s supported</string>
+    <string name="format_detail_hdr_no_display">Display does not support %1$s; it will show as normal</string>
+    <string name="format_detail_hdr_no_decoder">No 10-bit decoder on this device; %1$s cannot display properly</string>
+    <string name="format_detail_hdr10plus_no_display">Display does not support HDR10+; %1$s will show as HDR10</string>
+    <string name="format_detail_dv_no_decoder">Dolby Vision is not supported on this device; DV videos may fail or show wrong colors</string>
+    <string name="format_detail_dv_no_display">Can decode Dolby Vision, but the display does not support it; it will show as normal</string>
+
     <!-- ==================== Media library ==================== -->
     <string name="settings_library_state">Library status</string>
     <string name="settings_library_entries">Titles found</string>
@@ -508,6 +543,7 @@
     <string name="tech_quality">Quality</string>
     <string name="tech_codec">Codec</string>
     <string name="tech_source">Source</string>
+    <string name="tech_compatibility">Compatibility</string>
     <string name="tech_files_count_fmt">%1$d files</string>
     <string name="tech_duration_hm_fmt">%1$d h %2$d min</string>
     <string name="tech_duration_h_fmt">%1$d h</string>

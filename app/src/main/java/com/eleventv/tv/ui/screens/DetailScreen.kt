@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -62,8 +63,11 @@ import com.eleventv.tv.data.repo.continueFileFor
 import com.eleventv.tv.data.repo.episodeLabel
 import com.eleventv.tv.ui.DetailText
 import com.eleventv.tv.ui.FocusRules
+import com.eleventv.tv.ui.FormatCompatText
 import com.eleventv.tv.ui.TechFacts
 import com.eleventv.tv.ui.TechStrings
+import com.eleventv.tv.ui.player.PlaybackFormats
+import com.eleventv.tv.ui.player.PlayerCompatProbe
 import com.eleventv.tv.ui.components.CastCard
 import com.eleventv.tv.ui.components.EpisodePosterCard
 import com.eleventv.tv.ui.components.HSpace
@@ -178,8 +182,17 @@ fun DetailScreen(
     // 文案走 LocalResources：切语言时这份 Resources 会换，remember 的 key 里带上它，
     // 面板就会跟着重算（LocalContext 在就地切语言时是不变的，不能拿它当 key）。
     val techRes = LocalResources.current
-    val techFacts = remember(entry.files, serverName, techRes) {
-        TechFacts.panel(TechStrings.of(techRes), entry.files, serverName)
+    val appContext = LocalContext.current.applicationContext
+    // 兼容性结论按第一个文件的文件名 + 本机解码能力算；拿不到能力快照就不显示这一行
+    val formatCompat = remember(entry.files, techRes) {
+        val file = entry.files.firstOrNull() ?: return@remember null
+        runCatching {
+            val profile = PlayerCompatProbe.probeCached(appContext)
+            FormatCompatText.summary(techRes, PlaybackFormats.assess(file.fileName, profile))
+        }.getOrNull()
+    }
+    val techFacts = remember(entry.files, serverName, techRes, formatCompat) {
+        TechFacts.panel(TechStrings.of(techRes), entry.files, serverName, formatCompat)
     }
 
     Box(

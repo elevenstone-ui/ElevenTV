@@ -42,13 +42,15 @@ class TechFactsTest {
         R.string.tech_quality -> "画质"
         R.string.tech_codec -> "编码"
         R.string.tech_source -> "媒体来源"
+        R.string.tech_compatibility -> "兼容性"
         else -> error("unexpected labelRes $id")
     }
 
     private fun panel(
         files: List<MediaFile>,
         serverName: String? = null,
-    ): Map<String, String> = TechFacts.panel(ZhStrings, files, serverName)
+        compatibility: String? = null,
+    ): Map<String, String> = TechFacts.panel(ZhStrings, files, serverName, compatibility)
         .associate { labelOf(it.labelRes) to it.value }
 
     private fun labels(files: List<MediaFile>): List<String> =
@@ -181,5 +183,13 @@ class TechFactsTest {
     @Test
     fun `文件名没写编码时不出现编码行`() {
         assertTrue("编码" !in panel(listOf(file("a.mkv"))))
+    }
+
+    @Test
+    fun `传入兼容性结论时显示兼容性行，空则不显示`() {
+        val withCompat = panel(listOf(file("a.mkv")), compatibility = "可正常播放")
+        assertEquals("可正常播放", withCompat["兼容性"])
+        assertTrue("兼容性" !in panel(listOf(file("a.mkv"))))
+        assertTrue("兼容性" !in panel(listOf(file("a.mkv")), compatibility = "  "))
     }
 }
