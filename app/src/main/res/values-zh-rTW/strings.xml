@@ -290,6 +290,7 @@
     <string name="live_key_world">全球直播源 M3U</string>
     <string name="live_key_epg">EPG 節目單源</string>
     <string name="live_key_epg_ph">填一個 XMLTV 位址（如 https://example.com/epg.xml）；留空則不顯示節目單</string>
+    <string name="live_key_epg_invalid">位址需以 http:// 或 https:// 開頭</string>
     <string name="live_key_field">M3U 位址</string>
     <string name="live_key_placeholder">留空儲存 = 該欄目拉不到頻道；填一個可存取的 M3U 連結</string>
 
@@ -475,6 +476,8 @@
     <string name="live_signal_none">無訊號</string>
     <string name="live_probing">偵測中</string>
     <string name="live_no_epg">暫無節目表</string>
+    <string name="live_epg_error">節目表擷取失敗</string>
+    <string name="live_epg_error_stale">節目表擷取失敗，正在顯示上次的快取</string>
     <string name="ob_read_dir_fail">無法讀取目錄</string>
     <string name="ob_connect_fail">連線失敗</string>
     <string name="ob_title">連接你的 NAS</string>

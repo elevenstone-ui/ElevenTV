@@ -58,6 +58,8 @@ fun IptvSettings(
     val keyPlaceholder = stringResource(R.string.live_key_placeholder)
     val keyEpgTitle = stringResource(R.string.live_key_epg)
     val keyEpgPlaceholder = stringResource(R.string.live_key_epg_ph)
+    val keyEpgInvalid = stringResource(R.string.live_key_epg_invalid)
+    val context = androidx.compose.ui.platform.LocalContext.current
 
 
     SettingsSectionScaffold(
@@ -124,6 +126,14 @@ fun IptvSettings(
                             value = settings.epgUrl,
                             fieldLabel = keyFieldLabel,
                             placeholder = keyEpgPlaceholder,
+                            // 留空 = 清除 EPG 源；填了就必须是 http/https 地址，否则不保存并提示
+                            // （审查 P0-3：填错地址以前会在拉取时崩直播页）
+                            validate = { v ->
+                                v.isBlank() ||
+                                    ((v.startsWith("http://", true) || v.startsWith("https://", true)) &&
+                                        v.substringAfter("://", "").isNotBlank())
+                            },
+                            invalidMessage = keyEpgInvalid,
                             apply = { s, v -> s.copy(epgUrl = v) },
                         )
                     },
@@ -218,8 +228,15 @@ fun IptvSettings(
             value = draft,
             onValueChange = { draft = it },
             onConfirm = {
-                onUpdateSettings { s -> edit.apply(s, draft.trim()) }
-                keyEdit = null
+                val value = draft.trim()
+                if (edit.validate?.invoke(value) == false) {
+                    android.widget.Toast
+                        .makeText(context, edit.invalidMessage.orEmpty(), android.widget.Toast.LENGTH_SHORT)
+                        .show()
+                } else {
+                    onUpdateSettings { s -> edit.apply(s, value) }
+                    keyEdit = null
+                }
             },
             onDismiss = { keyEdit = null },
             // 文案必须与实际行为一致：

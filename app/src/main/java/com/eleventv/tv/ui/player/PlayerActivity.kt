@@ -143,8 +143,8 @@ class PlayerActivity : ComponentActivity() {
                 val srv = repo.serverOf(target.serverId)
                 if (srv == null) emptyList() else listSiblingNames(srv, repo.smb, target.path)
             },
-            // 播放器内切解码方式只对本次播放生效：PlayerState 是局部状态，
-            // 不写回全局设置——用户明确反馈过「A 片里切了硬解，设置里也被改掉」是误伤
+            // 播放器内切解码方式只对本次播放器会话（含换集）生效：PlayerState 是局部状态，
+            // 不写回全局设置——用户明确反馈过「A 片里切了硬解，设置里也被改掉」是误伤（审查 P1-17）
             onDecoderChosen = {},
         )
         state = player

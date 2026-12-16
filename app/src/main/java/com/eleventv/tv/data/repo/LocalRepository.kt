@@ -33,6 +33,7 @@ import com.eleventv.tv.data.smb.SmbStorage
 import com.eleventv.tv.data.iptv.EpgProgram
 import com.eleventv.tv.data.iptv.EpgResult
 import com.eleventv.tv.data.iptv.EpgService
+import com.eleventv.tv.data.iptv.XmltvParser
 import com.eleventv.tv.data.iptv.IptvResult
 import com.eleventv.tv.data.iptv.IptvService
 import com.eleventv.tv.data.iptv.IptvTab
@@ -143,6 +144,8 @@ class LocalRepository(
     private val _liveProbe = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     /** EPG 节目单：tvgId → 该频道所有节目（按开始时间升序），随 [refreshEpg] 刷新 */
     private val _epgPrograms = MutableStateFlow<Map<String, List<EpgProgram>>>(emptyMap())
+    /** EPG 最近一次刷新结果（stale / error 供直播页提示，不只是一个节目表） */
+    private val _epgResult = MutableStateFlow(EpgResult())
 
     /**
      * 直播源抓取服务。缓存文件 [iptvCacheStore] 按源 URL 存「M3U 原文 + ETag/Last-Modified」，
@@ -153,12 +156,14 @@ class LocalRepository(
     }
 
     /**
-     * EPG（XMLTV 节目单）抓取服务。缓存文件 [epgCacheStore] 存「解析后的节目索引 + ETag/Last-Modified」，
-     * 抓取走 [Http.getWithMeta]（带条件请求），服务端没变就 304 复用缓存索引。
-     * 单源一份，无需多源互斥锁。
+     * EPG（XMLTV 节目单）抓取服务。缓存文件 [epgCacheStore] 存「解析后的节目索引 + 来源 URL + ETag/Last-Modified」，
+     * 抓取走 [Http.getWithMetaParsed]（条件请求 + 流式解析，整份 XML 不进内存，超时按大文件放宽），
+     * 服务端没变就 304 复用缓存索引。单源一份，内部自带互斥锁。
      */
     private val epgService = EpgService(epgCacheStore) { url, headers ->
-        Http.getWithMeta(url, headers)
+        Http.getWithMetaParsed(url, headers, callTimeoutMs = Http.EPG_CALL_TIMEOUT_MS) { reader ->
+            XmltvParser.parse(reader)
+        }
     }
 
     /**
@@ -195,10 +200,17 @@ class LocalRepository(
     override val liveFavorites: StateFlow<List<LiveChannel>> = _liveFavorites.asStateFlow()
     override val liveProbe: StateFlow<Map<String, Boolean>> = _liveProbe.asStateFlow()
     override val epgPrograms: StateFlow<Map<String, List<EpgProgram>>> = _epgPrograms.asStateFlow()
+    override val epgResult: StateFlow<EpgResult> = _epgResult.asStateFlow()
 
     private val scanMutex = Mutex()
     private val scrapeMutex = Mutex()
     private val settingsMutex = Mutex()
+    /** EPG 刷新互斥：串行化「读缓存 → 抓取 → 写缓存」，并发刷新不会互相覆盖（审查 P1-7） */
+    private val epgMutex = Mutex()
+    /** 收藏落盘互斥：CAS 之后写「此刻的最新值」，避免并发落盘顺序倒置写回旧列表（审查 P1-15） */
+    private val liveFavoritesMutex = Mutex()
+    /** EPG 刷新代际：只有最新一次刷新能写回状态流，旧请求晚到也不覆盖新结果 */
+    private val epgGeneration = java.util.concurrent.atomic.AtomicInteger(0)
 
     /**
      * 保护 [_servers] 的「读 → 改 → 写回 → 落盘」整段（2.2.9 新增）。
@@ -255,6 +267,11 @@ class LocalRepository(
             _playback.value = playbackStore.read(playbackSerializer, emptyList())
             _trackPrefs.value = trackPrefStore.read(trackPrefSerializer, emptyList())
             _liveFavorites.value = liveFavoritesStore.read(liveFavoritesSerializer, emptyList())
+            // 先把磁盘里「同源」的 EPG 缓存发布出去：进直播页先有节目可看，不必等网络刷新
+            // （审查 P2-7）。缓存 URL 与当前设置不一致时不发布，避免换源后先闪旧源节目。
+            val cachedEpg = epgService.cached(_settings.value.epgUrl)
+            _epgPrograms.value = cachedEpg?.programsByChannel ?: emptyMap()
+            _epgResult.value = cachedEpg ?: EpgResult()
             _ready.value = true
             Log.i(TAG, "已载入 ${_servers.value.size} 个服务器、${_library.value.entries.size} 个条目")
         }
@@ -891,7 +908,8 @@ class LocalRepository(
             // （前缀不一致的蓝色星球 / 蓝色星球2 此时已各有 tmdbId，id 相同则并、不同则靠剧名兜底）。
             // 全库过一遍再落盘，并把播放记录按文件路径重新挂回（合并后条目 id 会变）。
             val fullMerged = mergeEntries(_library.value.entries)
-            publishLibrary(fullMerged)
+            // 与 mergeAndSave 共用同一把 saveLock：避免批量落盘的「映射旧值」把刚合并的快照覆盖回去
+            synchronized(saveLock) { publishLibrary(fullMerged) }
             saveLibrary()
             remapPlayback(fullMerged)
             remapTrackPrefs(fullMerged)
@@ -1024,9 +1042,20 @@ class LocalRepository(
      *   每集写 `<文件名>.nfo`。
      */
     override suspend fun exportNfo(): AppText = withContext(Dispatchers.IO) {
+        // 与扫描 / 刮削互斥（审查 P1-13）：否则导出期间库被改，写出的 NFO 可能是旧元数据；
+        // 更糟的是写出的旧 NFO 会被下一轮扫描的 NfoImporter 读回，覆盖刚刮削的新结果。
+        scanMutex.withLock {
+            scrapeMutex.withLock {
+                exportNfoLocked()
+            }
+        }
+    }
+
+    /** 已持有 [scanMutex] 与 [scrapeMutex] 的 NFO 导出实现 */
+    private suspend fun exportNfoLocked(): AppText {
         val allEntries = _library.value.entries
         val exportable = allEntries.filter { it.scraped && it.files.isNotEmpty() }
-        if (exportable.isEmpty()) return@withContext text(TextId.NFO_EXPORT_NOTHING)
+        if (exportable.isEmpty()) return text(TextId.NFO_EXPORT_NOTHING)
 
         // 目录 → 视频文件数 / 归属条目：避免平铺目录里多部影片互相覆盖 movie.nfo / tvshow.nfo
         val videosByDir = HashMap<String, Int>()
@@ -1132,7 +1161,7 @@ class LocalRepository(
                 }
             }
         }
-        AppText.Join(
+        return AppText.Join(
             buildList {
                 add(text(TextId.NFO_EXPORT_DONE, ok.get()))
                 if (failed.get() > 0) add(text(TextId.NFO_EXPORT_FAILED, failed.get()))
@@ -1412,8 +1441,11 @@ class LocalRepository(
     override fun franchises(): List<Franchise> =
         _library.value.entries
             .filter { it.kind == MediaKind.MOVIE }
-            .filter { it.franchise?.trim()?.isNotEmpty() == true }
-            .groupBy { it.franchise!!.trim() }
+            .mapNotNull { e ->
+                val name = e.franchise?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                name to e
+            }
+            .groupBy({ it.first }, { it.second })
             .map { (name, entries) ->
                 Franchise(
                     name = name,
@@ -1605,13 +1637,21 @@ class LocalRepository(
      */
     override suspend fun refreshEpg(): EpgResult {
         val url = _settings.value.epgUrl.trim()
+        // 每次刷新领一个代际号：并发刷新时（进页自动拉 + 用户点刷新）只有最新那次能写回状态流
+        val generation = epgGeneration.incrementAndGet()
         if (url.isEmpty()) {
             _epgPrograms.value = emptyMap()
+            _epgResult.value = EpgResult()
             return EpgResult()
         }
-        val r = epgService.refresh(url)
-        _epgPrograms.value = r.programsByChannel
-        return r
+        return epgMutex.withLock {
+            val r = epgService.refresh(url)
+            if (generation == epgGeneration.get()) {
+                _epgPrograms.value = r.programsByChannel
+                _epgResult.value = r
+            }
+            r
+        }
     }
 
     /**
@@ -1620,7 +1660,7 @@ class LocalRepository(
      * 收藏存的是 [LiveChannel] 快照（自带 name/logo/url），按 [LiveChannel.id] 去重。
      * 这样即便 M3U 源里某个台被下架，收藏的频道仍能靠快照直接起播。
      */
-    override suspend fun toggleLiveFavorite(channel: LiveChannel): Boolean {
+    override suspend fun toggleLiveFavorite(channel: LiveChannel): Boolean = liveFavoritesMutex.withLock {
         // 用 compareAndSet 循环做原子 CAS：「读 value → 算新值 → 写回」不是原子的，
         // 快速连点时两次调用若都基于同一旧值会互相覆盖（一次加、一次删各算各的，
         // 最终态取决于谁后写）。CAS 失败（期间有别的写入）就重读重试，保证不丢操作。
@@ -1636,12 +1676,13 @@ class LocalRepository(
             current = _liveFavorites.value
         } while (true)
 
-        val nowFavorite = next.any { it.id == channel.id }
-        // 落盘失败不影响内存态（下次启动会丢这一个收藏，但 App 不崩）
+        // 落盘失败不影响内存态（下次启动会丢这一个收藏，但 App 不崩）。
+        // 在互斥锁内写「此刻的最新值」：以前 CAS 之后各自写自己算出的 next，
+        // 并发时落盘顺序一倒就写回旧列表，重启后丢收藏（审查 P1-15）。
         withContext(Dispatchers.IO) {
-            liveFavoritesStore.write(liveFavoritesSerializer, next)
+            liveFavoritesStore.write(liveFavoritesSerializer, _liveFavorites.value)
         }
-        return nowFavorite
+        _liveFavorites.value.any { it.id == channel.id }
     }
 
     override fun isLiveFavorite(id: String): Boolean = _liveFavorites.value.any { it.id == id }

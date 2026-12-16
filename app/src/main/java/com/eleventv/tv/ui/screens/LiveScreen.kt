@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -39,6 +40,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -49,7 +51,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.eleventv.tv.R
+import com.eleventv.tv.data.iptv.EpgPreview
 import com.eleventv.tv.data.iptv.EpgProgram
+import com.eleventv.tv.data.iptv.EpgResult
 import com.eleventv.tv.data.iptv.IptvTab
 import com.eleventv.tv.data.iptv.LiveChannel
 import com.eleventv.tv.data.repo.ElevenRepository
@@ -65,11 +69,16 @@ import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
 import com.eleventv.tv.ui.design.focusRing
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** 无筛选时默认展示的前 N 台，其余折叠；够遥控器在几屏内找到常用台，又不至于一次铺上千行 */
 private const val COLLAPSED_LIMIT = 50
+
+/** 预览栏 EPG「现在播 / 接下来」的刷新节拍：15 秒足够跨过节目边界，开销可忽略 */
+private const val EPG_TICK_MS = 15_000L
 
 /**
  * 直播页：左栏分类（收藏 / 国内 / 全球）、中栏频道列表、右栏预览。
@@ -123,6 +132,8 @@ fun LiveScreen(
     val favorites by repo.liveFavorites.collectAsState()
     val probe by repo.liveProbe.collectAsState()
     val epg by repo.epgPrograms.collectAsState()
+    val epgResult by repo.epgResult.collectAsState()
+    val settings by repo.settings.collectAsState()
     val isFavoritesTab = tab == IptvTab.FAVORITES
     val channels = when (tab) {
         IptvTab.FAVORITES -> favorites
@@ -200,7 +211,9 @@ fun LiveScreen(
                 it.language.contains(trimmedQuery, ignoreCase = true)
         }
     }
-    val collapsed = trimmedQuery.isEmpty() && !expanded
+    // 只有真被截断（多于 COLLAPSED_LIMIT 台）才算折叠：否则 8 台收藏也会出现
+    // 「展开全部 8 台」的按钮，既没有可展开的东西，又把中栏底部撑得比两侧栏低。
+    val collapsed = trimmedQuery.isEmpty() && !expanded && filtered.size > COLLAPSED_LIMIT
     val visible = if (collapsed) filtered.take(COLLAPSED_LIMIT) else filtered
 
     // 右栏预览哪一台：焦点所在的那台；还没聚焦过就用列表第一台。
@@ -253,23 +266,19 @@ fun LiveScreen(
         onDispose { repo.stopProbe() }
     }
 
-    // EPG 是全局单源：进直播页拉一次（带条件请求 + 失败回落缓存），不随栏目切换重拉。
-    LaunchedEffect(Unit) {
-        repo.refreshEpg()
-    }
-
-    // 预览频道现在的 / 接下来的节目：按 tvgId 在 EPG 表里点查，没有就 null（显示「暂无节目单」）
-    val previewNow: EpgProgram? = remember(previewChannel, epg) {
-        val tvg = previewChannel?.tvgId?.takeIf { it.isNotBlank() } ?: return@remember null
-        val programs = epg[tvg] ?: return@remember null
-        val now = System.currentTimeMillis()
-        programs.firstOrNull { it.startMillis <= now && now < it.endMillis }
-    }
-    val previewNext: EpgProgram? = remember(previewChannel, epg) {
-        val tvg = previewChannel?.tvgId?.takeIf { it.isNotBlank() } ?: return@remember null
-        val programs = epg[tvg] ?: return@remember null
-        val now = System.currentTimeMillis()
-        programs.firstOrNull { it.startMillis >= now }
+    // EPG 是全局单源：进直播页拉一次（带条件请求 + 失败回落缓存），不随栏目切换重拉；
+    // 但 EPG 源地址一变必须重拉（审查 P1-5）。
+    // 异常一律在页内消化：EpgService 已把网络/解析失败转成 EpgResult.error，这里再兜一层，
+    // 绝不让一次拉取失败把直播页带崩（审查 P0-1 / P0-3）。
+    val epgUrl = settings.epgUrl
+    LaunchedEffect(epgUrl) {
+        try {
+            repo.refreshEpg()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 错误状态由 epgResult 反映，这里不重抛
+        }
     }
 
     /** 切某频道收藏态；返回后的新值由 [favoriteIds] 自动驱动 UI 重绘 */
@@ -294,20 +303,24 @@ fun LiveScreen(
         )
 
         // ---- 中栏：状态 + 搜索 + 列表 ----
+        // 上下内边距与左右两栏一致（D.Xl）：三栏顶边、底边都在同一条线上。
+        // 之前中栏没加 padding，状态行自己带 top=Xl；收藏栏不显示状态行/搜索框，
+        // 但那个空 Row 的 padding 还在，把列表整体压下去一截、底部又多出列表区，
+        // 看起来中栏比左右两栏「矮一截、低一头」。
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .padding(start = D.Lg, end = D.Lg),
+                .padding(start = D.Lg, end = D.Lg, top = D.Xl, bottom = D.Xl),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(D.Lg),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = D.Xl, bottom = D.Md),
-            ) {
-                if (!isFavoritesTab) {
+            if (!isFavoritesTab) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(D.Lg),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = D.Md),
+                ) {
                     statusLine(
                         shown = visible.size,
                         total = channels.size,
@@ -317,9 +330,7 @@ fun LiveScreen(
                         hidden = hiddenByProbe,
                         collapsed = collapsed,
                     )
-                }
-                Box(Modifier.weight(1f))
-                if (!isFavoritesTab) {
+                    Box(Modifier.weight(1f))
                     TvButton(
                         onClick = { refresh() },
                         label = if (refreshing) {
@@ -333,9 +344,7 @@ fun LiveScreen(
                         loading = refreshing,
                     )
                 }
-            }
 
-            if (!isFavoritesTab) {
                 TvTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -344,9 +353,9 @@ fun LiveScreen(
                     upFocusRequester = railFocus,
                     modifier = Modifier.fillMaxWidth(),
                 )
-            }
 
-            VSpace(D.Sm)
+                VSpace(D.Sm)
+            }
 
             when {
                 isFavoritesTab && filtered.isEmpty() -> {
@@ -409,8 +418,10 @@ fun LiveScreen(
                 else -> {
                     LazyColumn(
                         contentPadding = PaddingValues(
-                            top = D.Sm,
-                            bottom = 96.dp,
+                            // 收藏栏没有表头/搜索框，首行直接贴中栏顶边（与左右两栏顶边对齐）；
+                            // 底部也不留 96dp 空白，末项落在中栏底边，和右栏底边同线。
+                            top = if (isFavoritesTab) 0.dp else D.Sm,
+                            bottom = if (isFavoritesTab) 0.dp else 96.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(D.Md),
                         modifier = Modifier
@@ -465,8 +476,8 @@ fun LiveScreen(
             channel = previewChannel,
             signal = previewChannel?.let { probe[it.id] },
             isFavorite = previewChannel?.let { it.id in favoriteIds } == true,
-            nowProgram = previewNow,
-            nextProgram = previewNext,
+            epgPrograms = epg,
+            epgResult = epgResult,
             onPlay = { channel -> onPlayChannel(channel) },
             onToggleFavorite = { channel -> toggleFavorite(channel) },
             playFocus = previewFocus,
@@ -728,16 +739,31 @@ private fun PreviewPane(
     /** 信号探测结果：true 有信号 / false 没信号 / null 还没探到 */
     signal: Boolean?,
     isFavorite: Boolean,
-    /** EPG 里该频道此刻的节目；null = 没有 EPG 数据或该台未匹配 */
-    nowProgram: EpgProgram?,
-    /** EPG 里该频道接下来的节目；null = 没有 */
-    nextProgram: EpgProgram?,
+    /** EPG 节目索引（tvgId → 节目表）；「现在/接下来」在内部查找，并随时间自动刷新 */
+    epgPrograms: Map<String, List<EpgProgram>>,
+    /** 最近一次 EPG 刷新结果：用于提示「正在使用缓存节目单 / 节目单拉取失败」 */
+    epgResult: EpgResult,
     onPlay: (LiveChannel) -> Unit,
     onToggleFavorite: (LiveChannel) -> Unit,
     playFocus: FocusRequester,
     onLeft: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 当前时间：每 15 秒走一格，节目切换（或两节目之间出现空档）时预览自动更新；
+    // 只重组这个预览栏，不会带着整页频道列表一起重组（审查 P1-2）。
+    var epgNow by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(channel?.tvgId, epgPrograms) {
+        epgNow = System.currentTimeMillis()
+        while (true) {
+            delay(EPG_TICK_MS)
+            epgNow = System.currentTimeMillis()
+        }
+    }
+    val programs = remember(channel?.tvgId, epgPrograms) {
+        EpgPreview.channelPrograms(epgPrograms, channel?.tvgId)
+    }
+    val pick = remember(programs, epgNow) { EpgPreview.pick(programs, epgNow) }
+
     val shape = RoundedCornerShape(D.RadiusWide)
     Column(
         modifier = modifier
@@ -814,17 +840,17 @@ private fun PreviewPane(
         // EPG：有节目就显示「现在播 / 接下来」，没有就如实写「暂无节目单」。
         // 时间按设备本地时区渲染（EpgProgram 里存的是 UTC 毫秒）。
         when {
-            nowProgram != null || nextProgram != null -> {
-                if (nowProgram != null) {
+            pick.now != null || pick.next != null -> {
+                if (pick.now != null) {
                     EpgProgramLine(
                         label = stringResource(R.string.live_epg_now),
-                        program = nowProgram,
+                        program = pick.now,
                     )
                 }
-                if (nextProgram != null) {
+                if (pick.next != null) {
                     EpgProgramLine(
                         label = stringResource(R.string.live_epg_next),
-                        program = nextProgram,
+                        program = pick.next,
                     )
                 }
             }
@@ -836,6 +862,18 @@ private fun PreviewPane(
                     maxLines = 3,
                 )
             }
+        }
+        // 拉取失败 / 用的是缓存：如实告知，别让用户以为节目单就这些（审查 P1-4）
+        if (epgResult.error != 0) {
+            VSpace(D.Xs)
+            TvText(
+                text = stringResource(
+                    if (epgResult.stale) R.string.live_epg_error_stale else R.string.live_epg_error,
+                ),
+                style = T.Caption,
+                color = C.Gold,
+                maxLines = 2,
+            )
         }
 
         Box(Modifier.weight(1f))
@@ -881,11 +919,17 @@ private fun EpgProgramLine(
     label: String,
     program: EpgProgram,
 ) {
-    val fmt = remember { java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()) }
-    val start = fmt.format(java.util.Date(program.startMillis))
-    val end = fmt.format(java.util.Date(program.endMillis))
-    // 节目名空时不显「（无）」，直接只显示时间，避免一行全是占位
-    val title = program.title.ifBlank { program.category }
+    // 用 LocalConfiguration 驱动重算：切语言是就地重组（不 recreate），remember 里捕获旧
+    // Locale 的 SimpleDateFormat 不会跟着换 locale（审查 P1-18）。HH:mm 只涉时间数字格式。
+    val locale = LocalConfiguration.current.locales[0]
+    val fmt = remember(locale) {
+        java.time.format.DateTimeFormatter.ofPattern("HH:mm", locale)
+            .withZone(java.time.ZoneId.systemDefault())
+    }
+    val start = fmt.format(java.time.Instant.ofEpochMilli(program.startMillis))
+    val end = fmt.format(java.time.Instant.ofEpochMilli(program.endMillis))
+    // 节目名空时不显「（无）」：优先取第一个类别（多个 genre 用「 · 」拼接，整串当标题太长）
+    val title = program.title.ifBlank { program.category.substringBefore(" · ").trim() }
 
     VSpace(D.Sm)
     Row(
@@ -897,7 +941,7 @@ private fun EpgProgramLine(
             style = T.Caption.copy(fontWeight = FontWeight(700)),
             color = C.Mint,
             maxLines = 1,
-            modifier = Modifier.width(72.dp),
+            modifier = Modifier.widthIn(min = 72.dp),
         )
         Column(Modifier.weight(1f)) {
             if (title.isNotBlank()) {

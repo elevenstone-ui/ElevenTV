@@ -92,6 +92,9 @@ data class KeyEdit(
     val value: String,
     val fieldLabel: String? = null,
     val placeholder: String? = null,
+    /** 可选的输入校验：返回 false 时不保存并提示 [invalidMessage]（如 URL 必须以 http/https 开头） */
+    val validate: ((String) -> Boolean)? = null,
+    val invalidMessage: String? = null,
     val apply: (AppSettings, String) -> AppSettings,
 )
 

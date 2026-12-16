@@ -187,4 +187,47 @@ class NfoImporterTest {
         assertEquals("新片名", out.title)
         assertEquals("已有简介", out.overview)
     }
+
+    @Test
+    fun `空 NFO 不打已导入标记也不计入已刮削`() {
+        // 审查 P1-14：<movie/> 解析出全空 meta，以前也会打 nfoImported + scrapedAt，
+        // 把条目永久挡在自动刮削之外。没有实际字段变化就不该打标。
+        val f = file("电影/空NFO/某片.mkv")
+        val original = entry(MediaKind.MOVIE, listOf(f))
+        val out = NfoImporter.apply(
+            listOf(original),
+            mapOf("s1|media|电影/空NFO/某片.nfo" to "<movie/>"),
+            now = 1234L,
+        ).single()
+        assertEquals(original, out)
+        assertFalse(out.nfoImported)
+        assertFalse(out.scraped)
+        assertNull(out.scrapeSource)
+    }
+
+    @Test
+    fun `只有注释的 NFO 不打已导入标记`() {
+        val f = file("电影/注释NFO/某片.mkv")
+        val original = entry(MediaKind.MOVIE, listOf(f))
+        val out = NfoImporter.apply(
+            listOf(original),
+            mapOf("s1|media|电影/注释NFO/某片.nfo" to "<!-- 只有注释 -->"),
+            now = 1234L,
+        ).single()
+        assertEquals(original, out)
+        assertFalse(out.nfoImported)
+    }
+
+    @Test
+    fun `空 episodedetails 不改动文件也不打标`() {
+        val f = file("剧/空集NFO/Show/S01E01.mkv", season = 1, episode = 1)
+        val original = entry(MediaKind.SERIES, listOf(f))
+        val out = NfoImporter.apply(
+            listOf(original),
+            mapOf("s1|media|剧/空集NFO/Show/S01E01.nfo" to "<episodedetails/>"),
+            now = 1234L,
+        ).single()
+        assertEquals(original, out)
+        assertFalse(out.nfoImported)
+    }
 }

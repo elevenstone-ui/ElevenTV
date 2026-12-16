@@ -15,6 +15,7 @@ import java.util.Locale
  * - 单集：找与视频同名的 `<文件名>.nfo`，解析 `<episodedetails>`。
  * - 应用了任意 NFO 的条目会打上 `nfoImported`、`scrapedAt`、`scrapeSource = "NFO"`：
  *   计入「已刮削」，自动刮削会跳过它，避免刚读进来的本地信息被联网结果覆盖。
+ *   只有 NFO 真的改动了条目才会打标——空 NFO（`<movie/>`）不改任何字段，不会挡住联网刮削（审查 P1-14）。
  *
  * [nfoByPath] 的 key 与 [MediaFile.id] 同格式：`serverId|share|相对路径`。
  */
@@ -35,22 +36,28 @@ object NfoImporter {
 
         if (entry.kind == MediaKind.MOVIE) {
             findMovieMeta(entry, index)?.let { meta ->
-                result = applyMeta(result, meta)
-                applied = true
+                val next = applyMeta(result, meta)
+                // 只有真的改动了条目才算「应用了 NFO」：空 `<movie/>` / 只有注释的 NFO
+                // 解析出全空的 meta，以前也会打上 nfoImported + scrapedAt，永久挡住联网刮削（审查 P1-14）。
+                if (next != result) {
+                    result = next
+                    applied = true
+                }
             }
         } else {
             findTvShowMeta(entry, index)?.let { meta ->
-                result = applyMeta(result, meta)
-                applied = true
+                val next = applyMeta(result, meta)
+                if (next != result) {
+                    result = next
+                    applied = true
+                }
             }
         }
 
         var filesChanged = false
         val newFiles = result.files.map { file ->
             val ep = findEpisode(file, index) ?: return@map file
-            applied = true
-            filesChanged = true
-            file.copy(
+            val next = file.copy(
                 episodeTitle = ep.title?.takeIf { it.isNotBlank() } ?: file.episodeTitle,
                 episodeOverview = ep.overview?.takeIf { it.isNotBlank() } ?: file.episodeOverview,
                 rating = ep.rating ?: file.rating,
@@ -58,6 +65,11 @@ object NfoImporter {
                 seasonNumber = ep.season?.takeIf { it >= 1 } ?: file.seasonNumber,
                 episodeNumber = ep.episode?.takeIf { it >= 0 } ?: file.episodeNumber,
             )
+            if (next != file) {
+                applied = true
+                filesChanged = true
+            }
+            next
         }
         if (filesChanged) {
             result = result.copy(

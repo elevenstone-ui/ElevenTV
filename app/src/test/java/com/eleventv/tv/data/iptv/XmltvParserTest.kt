@@ -158,4 +158,78 @@ class XmltvParserTest {
         assertEquals(0L, XmltvParser.parseDvbDateTime(""))
         assertEquals(0L, XmltvParser.parseDvbDateTime(null))
     }
+
+    @Test
+    fun `timestamp without offset uses device time zone`() {
+        // 审查 P1-1：无时区的时间戳按设备时区解释（以前按 UTC，东八区整体偏 8 小时）
+        val expected = java.time.LocalDateTime.of(2026, 12, 16, 8, 0, 0)
+            .atZone(java.time.ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+        assertEquals(expected, XmltvParser.parseDvbDateTime("2026-12-16T08:00:00"))
+        assertEquals(expected, XmltvParser.parseDvbDateTime("20261216080000"))
+    }
+
+    @Test
+    fun `parse from reader matches parse from string`() {
+        // 流式入口（Http.getWithMetaParsed 用）与字符串入口结果一致
+        assertEquals(XmltvParser.parse(sampleXml), XmltvParser.parse(sampleXml.reader()))
+    }
+
+    @Test
+    fun `truncated xml keeps programmes parsed before the break`() {
+        val truncated = """
+            <tv>
+              <programme start="20261216080000 +0800" stop="20261216090000 +0800" channel="cctv1">
+                <title>完整一条</title>
+              </programme>
+              <programme start="20261216090000 +0800" stop="20261216100000 +0800" channel="cctv1">
+                <title>半截
+        """.trimIndent()
+        val byChannel = XmltvParser.parse(truncated)
+        assertEquals(1, byChannel["cctv1"]?.size)
+        assertEquals("完整一条", byChannel["cctv1"]?.single()?.title)
+    }
+
+    @Test
+    fun `reader io failure is rethrown instead of returning partial result`() {
+        // 审查 P0-4：断流 / 超限是「读流失败」，必须上抛让上层丢弃半截结果；
+        // 以前一吞了之会被 EpgService 当成成功结果写进缓存。
+        val src = ("<tv><programme start=\"20261216080000 +0800\" stop=\"20261216090000 +0800\" " +
+            "channel=\"c\"><title>t</title></programme><programme channel=\"c\">").toCharArray()
+        val failing = object : java.io.Reader() {
+            private var pos = 0
+            override fun read(cbuf: CharArray, off: Int, len: Int): Int {
+                if (pos >= src.size) throw java.io.IOException("断流")
+                val n = minOf(len, src.size - pos)
+                System.arraycopy(src, pos, cbuf, off, n)
+                pos += n
+                return n
+            }
+            override fun close() = Unit
+        }
+        var thrown: java.io.IOException? = null
+        try {
+            XmltvParser.parse(failing)
+        } catch (e: java.io.IOException) {
+            thrown = e
+        }
+        assertTrue("读流失败必须上抛 IOException", thrown != null)
+    }
+
+    @Test
+    fun `overlong description is truncated`() {
+        val longDesc = "长".repeat(500)
+        val xml = """
+            <tv>
+              <programme start="20261216080000 +0800" stop="20261216090000 +0800" channel="cctv1">
+                <title>长简介</title>
+                <desc>$longDesc</desc>
+              </programme>
+            </tv>
+        """.trimIndent()
+        val p = XmltvParser.parse(xml)["cctv1"]!!.single()
+        assertTrue("简介应被截断到 200 字左右，实际 ${p.description.length}", p.description.length <= 201)
+        assertTrue(p.description.startsWith("长"))
+    }
 }

@@ -225,6 +225,13 @@ interface ElevenRepository {
     val epgPrograms: StateFlow<Map<String, List<EpgProgram>>>
 
     /**
+     * 最近一次 EPG 刷新结果：除了节目表，还带 [EpgResult.stale] / [EpgResult.error]，
+     * 直播页据此提示「正在使用缓存节目单 / 节目单拉取失败」。
+     * 冷启动 init 时若磁盘有同源缓存会先发布一份 fetchedAt > 0 的结果。
+     */
+    val epgResult: StateFlow<EpgResult>
+
+    /**
      * 拉取并解析全局 EPG 源（[com.eleventv.tv.data.model.AppSettings.epgUrl]），刷新 [epgPrograms]。
      *
      * 空 URL 直接清空并返回；带条件请求（304 复用缓存）与失败回落缓存，同 M3U 源。

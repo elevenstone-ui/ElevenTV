@@ -106,7 +106,12 @@ class PlayerState(
      * 正片照常起播，只是没有外挂字幕。
      */
     private val subtitleSiblings: suspend (MediaFile) -> List<String> = { emptyList() },
-    /** 在播放器里切了解码方式后回写设置：否则退出重进又回到旧值，用户以为没生效 */
+    /**
+     * 在播放器里切了解码方式（或解码失败自动换档）后通知调用方。
+     *
+     * 默认空实现 = **只对本次播放器会话生效**（换集沿用当前档位）；[com.eleventv.tv.ui.player.PlayerActivity]
+     * 刻意不写回全局设置——用户明确反馈过「A 片里切了硬解，设置里也被改掉」是误伤（审查 P1-17）。
+     */
     private val onDecoderChosen: (Decoder) -> Unit = {},
 ) : Player.Listener, PlayerHost {
 
@@ -467,7 +472,8 @@ class PlayerState(
     private fun applyDecoder(target: Decoder, startMs: Long, autoPlay: Boolean) {
         if (target == decoder) return
         decoder = target
-        // 回写设置：不回写的话退出播放器再进来又回到旧值
+        // 通知调用方；PlayerActivity 传的是空 lambda，所以切档只在本 PlayerState（本次播放器会话，
+        // 含换集）内生效，不回写全局设置（审查 P1-17）。
         onDecoderChosen(target)
         // 先摘 ticker 再释放旧 player，避免释放期间的同步回调把旧状态写入新播放器；
         // ticker 在 start() 里会重新 post

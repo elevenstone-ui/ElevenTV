@@ -21,7 +21,11 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import java.io.IOException
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.Reader
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -47,6 +51,18 @@ import kotlin.coroutines.resumeWithException
  * 注入池）时视为该端点被污染，换下一个端点重试——不再「首个应答无条件采信」。
  */
 object Http {
+
+    /** 普通接口响应体上限（16MB，沿用旧 DavHttp 口径）；超过即视为失败，避免 OOM */
+    const val MAX_BODY_BYTES = 16L * 1024 * 1024
+
+    /** EPG 流式下载上限：XMLTV 可以很大，但不能无限 */
+    const val MAX_STREAM_BYTES = 256L * 1024 * 1024
+
+    /** 常规请求整通总超时（与 buildClient 的 callTimeout 一致） */
+    private const val DEFAULT_CALL_TIMEOUT_MS = 60_000L
+
+    /** EPG 大文件下载的整通总超时：60 秒拉不完几十 MB 的 XMLTV，以前每拉必超时 */
+    const val EPG_CALL_TIMEOUT_MS = 10 * 60 * 1000L
 
     private val dohHosts = setOf("api.tmdb.org", "api.themoviedb.org", "image.tmdb.org")
 
@@ -214,9 +230,12 @@ object Http {
      * 取消时立刻 `call.cancel()` 断开 socket，[withContext] 得以在当前挂起点抛
      * `CancellationException` 退出。
      */
-    private suspend fun executeCancellable(request: Request): Response =
+    private suspend fun executeCancellable(
+        request: Request,
+        on: OkHttpClient = client,
+    ): Response =
         suspendCancellableCoroutine { cont ->
-            val call = client.newCall(request)
+            val call = on.newCall(request)
             cont.invokeOnCancellation { runCatching { call.cancel() } }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -230,22 +249,64 @@ object Http {
             })
         }
 
-    /** 发起 GET，返回 `状态码 to 响应体`；异常时状态码为 0（供凭证轮换与网络诊断区分失败类型）。 */
+    /** 按需切换总超时：共享连接池与拦截器，仅换 callTimeout；与默认一致时直接返回共享 client。 */
+    private fun clientWithTimeout(timeoutMs: Long): OkHttpClient =
+        if (timeoutMs == DEFAULT_CALL_TIMEOUT_MS) {
+            client
+        } else {
+            client.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+        }
+
+    /** Log 在 JVM 单测里是未实现的桩（直接调用会抛）：记日志失败不能盖掉真正的网络异常 */
+    private fun logW(msg: String) {
+        runCatching { Log.w(TAG, msg) }
+    }
+
+    /**
+     * 有界读取响应体：超过 [maxBytes] 返回 null。
+     *
+     * 以前直接 `body.string()`，一个超大响应（EPG / 用户填的野源 / 被劫持的链接）能把
+     * 2GB 内存的电视直接 OOM（审查 P1-10）。先看 Content-Length 快速拒绝，再按
+     * `maxBytes + 1` 探测真实长度——别信服务端一定给正确的长度。
+     */
+    private fun readBoundedText(body: ResponseBody, maxBytes: Long = MAX_BODY_BYTES): String? {
+        val declared = body.contentLength()
+        if (declared > maxBytes) return null
+        val source = body.source()
+        source.request(maxBytes + 1)
+        if (source.buffer.size > maxBytes) return null
+        val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+        return source.buffer.readString(charset)
+    }
+
+    /**
+     * 发起 GET，返回 `状态码 to 响应体`；异常时状态码为 0（供凭证轮换与网络诊断区分失败类型）。
+     *
+     * URL 校验必须在 try 之内：`Request.Builder().url()` 对非法地址抛 IllegalArgumentException，
+     * 放到外面的话用户在设置页填错一个地址就能把调用方协程直接崩掉（审查 P0-3）。
+     */
     suspend fun getWithStatus(
         url: String,
         headers: Map<String, String> = emptyMap(),
     ): Pair<Int, String?> = withContext(Dispatchers.IO) {
-        val builder = Request.Builder().url(url).get()
-        headers.forEach { (k, v) -> builder.header(k, v) }
         try {
+            val builder = Request.Builder().url(url).get()
+            headers.forEach { (k, v) -> builder.header(k, v) }
             executeCancellable(builder.build()).use { resp ->
-                resp.code to resp.body?.string()
+                val body = resp.body ?: return@use resp.code to null
+                val text = readBoundedText(body)
+                if (text == null) {
+                    logW("响应体超过 ${MAX_BODY_BYTES} 字节上限，已放弃：${url.redact()}")
+                    0 to null
+                } else {
+                    resp.code to text
+                }
             }
         } catch (e: CancellationException) {
             // 取消必须继续上抛：吞掉会让外层以为「请求失败了」，继续走回落缓存的逻辑
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "请求失败 ${url.redact()}：${e.message}")
+            logW("请求失败 ${url.redact()}：${e.message}")
             0 to null
         }
     }
@@ -267,28 +328,122 @@ object Http {
      * 与 [getWithStatus] 的区别：那里只要状态码与体，这里额外取出
      * ETag / Last-Modified——下次请求带着 If-None-Match / If-Modified-Since，
      * 服务端没变就回 304，省掉重复下载与重复解析。
+     *
+     * @param callTimeoutMs 整通请求的总超时；大文件（如 M3U）可传更长
      */
     suspend fun getWithMeta(
         url: String,
         headers: Map<String, String> = emptyMap(),
+        callTimeoutMs: Long = DEFAULT_CALL_TIMEOUT_MS,
     ): ResponseMeta = withContext(Dispatchers.IO) {
-        val builder = Request.Builder().url(url).get()
-        headers.forEach { (k, v) -> builder.header(k, v) }
         try {
-            executeCancellable(builder.build()).use { resp ->
+            val builder = Request.Builder().url(url).get()
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            executeCancellable(builder.build(), clientWithTimeout(callTimeoutMs)).use { resp ->
+                val body = resp.body
+                val text = if (resp.code in 200..299 && body != null) readBoundedText(body) else null
+                if (resp.code in 200..299 && body != null && text == null) {
+                    logW("响应体超过 ${MAX_BODY_BYTES} 字节上限，已放弃：${url.redact()}")
+                    return@use ResponseMeta(code = 0)
+                }
                 ResponseMeta(
                     code = resp.code,
                     etag = resp.header("ETag")?.removeSurrounding("\""),
                     lastModified = resp.header("Last-Modified"),
-                    body = if (resp.code in 200..299) resp.body?.string() else null,
+                    body = text,
                 )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "请求失败 ${url.redact()}：${e.message}")
+            logW("请求失败 ${url.redact()}：${e.message}")
             ResponseMeta(code = 0)
         }
+    }
+
+    /** 流式解析的响应元信息：[value] 仅 2xx 且解析成功时有值。 */
+    data class ParsedMeta<T>(
+        val code: Int,
+        val etag: String? = null,
+        val lastModified: String? = null,
+        val value: T? = null,
+    )
+
+    /**
+     * 流式 GET：2xx 时把响应体交给 [parse] 边读边解析，整份 body 不进内存（EPG 用）。
+     *
+     * 与 [getWithMeta] 的区别：那个把响应体整份读成 String，XMLTV 动辄几十上百 MB，
+     * 2GB 内存的电视扛不住，而且 60 秒总超时在大文件上必然失败（审查 P0-4）。
+     * 这里按 [maxBytes] 硬限（超出即判失败，不会返回半截解析结果）、总超时默认 10 分钟。
+     * 解析抛异常 / 超过上限一律返回 code = 0，调用方按「拉取失败」回落缓存。
+     */
+    suspend fun <T> getWithMetaParsed(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        callTimeoutMs: Long = EPG_CALL_TIMEOUT_MS,
+        maxBytes: Long = MAX_STREAM_BYTES,
+        parse: (Reader) -> T,
+    ): ParsedMeta<T> = withContext(Dispatchers.IO) {
+        try {
+            val builder = Request.Builder().url(url).get()
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            executeCancellable(builder.build(), clientWithTimeout(callTimeoutMs)).use { resp ->
+                val etag = resp.header("ETag")?.removeSurrounding("\"")
+                val lastModified = resp.header("Last-Modified")
+                if (resp.code !in 200..299) return@use ParsedMeta(resp.code, etag, lastModified)
+                val body = resp.body ?: return@use ParsedMeta<T>(0)
+                if (body.contentLength() > maxBytes) {
+                    logW("响应体超过 $maxBytes 字节上限，已放弃：${url.redact()}")
+                    return@use ParsedMeta<T>(0)
+                }
+                val bounded = BoundedInputStream(body.byteStream(), maxBytes)
+                val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                val value = InputStreamReader(bounded, charset).use { reader -> parse(reader) }
+                if (bounded.overflowed) {
+                    logW("响应体超过 $maxBytes 字节上限，已放弃：${url.redact()}")
+                    ParsedMeta<T>(0)
+                } else {
+                    ParsedMeta(resp.code, etag, lastModified, value)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logW("请求失败 ${url.redact()}：${e.message}")
+            ParsedMeta<T>(0)
+        }
+    }
+
+    /** 超过上限就置 [overflowed] 并抛 IOException 打断解析；由调用方事后检查 [overflowed] 丢弃半截结果。 */
+    private class BoundedInputStream(
+        private val input: InputStream,
+        private val maxBytes: Long,
+    ) : InputStream() {
+        var overflowed: Boolean = false
+            private set
+        private var count = 0L
+
+        override fun read(): Int {
+            val b = input.read()
+            if (b >= 0 && ++count > maxBytes) fail()
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = input.read(b, off, len)
+            if (n > 0) {
+                count += n
+                if (count > maxBytes) fail()
+            }
+            return n
+        }
+
+        private fun fail(): Nothing {
+            overflowed = true
+            throw IOException("响应体超过 $maxBytes 字节上限")
+        }
+
+        override fun close() = input.close()
     }
 
     /** 发起 GET，返回响应体；非 2xx 返回 null 并记日志（刮削是尽力而为，不该抛到 UI）。 */

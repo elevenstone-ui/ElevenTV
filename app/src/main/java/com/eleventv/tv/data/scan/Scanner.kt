@@ -445,7 +445,7 @@ class Scanner(private val pool: SmbPool) {
             if (prev != null && prevDir != null && prevDir.fingerprint == curFp &&
                 subtreeReplayable(prev, dirKeyPrefix, path)) {
                 snap.skippedDirs.incrementAndGet()
-                replaySubtree(snap, dirKeyPrefix, path, onFile, storage, onNfo, reuseNfo)
+                replaySubtree(snap, dirKeyPrefix, path, onFile, storage, onNfo, reuseNfo, semaphore)
                 return emptyList()
             }
         }
@@ -558,6 +558,8 @@ class Scanner(private val pool: SmbPool) {
         storage: RemoteStorage? = null,
         onNfo: ((String, String) -> Unit)? = null,
         reuseNfo: Boolean = true,
+        /** 并发限流器：回放时补读 NFO 也要限流，否则多目录并发回放会突发 N 路读（审查 P1-16） */
+        semaphore: Semaphore? = null,
     ) {
         val prev = snap.prev ?: return
         val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
@@ -576,7 +578,7 @@ class Scanner(private val pool: SmbPool) {
                 val alreadyRead = reuseNfo && snapDir.nfoFiles.any {
                     it.name == f.name && it.sizeBytes == f.sizeBytes && it.modifiedAt == f.modifiedAt
                 }
-                if (!alreadyRead && readNfo(storage, entry, child, onNfo)) {
+                if (!alreadyRead && readNfo(storage, entry, child, onNfo, semaphore)) {
                     val list = updatedNfo
                         ?: ArrayList<ScanSnapshot.SnapFile>(snapDir.nfoFiles.size + 1).also { updatedNfo = it }
                     list += ScanSnapshot.SnapFile(f.name, f.sizeBytes, f.modifiedAt)
@@ -595,6 +597,7 @@ class Scanner(private val pool: SmbPool) {
                 storage,
                 onNfo,
                 reuseNfo,
+                semaphore,
             )
         }
     }
