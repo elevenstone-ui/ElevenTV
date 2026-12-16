@@ -230,4 +230,24 @@ class NfoImporterTest {
         assertEquals(original, out)
         assertFalse(out.nfoImported)
     }
+
+    @Test
+    fun `NFO 读到季集号时标记为已知`() {
+        // 审查 P2-4：扫描没识别出季集的文件是占位 1/1（known=false），
+        // NFO 里明确写了 <season>/<episode> 后应转为已知，导出时才能原样写回去
+        val f = file("剧/Show/unknown.mkv").copy(seasonKnown = false, episodeKnown = false)
+        val original = entry(MediaKind.SERIES, listOf(f))
+        val nfo = "<episodedetails><title>第 2 集</title><season>2</season><episode>3</episode></episodedetails>"
+        val out = NfoImporter.apply(
+            listOf(original),
+            mapOf("s1|media|剧/Show/unknown.nfo" to nfo),
+            now = 9L,
+        ).single()
+        val outFile = out.files.single()
+        assertEquals(2, outFile.seasonNumber)
+        assertEquals(3, outFile.episodeNumber)
+        assertTrue(outFile.seasonKnown)
+        assertTrue(outFile.episodeKnown)
+        assertTrue(out.nfoImported)
+    }
 }

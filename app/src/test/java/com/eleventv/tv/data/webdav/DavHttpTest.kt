@@ -4,6 +4,11 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import kotlin.concurrent.thread
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -123,6 +128,83 @@ class DavHttpTest {
             assertEquals("ok", String(resp.body))
         }
         assertEquals("两次请求应复用同一条连接，实际 accept 次数不对", 1, accepts.get())
+    }
+
+    @Test
+    fun `等待响应时被中断会立刻取消请求`() {
+        // 2.2.20：DavHttp 改成 enqueue + CountDownLatch，线程被中断（runInterruptible 取消）
+        // 就 call.cancel() 立刻返回；旧实现 execute() 必须等满 readTimeout 才肯退出。
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val accepted = java.util.concurrent.CountDownLatch(1)
+        thread(isDaemon = true) {
+            runCatching {
+                server.accept().use {
+                    accepted.countDown()
+                    Thread.sleep(5_000)
+                }
+            }
+            runCatching { server.close() }
+        }
+        var error: Throwable? = null
+        val done = java.util.concurrent.CountDownLatch(1)
+        val worker = thread(isDaemon = true) {
+            try {
+                DavHttp.exchange(
+                    url = "http://127.0.0.1:${server.localPort}/media/",
+                    method = "PROPFIND",
+                    body = ByteArray(0),
+                    headers = emptyMap(),
+                    connectTimeoutMs = 2_000,
+                    readTimeoutMs = 30_000,
+                )
+            } catch (e: Throwable) {
+                error = e
+            } finally {
+                done.countDown()
+            }
+        }
+        assertTrue("服务端应已建立连接", accepted.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        worker.interrupt()
+        assertTrue(
+            "中断后应立刻返回，而不是等 readTimeout(30s)",
+            done.await(2, java.util.concurrent.TimeUnit.SECONDS),
+        )
+        assertTrue("应抛取消类异常（InterruptedIOException）", error is java.io.InterruptedIOException)
+    }
+
+    @Test
+    fun `runInterruptible 下取消协程会打断在途请求`() = runBlocking {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val accepted = java.util.concurrent.CountDownLatch(1)
+        thread(isDaemon = true) {
+            runCatching {
+                server.accept().use {
+                    accepted.countDown()
+                    Thread.sleep(5_000)
+                }
+            }
+            runCatching { server.close() }
+        }
+        val job = launch(Dispatchers.IO) {
+            runInterruptible {
+                runCatching {
+                    DavHttp.exchange(
+                        url = "http://127.0.0.1:${server.localPort}/media/",
+                        method = "PROPFIND",
+                        body = ByteArray(0),
+                        headers = emptyMap(),
+                        connectTimeoutMs = 2_000,
+                        readTimeoutMs = 30_000,
+                    )
+                }
+            }
+        }
+        assertTrue("服务端应已建立连接", accepted.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        withTimeout(2_000) {
+            job.cancel()
+            job.join()
+        }
+        assertTrue("取消后协程应已结束", job.isCancelled)
     }
 
     /** 起一个只应答一次的假 HTTP 服务器，返回端口 */

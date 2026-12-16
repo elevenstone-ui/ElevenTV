@@ -30,6 +30,14 @@ object M3UParser {
     private val ATTR_PATTERN = Regex("""([a-zA-Z][\w-]*)\s*=\s*(?:"([^"]*)"|(\S+))""")
 
     /**
+     * 无 `#EXTINF` 裸行是否像一条流地址：`scheme://...` 或 `/绝对路径`。
+     *
+     * 以前任何非注释行都收成频道，于是源站返回 200 HTML 错误页时 `<html>`、`<body>`、
+     * `502 Bad Gateway` 每一行都会变成「一个频道」，UI 满屏假台、也识别不出坏响应。
+     */
+    private val STREAM_URL = Regex("""^[a-zA-Z][a-zA-Z0-9+.\-]*://\S+$""")
+
+    /**
      * SHA-1 实例复用。`MessageDigest` 不是线程安全的，而解析既可能发生在 IO 线程
      * （刷新源）也可能发生在测试线程，所以按线程各持一份，用 `reset()` 复用。
      */
@@ -85,6 +93,10 @@ object M3UParser {
                     // 非注释行 = 流 URL。没有暂存 EXTINF 时给个兜底名字，仍收进来。
                     val meta = pending
                     pending = null
+                    if (meta == null && !looksLikeStreamUrl(trimmed)) {
+                        // 没有 EXTINF 的裸行只有像流地址才收（HTML 错误页的标签/文案行直接跳过）
+                        continue
+                    }
                     val name = meta?.name?.ifBlank { trimmed } ?: trimmed
                     val id = channelId(name, trimmed)
                     if (!seen.add(id)) continue // 同 (name|url) 已收过：跳过，保证 key 唯一
@@ -102,6 +114,9 @@ object M3UParser {
         }
         return out
     }
+
+    private fun looksLikeStreamUrl(s: String): Boolean =
+        s.startsWith("/") || STREAM_URL.matches(s)
 
     /**
      * 一个 `#EXTINF` 行解析出的暂存元数据。

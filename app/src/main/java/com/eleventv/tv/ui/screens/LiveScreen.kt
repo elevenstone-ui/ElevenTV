@@ -54,6 +54,7 @@ import com.eleventv.tv.R
 import com.eleventv.tv.data.iptv.EpgPreview
 import com.eleventv.tv.data.iptv.EpgProgram
 import com.eleventv.tv.data.iptv.EpgResult
+import com.eleventv.tv.data.iptv.IptvService
 import com.eleventv.tv.data.iptv.IptvTab
 import com.eleventv.tv.data.iptv.LiveChannel
 import com.eleventv.tv.data.repo.ElevenRepository
@@ -125,6 +126,8 @@ fun LiveScreen(
     var refreshing by remember { mutableStateOf(false) }
     var stale by remember { mutableStateOf(false) }
     var fetchError by remember { mutableStateOf(false) }
+    // 源拉到了但没有可用频道（空源 / 返回 HTML 错误页 / 304 无缓存）：和网络失败区分展示
+    var fetchEmpty by remember { mutableStateOf(false) }
     var refreshJob by remember { mutableStateOf<Job?>(null) }
 
     val domestic by repo.iptvDomestic.collectAsState()
@@ -229,6 +232,7 @@ fun LiveScreen(
         refreshing = false
         stale = false
         fetchError = false
+        fetchEmpty = false
         if (tab == IptvTab.FAVORITES) return
         refreshing = true
         // 状态只允许「当前登记的那个 Job」改（2.2.9，P1-2）。
@@ -245,7 +249,9 @@ fun LiveScreen(
                 // 已被取消 / 已被新 Job 顶替：本次结果作废，一个状态都别写
                 if (refreshJob !== coroutineContext[Job]) return@launch
                 stale = r.stale
-                fetchError = r.error != 0 && r.channels.isEmpty()
+                val noChannels = r.error != 0 && r.channels.isEmpty()
+                fetchError = noChannels && r.error != IptvService.ERR_EMPTY
+                fetchEmpty = noChannels && r.error == IptvService.ERR_EMPTY
             } finally {
                 if (refreshJob === coroutineContext[Job]) refreshing = false
             }
@@ -392,6 +398,14 @@ fun LiveScreen(
                         title = stringResource(R.string.live_fail_title),
                         description = stringResource(R.string.live_fail_desc),
                         iconRes = R.drawable.ic_alert,
+                        action = {},
+                    )
+                }
+                fetchEmpty && filtered.isEmpty() -> {
+                    StateView(
+                        title = stringResource(R.string.live_source_empty),
+                        description = stringResource(R.string.live_try_other_source),
+                        iconRes = R.drawable.ic_library,
                         action = {},
                     )
                 }

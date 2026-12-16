@@ -64,6 +64,8 @@ object NfoImporter {
                 stillUrl = ep.stillUrl ?: file.stillUrl,
                 seasonNumber = ep.season?.takeIf { it >= 1 } ?: file.seasonNumber,
                 episodeNumber = ep.episode?.takeIf { it >= 0 } ?: file.episodeNumber,
+                seasonKnown = (ep.season?.let { it >= 1 } ?: false) || file.seasonKnown,
+                episodeKnown = (ep.episode?.let { it >= 0 } ?: false) || file.episodeKnown,
             )
             if (next != file) {
                 applied = true

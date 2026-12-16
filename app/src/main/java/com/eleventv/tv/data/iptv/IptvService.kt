@@ -51,27 +51,43 @@ class IptvService(
 
         // 304：服务端没变，复用缓存文本
         if (meta.code == 304 && cached != null && cached.text.isNotEmpty()) {
+            val cachedChannels = M3UParser.parseM3U(cached.text)
             return@withContext IptvResult(
-                channels = M3UParser.parseM3U(cached.text),
+                channels = cachedChannels,
                 stale = false,
                 fetchedAt = cached.fetchedAt,
+                // 缓存文本解析不出频道也要报错，不能返回 0 让 UI 当成「成功空表」静默展示
+                error = if (cachedChannels.isEmpty()) ERR_EMPTY else 0,
             )
         }
 
         // 2xx：新文本，写缓存。orEmpty 兜底空串，非 2xx 时 body 本就是 null。
         val freshText = meta.body.orEmpty()
-        if (meta.code in 200..299 && freshText.isNotEmpty()) {
-            saveCache(url, meta.etag, meta.lastModified, freshText)
+        if (meta.code in 200..299) {
+            val parsed = M3UParser.parseM3U(freshText)
+            if (parsed.isNotEmpty()) {
+                saveCache(url, meta.etag, meta.lastModified, freshText)
+                return@withContext IptvResult(
+                    channels = parsed,
+                    stale = false,
+                    fetchedAt = System.currentTimeMillis(),
+                )
+            }
+            // 2xx 但一个频道都解析不出来（典型：源站挂了返回 HTML 错误页 / 空列表 M3U）：
+            // 绝不能写缓存——否则上一份好源被垃圾内容覆盖，下次失败回落时也拿不到台；
+            // 有旧缓存就回落（stale），没有就报 ERR_EMPTY，让页面显示「拉取失败」而不是空列表。
+            val fallback = cached?.text?.takeIf { it.isNotEmpty() }?.let { M3UParser.parseM3U(it) }.orEmpty()
             return@withContext IptvResult(
-                channels = M3UParser.parseM3U(freshText),
-                stale = false,
-                fetchedAt = System.currentTimeMillis(),
+                channels = fallback,
+                stale = fallback.isNotEmpty(),
+                fetchedAt = if (fallback.isNotEmpty()) cached?.fetchedAt ?: 0L else 0L,
+                error = ERR_EMPTY,
             )
         }
 
         // 304 但本地没有可复用文本（首次请求就带上校验头之类的边缘场景）：没有数据可展示
         if (meta.code == 304) {
-            return@withContext IptvResult(channels = emptyList(), stale = false, error = 0)
+            return@withContext IptvResult(channels = emptyList(), stale = false, error = ERR_EMPTY)
         }
 
         // 拉取失败（网络错 / 5xx）：回落缓存文本（若有），标记 stale，错误统一记为网络失败
@@ -144,6 +160,9 @@ class IptvService(
     companion object {
         const val ERR_NETWORK = -1
         const val ERR_BAD_URL = -2
+
+        /** 响应里没有可用频道（空内容 / 解析不出频道 / 304 但本地无缓存） */
+        const val ERR_EMPTY = -3
 
         /**
          * 缓存里最多保留多少个源。

@@ -1603,9 +1603,7 @@ class LocalRepository(
         val merged = LinkedHashMap<String, LiveChannel>()
         var anyStale = false
         var lastOkFetchedAt = 0L
-        var anyOk = false
         for (r in results) {
-            if (r.error == 0) anyOk = true
             if (r.stale) anyStale = true
             if (r.fetchedAt > lastOkFetchedAt) lastOkFetchedAt = r.fetchedAt
             for (c in r.channels) merged.putIfAbsent(c.id, c)
@@ -1618,8 +1616,15 @@ class LocalRepository(
             IptvTab.FAVORITES -> {}
         }
 
-        // 全部源都失败且一个频道都没拉到，才算「拉取失败」；只要有一个源成功就照常展示
-        val error = if (!anyOk && channels.isEmpty()) IptvService.ERR_NETWORK else 0
+        // 一个频道都没拉到时必须带错误码：以前只在「全都报错」时置 ERR_NETWORK，
+        // 某源 304 无缓存 / 2xx 却是 HTML 错误页时 anyOk=true 会把错误吞成 0，
+        // UI 就把「拉取失败」静默显示成「这个源里没有频道」。单源错误优先透传
+        // （网络失败 / 空内容），都报成功却空表则记 ERR_EMPTY。
+        val error = if (channels.isNotEmpty()) {
+            0
+        } else {
+            results.firstOrNull { it.error != 0 }?.error ?: IptvService.ERR_EMPTY
+        }
         return IptvResult(
             channels = channels,
             stale = anyStale,

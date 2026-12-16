@@ -87,6 +87,8 @@ class IptvServiceTest {
         val r = notModified.refresh("https://x/cn.m3u")
         assertTrue(r.channels.isEmpty())
         assertEquals(false, r.stale)
+        // 304 却无缓存可用：不能报 error=0（上层会当成「成功空表」静默展示），要报 ERR_EMPTY
+        assertEquals(IptvService.ERR_EMPTY, r.error)
     }
 
     @Test
@@ -198,5 +200,54 @@ class IptvServiceTest {
         assertTrue("刚写入的源不能被自己挤掉", cached.containsKey("https://x/new.m3u"))
         assertTrue("最久没抓的源应被淘汰", !cached.containsKey("https://x/old1.m3u"))
         assertTrue("次老的源应保留", cached.containsKey("https://x/old2.m3u"))
+    }
+
+    @Test
+    fun `2xx html error page without cache reports empty and does not cache`() = runBlocking {
+        // 源站挂了返回 200 + HTML 错误页：解析不出频道，必须报 ERR_EMPTY（不能 error=0）
+        val storeFile = File(System.getProperty("java.io.tmpdir"), "eleventv_iptv_test_html_${System.nanoTime()}.json")
+        val store = JsonStore(storeFile)
+        val r = IptvService(store) { _, _ ->
+            Http.ResponseMeta(code = 200, etag = "bad", lastModified = "L", body = "<html><body>502 Bad Gateway</body></html>")
+        }.refresh("https://x/cn.m3u")
+
+        assertTrue(r.channels.isEmpty())
+        assertEquals(IptvService.ERR_EMPTY, r.error)
+        assertEquals(false, r.stale)
+        val serializer = MapSerializer(String.serializer(), IptvService.CacheEntry.serializer())
+        assertTrue("坏内容不能写进缓存", store.read(serializer, emptyMap()).isEmpty())
+    }
+
+    @Test
+    fun `2xx html error page keeps previous cache and falls back stale`() = runBlocking {
+        // 已有好缓存时，源站返回 HTML 错误页：不能覆盖缓存，要回落旧频道并标 stale + ERR_EMPTY
+        val storeFile = File(System.getProperty("java.io.tmpdir"), "eleventv_iptv_test_html_fb_${System.nanoTime()}.json")
+        val store = JsonStore(storeFile)
+        val serializer = MapSerializer(String.serializer(), IptvService.CacheEntry.serializer())
+        IptvService(store) { _, _ ->
+            Http.ResponseMeta(code = 200, etag = "good", lastModified = "L", body = sampleM3u)
+        }.refresh("https://x/cn.m3u")
+
+        val r = IptvService(store) { _, _ ->
+            Http.ResponseMeta(code = 200, etag = "bad", lastModified = "L2", body = "<html>error</html>")
+        }.refresh("https://x/cn.m3u")
+
+        assertEquals(2, r.channels.size)
+        assertEquals("CCTV-1", r.channels[0].name)
+        assertEquals(true, r.stale)
+        assertEquals(IptvService.ERR_EMPTY, r.error)
+        val cached = store.read(serializer, emptyMap())
+        assertEquals("好缓存文本不能被坏内容覆盖", sampleM3u, cached["https://x/cn.m3u"]?.text)
+        assertEquals("etag 也不能被覆盖", "good", cached["https://x/cn.m3u"]?.etag)
+    }
+
+    @Test
+    fun `2xx empty body reports empty instead of success`() = runBlocking {
+        val storeFile = File(System.getProperty("java.io.tmpdir"), "eleventv_iptv_test_blank_${System.nanoTime()}.json")
+        val r = IptvService(JsonStore(storeFile)) { _, _ ->
+            Http.ResponseMeta(code = 200, body = "")
+        }.refresh("https://x/cn.m3u")
+        assertTrue(r.channels.isEmpty())
+        assertEquals(IptvService.ERR_EMPTY, r.error)
     }
 }

@@ -235,4 +235,22 @@ class M3UParserTest {
         // 兜底分支：台名回落到 URL 自身，而不是被错认成 NoUrlChannel
         assertEquals("http://example.com/orphan.m3u8", c.name)
     }
+
+    @Test
+    fun `html error page lines are not turned into channels`() {
+        // 源站挂了返回 200 HTML 错误页：以前每个非注释行都成假频道，现在应解析为空
+        val html = """
+            <!DOCTYPE html>
+            <html>
+            <body>
+            <h1>502 Bad Gateway</h1>
+            </body>
+            </html>
+        """.trimIndent()
+        assertTrue(M3UParser.parseM3U(html).isEmpty())
+
+        // 裸流地址（带 scheme 或绝对路径）兜底仍保留
+        assertEquals(1, M3UParser.parseM3U("http://example.com/a.m3u8").size)
+        assertEquals(1, M3UParser.parseM3U("/media/live/ch1.m3u8").size)
+    }
 }

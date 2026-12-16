@@ -388,6 +388,15 @@ data class MediaFile(
     val modifiedAt: Long = 0L,
     val seasonNumber: Int = 1,
     val episodeNumber: Int = 1,
+    /**
+     * 季号 / 集号是否真的识别出来了（文件名、目录规则、NFO 或手动指定）。
+     *
+     * 扫描时没识别到的统一落默认占位 1，但写 NFO 时不能把占位的 1 当成 S01E01 写出去，
+     * 否则 Kodi / Jellyfin 会把未编号的视频归错季（审查 P2-4）。旧库 JSON 没有这两个
+     * 字段时按默认 true 反序列化，行为与之前一致、不丢数据。
+     */
+    val seasonKnown: Boolean = true,
+    val episodeKnown: Boolean = true,
     /** 所在媒体根目录的类型覆写（用户在引导/设置里指定的），null = 按文件名自动推断 */
     val kindOverride: MediaKind? = null,
     val durationMs: Long = 0L,

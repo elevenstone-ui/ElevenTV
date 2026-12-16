@@ -19,6 +19,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -308,6 +309,8 @@ class Scanner(private val pool: SmbPool) {
                     modifiedAt = r.modifiedAt,
                     seasonNumber = parsed.season ?: 1,
                     episodeNumber = parsed.episode ?: 1,
+                    seasonKnown = parsed.season != null,
+                    episodeKnown = parsed.episode != null,
                     kindOverride = r.kindOverride,
                     episodeTitle = parsed.episodeTitle,
                     quality = parsed.quality,
@@ -406,11 +409,19 @@ class Scanner(private val pool: SmbPool) {
             Log.w(TAG, "检测到重复目录路径，已跳过：$path")
             return emptyList()
         }
+        // runInterruptible：协程取消时打断阻塞中的 WebDAV 请求（DavHttp 靠线程中断
+        // cancel 底层 call），「停止扫描」不必再等最坏 connect+read 的 40 秒
         val items = try {
-            if (semaphore == null) storage.list(path) else semaphore.withPermit { storage.list(path) }
+            if (semaphore == null) {
+                runInterruptible { storage.list(path) }
+            } else {
+                semaphore.withPermit { runInterruptible { storage.list(path) } }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // 取消与异常同时发生：以取消为准，别把被打断的目录记成「读取失败」
+            coroutineContext.ensureActive()
             Log.w(TAG, "跳过目录 $path：${e.message}")
             return listOf(path)
         }
@@ -507,10 +518,15 @@ class Scanner(private val pool: SmbPool) {
             return false
         }
         val bytes = try {
-            if (semaphore == null) storage.read(relPath) else semaphore.withPermit { storage.read(relPath) }
+            if (semaphore == null) {
+                runInterruptible { storage.read(relPath) }
+            } else {
+                semaphore.withPermit { runInterruptible { storage.read(relPath) } }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            coroutineContext.ensureActive()
             Log.w(TAG, "读取 NFO 失败 $relPath：${e.message}")
             return false
         }

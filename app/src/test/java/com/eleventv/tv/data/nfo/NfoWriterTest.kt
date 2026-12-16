@@ -106,6 +106,21 @@ class NfoWriterTest {
     }
 
     @Test
+    fun `未识别季集号不写进单集 NFO`() {
+        val show = movie.copy(kind = MediaKind.SERIES)
+        val unknown = file.copy(seasonNumber = 1, episodeNumber = 1, seasonKnown = false, episodeKnown = false)
+        val xml = NfoWriter.episode(show, unknown)
+        assertFalse("未识别季号不应写成占位 1", xml.contains("<season>"))
+        assertFalse("未识别集号不应写成占位 1", xml.contains("<episode>"))
+
+        // 只识别了集号（例如文件名里有 E04 但没写季号）：只写 episode
+        val epOnly = file.copy(seasonNumber = 1, episodeNumber = 4, seasonKnown = false, episodeKnown = true)
+        val xml2 = NfoWriter.episode(show, epOnly)
+        assertFalse(xml2.contains("<season>"))
+        assertTrue(xml2.contains("<episode>4</episode>"))
+    }
+
+    @Test
     fun `转义 XML 特殊字符并去掉非法控制字符`() {
         assertEquals("a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos;", NfoWriter.esc("a & b <c> \"d\" 'e'"))
         assertEquals("ab", NfoWriter.esc("a\u0001b"))

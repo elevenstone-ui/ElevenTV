@@ -1,15 +1,22 @@
 package com.eleventv.tv.data.webdav
 
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLHandshakeException
 
 /** 一次 HTTP 响应。头名统一小写，避免 `Content-Length` / `content-length` 两种写法各查一遍 */
@@ -73,20 +80,19 @@ internal object DavHttp {
     /**
      * 发一次 WebDAV 请求。
      *
-     * ## 已知遗留（2.2.9，未修完）
+     * ## 可取消（2.2.20）
      *
-     * 这里仍然是阻塞的 `execute()`，协程取消**中断不了**它（`Http.executeCancellable`
-     * 那套 `enqueue + invokeOnCancellation { call.cancel() }` 才是正确解法）。
-     * 没有一起改的原因：把本函数变成 `suspend` 会顺着
-     * `RemoteStorage.list` → `SmbStorage.list` → `Scanner.walk/walkRoots` 一路传染，
-     * 而 `Scanner` 的遍历跑在 `SmbPool.with { }` 这个**阻塞 + synchronized** 的
-     * 回调里（`SmbDataSource` 也从 ExoPlayer 的阻塞回调里调它），
-     * 所以要么把连接池整个改成挂起，要么给 SMB 另开一条挂起通道——
-     * 那是重构而不是修 bug，风险远大于收益。
+     * 2.2.9 起这里一直是阻塞的 `execute()`，协程取消**中断不了**在途请求：点「停止扫描」
+     * 后最坏要等满 `connect + read`（40s，`list()` 再重试一次就是 80s）。
      *
-     * 已做的收敛：`callTimeout` 从 130s 降到 `connect + read`（40s），
-     * 因此「停止扫描」最坏等待从两分多钟降到几十秒；残留风险是**取消后仍会
-     * 占住一个 IO 线程直到本次请求自己结束**（上限 40s，`list()` 重试则最坏 80s）。
+     * 现在改为 `enqueue + CountDownLatch`：调用线程在 latch 上等；需要取消的调用方
+     * （`Scanner` 的目录遍历 / NFO 读取）在外部套 `runInterruptible`，协程取消会打断
+     * 等待线程 → 这里捕获 [InterruptedException]，立即 `call.cancel()` 让底层连接关闭，
+     * 并抛 [InterruptedIOException] 尽快退出。方法签名仍是同步的，`RemoteStorage`
+     * 接口与 `SmbPool.with` 的阻塞调用链一行不用改。
+     *
+     * 取消后晚到的响应在回调里直接 close，避免泄漏连接；正常路径仍原样返回
+     * [DavResponse] 并保留 [unwrap] 的异常解包语义。
      */
     fun exchange(
         url: String,
@@ -124,7 +130,7 @@ internal object DavHttp {
         builder.method(method, body?.toRequestBody(xmlMediaType))
 
         return try {
-            client.newCall(builder.build()).execute().use { resp ->
+            executeInterruptible(client, builder.build()).use { resp ->
                 val merged = LinkedHashMap<String, String>(resp.headers.size)
                 for (i in 0 until resp.headers.size) {
                     val name = resp.headers.name(i).lowercase()
@@ -142,6 +148,49 @@ internal object DavHttp {
         } catch (e: IOException) {
             throw unwrap(e)
         }
+    }
+
+    /**
+     * 异步发出、同步等待（可被线程中断取消）。
+     *
+     * 等待期间被中断（协程取消走 `runInterruptible` 打断线程）→ `call.cancel()` +
+     * 抛 [InterruptedIOException]；取消与响应回调并发时靠 [delivered] 定归属：
+     * 谁把 [delivered] 从 false 翻到 true 谁负责消费/关闭响应，另一方直接放弃。
+     */
+    private fun executeInterruptible(client: OkHttpClient, request: Request): Response {
+        val call = client.newCall(request)
+        val latch = CountDownLatch(1)
+        val deliveredResponse = AtomicReference<Response?>(null)
+        val failure = AtomicReference<IOException?>(null)
+        val delivered = AtomicBoolean(false)
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                failure.set(e)
+                latch.countDown()
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                deliveredResponse.set(response)
+                if (!delivered.compareAndSet(false, true)) {
+                    // 已取消 / 已被放弃：晚到的响应直接关掉，否则占住一条连接
+                    deliveredResponse.getAndSet(null)?.let { runCatching { it.close() } }
+                }
+                latch.countDown()
+            }
+        })
+        try {
+            latch.await()
+        } catch (e: InterruptedException) {
+            call.cancel()
+            // 无论回调有没有把响应塞进来都抢下所有权：getAndSet(null) 只有一方拿得到非空值，
+            // 另一方（onResponse）会看到 delivered=true 并自行 close，不会重复关也不会漏关
+            delivered.set(true)
+            deliveredResponse.getAndSet(null)?.let { runCatching { it.close() } }
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("WebDAV 请求已取消")
+        }
+        deliveredResponse.get()?.let { return it }
+        throw failure.get() ?: IOException("WebDAV 请求失败")
     }
 
     /**

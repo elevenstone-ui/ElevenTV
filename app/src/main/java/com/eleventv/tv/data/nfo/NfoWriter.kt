@@ -30,8 +30,10 @@ object NfoWriter {
         append("<episodedetails>\n")
         val title = file.episodeTitle?.takeIf { it.isNotBlank() }
         if (title != null) line("title", title)
-        line("season", file.seasonNumber.toString())
-        line("episode", file.episodeNumber.toString())
+        // 只写识别到的季/集号：未识别的占位 1 不能当成 S01E01 写出去，否则
+        // Kodi / Jellyfin 会把未编号的视频归进第一季第一集（审查 P2-4）
+        if (file.seasonKnown) line("season", file.seasonNumber.toString())
+        if (file.episodeKnown) line("episode", file.episodeNumber.toString())
         file.episodeOverview?.takeIf { it.isNotBlank() }?.let { line("plot", it) }
         file.rating?.takeIf { it > 0 }?.let { line("rating", num(it)) }
         file.stillUrl?.takeIf { isHttpUrl(it) }?.let { line("thumb", it) }

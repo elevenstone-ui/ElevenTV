@@ -203,7 +203,13 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
             attempt++
             // list() 是同步方法，调用方都在 Dispatchers.IO；退避一小段避免两次请求
             // 撞进 NAS 同一个过载窗口。不改方法签名，RemoteStorage 接口保持不变。
-            runCatching { Thread.sleep(RETRY_BACKOFF_MS) }
+            // 退避期间被中断（协程取消走 runInterruptible）要立刻退出，别吞掉中断再重试一次。
+            try {
+                Thread.sleep(RETRY_BACKOFF_MS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw IOException("WebDAV 请求已取消", e)
+            }
             Log.w(TAG, "PROPFIND 重试一次：$url（${cause?.message?.take(80) ?: cause}）")
         }
     }
