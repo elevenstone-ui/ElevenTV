@@ -234,11 +234,11 @@
     <string name="key_row_configured_fmt">Set · %1$s…%2$s</string>
 
     <!-- ==================== Network &amp; storage ==================== -->
-    <string name="settings_storage_title">Network storage (SMB / WebDAV)</string>
+    <string name="settings_storage_title">Network storage (SMB / WebDAV / NFS)</string>
     <string name="settings_no_servers">No servers yet. Add one before scanning the library.</string>
     <string name="settings_keystore_warning">This device cannot encrypt: server passwords are stored on the device in PLAIN TEXT. Avoid sharing this TV, and be aware of leaks after a factory reset.</string>
     <string name="settings_add_server">Add server</string>
-    <string name="settings_dual_protocol_hint">One NAS can be configured over both SMB and WebDAV, but only one should be enabled: with both on, the same title is scanned twice, episodes appear duplicated, and which protocol playback uses becomes unpredictable. Rescan the library after toggling.</string>
+    <string name="settings_dual_protocol_hint">One NAS can be configured over SMB, WebDAV or NFS, but only one should be enabled per NAS: with more than one on, the same title is scanned twice, episodes appear duplicated, and which protocol playback uses becomes unpredictable. Rescan the library after toggling.</string>
     <string name="settings_test_speed_fail">Could not measure download speed (no large enough file in the share, or read interrupted)</string>
     <string name="settings_test_speed_fmt">Download %1$s MB/s (read %2$s MB in %3$d ms from %4$s)</string>
     <string name="settings_test_ok">Connected</string>
@@ -345,7 +345,7 @@
 
     <!-- ==================== About ==================== -->
     <string name="settings_about_version_fmt">Version %1$s · build %2$s</string>
-    <string name="settings_about_intro">Works with SMB and WebDAV network storage on your LAN, and keeps all data on the device. Scraping only sends titles to data sources — no files are ever uploaded.</string>
+    <string name="settings_about_intro">Works with SMB, WebDAV and NFS network storage on your LAN, and keeps all data on the device. Scraping only sends titles to data sources — no files are ever uploaded.</string>
     <string name="settings_about_sources">Data sources</string>
     <string name="settings_about_tmdb_desc">Movie information, ratings and posters. This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
     <string name="settings_about_fanart_desc">Some stills and backdrops. Image copyright belongs to the original authors.</string>
@@ -368,7 +368,7 @@
     <string name="common_filtered_titles_fmt">%1$d of %2$d</string>
     <string name="home_row_recent">Recently added</string>
     <string name="home_empty_no_source_title">No media yet</string>
-    <string name="home_empty_no_source_desc">Add an SMB or WebDAV source to start building your home theater.</string>
+    <string name="home_empty_no_source_desc">Add an SMB, WebDAV or NFS source to start building your home theater.</string>
     <string name="home_action_add_source">Add media source</string>
     <string name="home_empty_title">No media yet</string>
     <string name="home_scan_failed_title">Scan failed</string>
@@ -491,8 +491,8 @@
     <string name="ob_read_dir_fail">Cannot read the folder</string>
     <string name="ob_connect_fail">Connection failed</string>
     <string name="ob_title">Connect your NAS</string>
-    <string name="ob_intro">ElevenTV only reads videos from SMB shares or WebDAV folders on your local network. Nothing is uploaded, transcoded, or sent to an online service.</string>
-    <string name="ob_step_protocol">Pick a protocol (SMB / WebDAV), enter the address and path</string>
+    <string name="ob_intro">ElevenTV only reads videos from SMB shares, WebDAV folders or NFS exports on your local network. Nothing is uploaded, transcoded, or sent to an online service.</string>
+    <string name="ob_step_protocol">Pick a protocol (SMB / WebDAV / NFS), enter the address and path</string>
     <string name="ob_step_pick">Browse and tick the folders to include — multiple allowed</string>
     <string name="ob_step_kind">Give each folder a type (Movie → Movies)</string>
     <string name="ob_host">Server address</string>
@@ -841,4 +841,32 @@
     </plurals>
     <string name="dav_other_plain_fmt">WebDAV request failed (HTTP %1$d); request %2$s</string>
     <string name="source_douban">Douban</string>
+    <!-- NFS -->
+    <string name="protocol_port_nfs_fmt">NFSv3 · default %1$d</string>
+    <string name="player_nfs_fmt">NFS · %1$s</string>
+    <string name="player_timeout_nfs_fmt">%1$s. You can retry; if it keeps happening, check whether the NAS is asleep and whether the NFS export and client IP permission are still valid.</string>
+    <string name="nfs_closed">NFS connection closed</string>
+    <string name="nfs_timeout_fmt">NFS request timed out (%1$d ms without response): %2$s</string>
+    <string name="nfs_connect_failed_fmt">Cannot connect to NFS %1$s:%2$d — check the address, port and network</string>
+    <string name="nfs_rpcbind_failed_fmt">Cannot reach rpcbind (%1$s): the NFS service is disabled on the NAS or the port is blocked by a firewall</string>
+    <string name="nfs_portmap_no_nfs_fmt">rpcbind has no NFSv3 service registered (%1$s): enable NFSv3 on the NAS</string>
+    <string name="nfs_export_required">Enter the NFS export path (e.g. /volume1/media)</string>
+    <string name="nfs_mount_failed_fmt">Failed to mount NFS export “%1$s”: %2$s</string>
+    <string name="nfs_not_found_fmt">NFS path not found: %1$s</string>
+    <string name="nfs_access_denied_fmt">NFS permission denied: %1$s (check export permissions and client IP rules)</string>
+    <string name="nfs_is_dir_fmt">NFS target is a directory, not a file: %1$s</string>
+    <string name="nfs_not_dir_fmt">NFS target is not a directory: %1$s</string>
+    <string name="nfs_stale">NFS file handle is stale (the export may have been remounted); please retry</string>
+    <string name="nfs_io_failed_fmt">NFS operation failed (%1$s): %2$s</string>
+    <string name="nfs_too_large">File is too large to read</string>
+    <string name="nfs_bad_reply_fmt">Invalid NFS reply: %1$s</string>
+    <string name="nfs_bad_path_fmt">Invalid NFS path: %1$s</string>
+    <string name="server_editor_nfs_export">NFS export path</string>
+    <string name="server_editor_nfs_export_ph">/volume1/media</string>
+    <string name="server_editor_nfs_hint">Export path on the NAS (starting with /), not the SMB share name. NFS has no password; access is governed by NAS export rules and client IP.</string>
+    <string name="server_editor_nfs_uid">NFS UID</string>
+    <string name="server_editor_nfs_gid">NFS GID</string>
+    <string name="ob_nfs_export">NFS export path</string>
+    <string name="ob_nfs_export_ph">/volume1/media</string>
+    <string name="ob_nfs_hint">Export path on the NAS (starting with /). The AUTH_SYS UID/GID defaults to 1000 and can be changed later in Settings.</string>
 </resources>

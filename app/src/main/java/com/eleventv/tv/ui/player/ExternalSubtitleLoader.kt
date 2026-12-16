@@ -2,6 +2,7 @@ package com.eleventv.tv.ui.player
 
 import com.eleventv.tv.data.model.SmbServer
 import com.eleventv.tv.data.model.StorageProtocol
+import com.eleventv.tv.data.nfs.NfsStorage
 import com.eleventv.tv.data.smb.SmbPool
 import com.eleventv.tv.data.smb.SmbStorage
 import com.eleventv.tv.data.webdav.WebDavStorage
@@ -30,6 +31,9 @@ suspend fun listSiblingNames(
             }
             StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
                 dav.list(dir).map { it.name }
+            }
+            StorageProtocol.NFS -> NfsStorage(server).use { nfs ->
+                nfs.list(dir).map { it.name }
             }
         }
     }

@@ -25,6 +25,7 @@ import com.eleventv.tv.data.model.text
 import com.eleventv.tv.data.model.userText
 import com.eleventv.tv.data.nfo.NfoImporter
 import com.eleventv.tv.data.nfo.NfoWriter
+import com.eleventv.tv.data.nfs.NfsStorage
 import com.eleventv.tv.data.webdav.SslTrust
 import com.eleventv.tv.data.scan.Scanner
 import com.eleventv.tv.data.scan.ScanSnapshot
@@ -354,6 +355,17 @@ class LocalRepository(
                         fixed
                     }
                 }
+
+                // NFS：连一次 rpcbind/mountd/nfsd，逐根列一遍导出内容
+                StorageProtocol.NFS -> {
+                    NfsStorage(server).use { nfs ->
+                        server.roots.forEach { root ->
+                            val items = nfs.list(root.path)
+                            Log.i(TAG, "连接成功：${server.nfsUrl} 根「${root.path}」${items.size} 项")
+                        }
+                    }
+                    server
+                }
             }
         }
     }
@@ -374,6 +386,7 @@ class LocalRepository(
                 when (server.protocol) {
                     StorageProtocol.SMB -> measureSmbThroughput(server)
                     StorageProtocol.WEBDAV -> measureDavThroughput(server)
+                    StorageProtocol.NFS -> measureNfsThroughput(server)
                 }
             }.onFailure { Log.w(TAG, "测速失败（不影响连通性结论）：${it.message}") }
                 .getOrNull()
@@ -451,6 +464,41 @@ class LocalRepository(
         }
     }
 
+    private fun pickSpeedFileNfs(server: SmbServer): Pair<String, Long>? {
+        return NfsStorage(server).use { nfs ->
+            bfsSpeedFile(server.roots.map { it.path }) { dir ->
+                nfs.list(dir).map { SpeedItem(it.name, it.isDirectory, it.sizeBytes) }
+            }
+        }
+    }
+
+    /** NFS 测速：同一会话里先 BFS 挑文件，再按 READ 分块读满样本量 */
+    private fun measureNfsThroughput(server: SmbServer): ThroughputSample? {
+        val target = pickSpeedFileNfs(server) ?: return null
+        val bytes = ByteArray(SPEED_SAMPLE_BYTES.toInt())
+        return NfsStorage(server).use { nfs ->
+            nfs.open(target.first).use { file ->
+                val start = System.nanoTime()
+                var read = 0L
+                var got = 0L
+                while (read < SPEED_SAMPLE_BYTES) {
+                    val n = file.read(read, bytes, 0, bytes.size)
+                    if (n <= 0) break
+                    read += n
+                    got += n
+                }
+                val elapsedMs = (System.nanoTime() - start) / 1_000_000L
+                if (got <= 0 || elapsedMs <= 0) return@use null
+                ThroughputSample(
+                    mbPerSec = got / 1_000_000.0 / (elapsedMs / 1000.0),
+                    bytesRead = got,
+                    elapsedMs = elapsedMs,
+                    samplePath = target.first,
+                )
+            }
+        }
+    }
+
     /**
      * 泛型 BFS：[listDir] 把某目录列成 [SpeedItem]，向下探找第一个够大的视频文件。
      * 用 [kotlin.collections.ArrayDeque] 当队列；每层只处理前 [SPEED_MAX_LISTED] 项，
@@ -509,9 +557,20 @@ class LocalRepository(
             runCatching {
                 when (server.protocol) {
                     StorageProtocol.SMB -> pool.with(server) { conn -> conn.list(path) }
-                    // 引导页的目录选择对两种协议共用：统一成 SmbEntry（只是字段容器）
+                    // 引导页的目录选择对三种协议共用：统一成 SmbEntry（只是字段容器）
                     StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
                         dav.list(path).map {
+                            SmbEntry(
+                                name = it.name,
+                                isDirectory = it.isDirectory,
+                                sizeBytes = it.sizeBytes,
+                                modifiedAt = it.modifiedAt,
+                                createdAt = it.createdAt,
+                            )
+                        }
+                    }
+                    StorageProtocol.NFS -> NfsStorage(server).use { nfs ->
+                        nfs.list(path).map {
                             SmbEntry(
                                 name = it.name,
                                 isDirectory = it.isDirectory,
@@ -1153,6 +1212,22 @@ class LocalRepository(
                                 async {
                                     sem.withPermit {
                                         runCatching { dav.write(path, bytes) }
+                                            .onSuccess { ok.incrementAndGet() }
+                                            .onFailure { e ->
+                                                failed.incrementAndGet()
+                                                Log.w(TAG, "NFO 写入失败：${server.display} $path：${e.message}")
+                                            }
+                                    }
+                                }
+                            }.awaitAll()
+                        }
+                    }
+                    StorageProtocol.NFS -> NfsStorage(server).use { nfs ->
+                        coroutineScope {
+                            files.map { (path, bytes) ->
+                                async {
+                                    sem.withPermit {
+                                        runCatching { nfs.write(path, bytes) }
                                             .onSuccess { ok.incrementAndGet() }
                                             .onFailure { e ->
                                                 failed.incrementAndGet()

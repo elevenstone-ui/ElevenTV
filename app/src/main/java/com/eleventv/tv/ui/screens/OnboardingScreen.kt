@@ -59,11 +59,14 @@ import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
 import com.eleventv.tv.ui.design.focusRing
+import com.eleventv.tv.data.model.userText
+import com.eleventv.tv.ui.resolveWith
+import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import java.util.UUID
 
 /**
- * 添加 NAS（SMB / WebDAV）引导。
+ * 添加 NAS（SMB / WebDAV / NFS）引导。
  *
  * 只在「一个服务器都没有」时出现。两步：
  * 1. 填连接参数 → 测试连接（必须成功才能继续）
@@ -80,6 +83,7 @@ fun OnboardingScreen(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
+    val res = LocalContext.current.resources
 
     // 同一个 id 反复保存只会覆盖自己，不会在设置页里攒出一堆重复服务器
     val serverId = remember { "srv-" + UUID.randomUUID().toString().take(8) }
@@ -116,7 +120,11 @@ fun OnboardingScreen(
         host = host.trim(),
         port = port.toIntOrNull()?.takeIf { it in 1..65535 } ?: protocol.defaultPort,
         // 切到 WebDAV 也不清空：share 同时是文件 id 的一段，清掉等于整库换 id
-        share = share.trim().trim('/'),
+        share = if (protocol == StorageProtocol.NFS) {
+            com.eleventv.tv.data.nfs.NfsPaths.normalizeExport(share)
+        } else {
+            share.trim().trim('/')
+        },
         username = user.trim(),
         password = pass,
         rootPath = "",
@@ -142,7 +150,7 @@ fun OnboardingScreen(
                 browsePath = path
                 browseItems = it.filter { entry -> entry.isDirectory }
             }.onFailure {
-                browseError = it.message ?: readDirFail
+                browseError = it.userText()?.resolveWith(res) ?: it.message ?: readDirFail
             }
         }
     }
@@ -162,7 +170,7 @@ fun OnboardingScreen(
                 loadDir("")
             }.onFailure {
                 tested = false
-                error = it.message ?: connectFail
+                error = it.userText()?.resolveWith(res) ?: it.message ?: connectFail
             }
         }
     }
@@ -371,6 +379,20 @@ private fun ConnectionForm(
                 label = stringResource(R.string.ob_share),
                 placeholder = "media",
             )
+        } else if (protocol == StorageProtocol.NFS) {
+            TvTextField(
+                value = share,
+                onValueChange = onShare,
+                label = stringResource(R.string.ob_nfs_export),
+                placeholder = stringResource(R.string.ob_nfs_export_ph),
+            )
+            VSpace(D.Sm)
+            TvText(
+                text = stringResource(R.string.ob_nfs_hint),
+                style = T.Caption,
+                color = C.Text3,
+                maxLines = 3,
+            )
         } else {
             TvTextField(
                 value = basePath,
@@ -391,24 +413,26 @@ private fun ConnectionForm(
 
         VSpace(D.Xl)
 
-        Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
-            Box(Modifier.weight(1f)) {
-                TvTextField(
-                    value = user,
-                    onValueChange = onUser,
-                    label = stringResource(R.string.ob_user),
-                    placeholder = "guest",
-                )
-            }
-            Box(Modifier.weight(1f)) {
-                TvTextField(
-                    value = pass,
-                    onValueChange = onPass,
-                    label = stringResource(R.string.ob_pass),
-                    placeholder = "••••••",
-                    password = true,
-                    onSubmit = onSubmit,
-                )
+        if (protocol != StorageProtocol.NFS) {
+            Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
+                Box(Modifier.weight(1f)) {
+                    TvTextField(
+                        value = user,
+                        onValueChange = onUser,
+                        label = stringResource(R.string.ob_user),
+                        placeholder = "guest",
+                    )
+                }
+                Box(Modifier.weight(1f)) {
+                    TvTextField(
+                        value = pass,
+                        onValueChange = onPass,
+                        label = stringResource(R.string.ob_pass),
+                        placeholder = "••••••",
+                        password = true,
+                        onSubmit = onSubmit,
+                    )
+                }
             }
         }
 

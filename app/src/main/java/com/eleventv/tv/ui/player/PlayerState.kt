@@ -32,6 +32,7 @@ import com.eleventv.tv.data.model.userText
 import com.eleventv.tv.ui.labelRes
 import com.eleventv.tv.ui.resolveWith
 import com.eleventv.tv.data.player.HttpIoStats
+import com.eleventv.tv.data.player.NfsIoStats
 import com.eleventv.tv.data.player.SmbIoStats
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -45,6 +46,7 @@ import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.SmbServer
 import com.eleventv.tv.data.model.StorageProtocol
 import com.eleventv.tv.data.model.TrackPref
+import com.eleventv.tv.data.player.NfsDataSource
 import com.eleventv.tv.data.player.SmbDataSource
 import com.eleventv.tv.data.repo.episodeLabel
 import com.eleventv.tv.data.webdav.SslTrust
@@ -247,6 +249,7 @@ class PlayerState(
                     com.eleventv.tv.data.player.PrefetchPolicy.BLOCK_BYTES / 1024 / 1024,
                 )
             StorageProtocol.WEBDAV -> "WebDAV · HTTP"
+            StorageProtocol.NFS -> "NFS · v3"
             null -> "—"
         }
 
@@ -1215,6 +1218,8 @@ class PlayerState(
                         }
                         override fun onTransferEnd(dataSource: DataSource, dataSpec: DataSpec, immediate: Boolean) {}
                     })
+                // NFS：自研 NFSv3/TCP 数据源，内部负责分块 READ、断线重连与重开文件
+                StorageProtocol.NFS -> NfsDataSource.Factory(it)
             }
             builder.setMediaSourceFactory(DefaultMediaSourceFactory(factory))
         }
@@ -1343,6 +1348,7 @@ class PlayerState(
         statusSpeed = player.playbackParameters.speed
         statusFrameRate = null
         SmbIoStats.reset(active = srv.protocol == StorageProtocol.SMB)
+        NfsIoStats.reset(active = srv.protocol == StorageProtocol.NFS)
         HttpIoStats.reset()
         stallSince = 0L
         stallReported = false
@@ -1356,6 +1362,12 @@ class PlayerState(
                 .build()
             // WebDAV：真实 URL 直接交给 HttpDataSource，路径里的中文/空格已在 davUrl 里编码
             StorageProtocol.WEBDAV -> srv.davUrl(target.path).toUri()
+            // NFS：自定义 scheme 仅作标记，路径由 NfsDataSource 从 URI 解析
+            StorageProtocol.NFS -> android.net.Uri.Builder()
+                .scheme("nfs")
+                .authority(srv.id)
+                .path(target.path)
+                .build()
         }
 
         // 外挂字幕必须在 setMediaItem 之前查到（Media3 事后不能追加字幕轨），
@@ -1443,6 +1455,11 @@ class PlayerState(
                     .path(subPath)
                     .build()
                 StorageProtocol.WEBDAV -> srv.davUrl(subPath).toUri()
+                StorageProtocol.NFS -> android.net.Uri.Builder()
+                    .scheme("nfs")
+                    .authority(srv.id)
+                    .path(subPath)
+                    .build()
             }
             MediaItem.SubtitleConfiguration.Builder(subUri)
                 .setMimeType(sub.mimeType)
@@ -1505,7 +1522,7 @@ class PlayerState(
         // 一个字节都没读到 = 取流/网络问题，12 秒足够判定；读到过数据只是慢，就继续等。
         when {
             player.playbackState != Player.STATE_BUFFERING -> {
-                if (stallReported) Log.i(TAG, "恢复播放：${if (SmbIoStats.active) SmbIoStats.summary(context.resources) else HttpIoStats.summary(context.resources)}")
+                if (stallReported) Log.i(TAG, "恢复播放：${ioSummary()}")
                 stallSince = 0L
                 stallReported = false
                 hintAt = 0L
@@ -1528,34 +1545,40 @@ class PlayerState(
                     // 不带协议名时，「0.5 MB / 1 次」这种字样看不出走的是哪条链路，
                     // 排查时只能靠猜（曾经把 SMB 旧包误当成 WebDAV 版）。
                     val waitedText = context.getString(R.string.player_waited_fmt, waited / 1000)
-                    bufferHint = if (SmbIoStats.active) {
-                        "SMB · " + SmbIoStats.summary(context.resources).ifEmpty { waitedText }
-                    } else {
-                        context.getString(
+                    bufferHint = when {
+                        SmbIoStats.active ->
+                            "SMB · " + SmbIoStats.summary(context.resources).ifEmpty { waitedText }
+                        NfsIoStats.active -> context.getString(
+                            R.string.player_nfs_fmt,
+                            NfsIoStats.summary(context.resources).ifEmpty { waitedText },
+                        )
+                        else -> context.getString(
                             R.string.player_webdav_direct_fmt,
                             HttpIoStats.summary(context.resources).ifEmpty { waitedText },
                         )
                     }
                     hintAt = now
                 }
-                val currentBytes = if (SmbIoStats.active) SmbIoStats.bytesRead else HttpIoStats.bytesRead
+                val currentBytes = ioBytesRead()
                 if (!stallReported && waited > STALL_TIMEOUT_MS && currentBytes <= 0) {
                     stallReported = true
                     // 标记来源：这类错误是「等太久」推断出来的，连接一旦自己恢复就该撤掉。
                     // 播放器自己报的错（onPlayerError）是终局，不能这么撤。
                     errorFromStall = true
-                    val tail = if (SmbIoStats.active) {
-                        context.getString(R.string.player_timeout_smb_fmt, SmbIoStats.summary(context.resources))
-                    } else {
-                        context.getString(
+                    val tail = when {
+                        SmbIoStats.active ->
+                            context.getString(R.string.player_timeout_smb_fmt, SmbIoStats.summary(context.resources))
+                        NfsIoStats.active ->
+                            context.getString(R.string.player_timeout_nfs_fmt, NfsIoStats.summary(context.resources))
+                        else -> context.getString(
                             R.string.player_timeout_webdav_fmt,
                             HttpIoStats.summary(context.resources),
                         )
                     }
                     error = context.getString(R.string.player_timeout_fmt, tail)
-                    Log.w(TAG, "读取超时：${if (SmbIoStats.active) SmbIoStats.summary(context.resources) else HttpIoStats.summary(context.resources)}")
+                    Log.w(TAG, "读取超时：${ioSummary()}")
                 } else if (waited / 5_000 != (waited - TICK_MS) / 5_000) {
-                    Log.i(TAG, "仍在缓冲 ${waited / 1000}s：${if (SmbIoStats.active) SmbIoStats.summary(context.resources) else HttpIoStats.summary(context.resources)}")
+                    Log.i(TAG, "仍在缓冲 ${waited / 1000}s：${ioSummary()}")
                 }
             }
         }
@@ -1570,6 +1593,19 @@ class PlayerState(
     }
 
     private var ticks = 0
+
+    /** 当前协议的数据源字节统计摘要（SMB / NFS / WebDAV 三选一） */
+    private fun ioSummary(): String = when {
+        SmbIoStats.active -> SmbIoStats.summary(context.resources)
+        NfsIoStats.active -> NfsIoStats.summary(context.resources)
+        else -> HttpIoStats.summary(context.resources)
+    }
+
+    private fun ioBytesRead(): Long = when {
+        SmbIoStats.active -> SmbIoStats.bytesRead
+        NfsIoStats.active -> NfsIoStats.bytesRead
+        else -> HttpIoStats.bytesRead
+    }
 
     /**
      * 上次落盘的「文件 / 位置 / 时长」。

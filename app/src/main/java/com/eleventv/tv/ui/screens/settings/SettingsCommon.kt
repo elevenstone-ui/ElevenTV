@@ -258,9 +258,9 @@ fun ServerBlock(
                 text = when (server.protocol) {
                     StorageProtocol.SMB -> "SMB · \\\\${server.display}\\${server.share}"
                     StorageProtocol.WEBDAV -> "WebDAV · ${server.baseUrl}"
-                } + server.roots.takeIf { it.isNotEmpty() }
-                    ?.joinToString(sep) { root ->
-                        val slash = if (server.protocol == StorageProtocol.SMB) "\\" else "/"
+                    StorageProtocol.NFS -> "NFS · ${server.nfsUrl}"
+                } + server.roots.takeIf { it.isNotEmpty() }?.joinToString(sep) { root ->
+                    val slash = if (server.protocol == StorageProtocol.SMB) "\\" else "/"
                         slash + root.path.replace("/", slash) +
                             (root.kind?.let { kindTpl.format(kindLabels[it].orEmpty()) } ?: "")
                     }
@@ -436,6 +436,8 @@ fun ServerEditorDialog(
     }
     var share by remember(initial) { mutableStateOf(initial?.share.orEmpty()) }
     var basePath by remember(initial) { mutableStateOf(initial?.basePath.orEmpty()) }
+    var nfsUidText by remember(initial) { mutableStateOf((initial?.nfsUid ?: 1000).toString()) }
+    var nfsGidText by remember(initial) { mutableStateOf((initial?.nfsGid ?: 1000).toString()) }
     var user by remember(initial) { mutableStateOf(initial?.username.orEmpty()) }
     var pass by remember(initial) { mutableStateOf(initial?.password.orEmpty()) }
 
@@ -507,7 +509,13 @@ fun ServerEditorDialog(
         // 切到 WebDAV 时**不清空** share：它虽然不再参与连接，但它是文件 id 的一段
         // （`serverId|share|path`）。清掉会让整库的 id 全变，播放记录随之失联。
         // 隐藏字段留着当 id 盐，是这里唯一刻意的取舍。
-        share = share.trim().trim('/'),
+        // NFS 的 share 存的是导出路径（如 `/volume1/media`），必须保留前导 `/`；
+        // SMB/WebDAV 的共享名不带斜杠，维持原来的 trim。
+        share = if (protocol == StorageProtocol.NFS) {
+            com.eleventv.tv.data.nfs.NfsPaths.normalizeExport(share)
+        } else {
+            share.trim().trim('/')
+        },
         username = user.trim(),
         password = pass,
         protocol = protocol,
@@ -533,6 +541,8 @@ fun ServerEditorDialog(
         } else {
             ""
         },
+        nfsUid = nfsUidText.toIntOrNull()?.takeIf { it in 0..Int.MAX_VALUE } ?: 1000,
+        nfsGid = nfsGidText.toIntOrNull()?.takeIf { it in 0..Int.MAX_VALUE } ?: 1000,
         lastScanAt = initial?.lastScanAt ?: 0L,
     )
 
@@ -673,6 +683,20 @@ fun ServerEditorDialog(
                 label = stringResource(R.string.server_editor_share),
                 placeholder = stringResource(R.string.server_editor_share_ph),
             )
+        } else if (protocol == StorageProtocol.NFS) {
+            TvTextField(
+                value = share,
+                onValueChange = { share = it },
+                label = stringResource(R.string.server_editor_nfs_export),
+                placeholder = stringResource(R.string.server_editor_nfs_export_ph),
+            )
+            VSpace(D.Sm)
+            TvText(
+                text = stringResource(R.string.server_editor_nfs_hint),
+                style = T.Caption,
+                color = C.Text3,
+                maxLines = 3,
+            )
         } else {
             TvTextField(
                 value = basePath,
@@ -701,22 +725,46 @@ fun ServerEditorDialog(
             )
         }
         VSpace(D.Lg)
-        Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
-            Box(Modifier.weight(1f)) {
-                TvTextField(
-                    value = user,
-                    onValueChange = { user = it },
-                    label = stringResource(R.string.server_editor_user),
-                    placeholder = stringResource(R.string.server_editor_user_ph),
-                )
+        if (protocol == StorageProtocol.NFS) {
+            // NFS 没有密码认证：身份是 AUTH_SYS 里的 uid/gid，由 NAS 按来源 IP 授权
+            Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
+                Box(Modifier.weight(1f)) {
+                    TvTextField(
+                        value = nfsUidText,
+                        onValueChange = { nfsUidText = it },
+                        label = stringResource(R.string.server_editor_nfs_uid),
+                        placeholder = "1000",
+                        numberOnly = true,
+                    )
+                }
+                Box(Modifier.weight(1f)) {
+                    TvTextField(
+                        value = nfsGidText,
+                        onValueChange = { nfsGidText = it },
+                        label = stringResource(R.string.server_editor_nfs_gid),
+                        placeholder = "1000",
+                        numberOnly = true,
+                    )
+                }
             }
-            Box(Modifier.weight(1f)) {
-                TvTextField(
-                    value = pass,
-                    onValueChange = { pass = it },
-                    label = stringResource(R.string.server_editor_pass),
-                    password = true,
-                )
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
+                Box(Modifier.weight(1f)) {
+                    TvTextField(
+                        value = user,
+                        onValueChange = { user = it },
+                        label = stringResource(R.string.server_editor_user),
+                        placeholder = stringResource(R.string.server_editor_user_ph),
+                    )
+                }
+                Box(Modifier.weight(1f)) {
+                    TvTextField(
+                        value = pass,
+                        onValueChange = { pass = it },
+                        label = stringResource(R.string.server_editor_pass),
+                        password = true,
+                    )
+                }
             }
         }
         // WebDAV 走 HTTP + Basic 认证（用户名密码明文走网线），局域网内被嗅探即泄露；

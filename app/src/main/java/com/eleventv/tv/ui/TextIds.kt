@@ -180,6 +180,24 @@ fun TextId.resRef(): ResRef = when (this) {
     TextId.DAV_TOO_LARGE -> ResRef.Str(R.string.dav_too_large)
     TextId.DAV_REDIRECT_BLOCKED -> ResRef.Str(R.string.dav_redirect_blocked_fmt)
 
+    // ---------------- NFS ----------------
+    TextId.NFS_CLOSED -> ResRef.Str(R.string.nfs_closed)
+    TextId.NFS_TIMEOUT -> ResRef.Str(R.string.nfs_timeout_fmt)
+    TextId.NFS_CONNECT_FAILED -> ResRef.Str(R.string.nfs_connect_failed_fmt)
+    TextId.NFS_RPCBIND_FAILED -> ResRef.Str(R.string.nfs_rpcbind_failed_fmt)
+    TextId.NFS_PORTMAP_NO_NFS -> ResRef.Str(R.string.nfs_portmap_no_nfs_fmt)
+    TextId.NFS_EXPORT_REQUIRED -> ResRef.Str(R.string.nfs_export_required)
+    TextId.NFS_MOUNT_FAILED -> ResRef.Str(R.string.nfs_mount_failed_fmt)
+    TextId.NFS_NOT_FOUND -> ResRef.Str(R.string.nfs_not_found_fmt)
+    TextId.NFS_ACCESS_DENIED -> ResRef.Str(R.string.nfs_access_denied_fmt)
+    TextId.NFS_IS_DIR -> ResRef.Str(R.string.nfs_is_dir_fmt)
+    TextId.NFS_NOT_DIR -> ResRef.Str(R.string.nfs_not_dir_fmt)
+    TextId.NFS_STALE -> ResRef.Str(R.string.nfs_stale)
+    TextId.NFS_IO_FAILED -> ResRef.Str(R.string.nfs_io_failed_fmt)
+    TextId.NFS_TOO_LARGE -> ResRef.Str(R.string.nfs_too_large)
+    TextId.NFS_BAD_REPLY -> ResRef.Str(R.string.nfs_bad_reply_fmt)
+    TextId.NFS_BAD_PATH -> ResRef.Str(R.string.nfs_bad_path_fmt)
+
     // ---------------- 播放器数据源 ----------------
     TextId.PLAYER_SMB_URI_NO_PATH -> ResRef.Str(R.string.player_smb_uri_no_path_fmt)
     TextId.PLAYER_SMB_OPEN_FAILED -> ResRef.Str(R.string.player_smb_open_failed_fmt)

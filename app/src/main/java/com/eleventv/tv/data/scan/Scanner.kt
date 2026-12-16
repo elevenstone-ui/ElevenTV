@@ -7,6 +7,7 @@ import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.SmbServer
 import com.eleventv.tv.data.model.StorageProtocol
+import com.eleventv.tv.data.nfs.NfsStorage
 import com.eleventv.tv.data.smb.SmbPool
 import com.eleventv.tv.data.smb.SmbStorage
 import com.eleventv.tv.data.scrape.TmdbSource
@@ -247,10 +248,14 @@ class Scanner(private val pool: SmbPool) {
             }
 
             // 每个服务器按协议限并发：WebDAV 可以放宽到 5 路（纯 HTTP，NAS 压力小），
-            // SMB 保守 3 路（同一会话多路复用）。语义与串行完全一致：所有共享集合线程安全。
+            // SMB 保守 3 路（同一会话多路复用）；NFS 只有一条串行 RPC 连接，并发只会排队，
+            // 保持 2 路让解析/落库与网络读叠一点即可。语义与串行完全一致：所有共享集合线程安全。
             val semaphore = Semaphore(
-                if (server.protocol == StorageProtocol.WEBDAV) SCAN_CONCURRENCY_WEBDAV
-                else SCAN_CONCURRENCY_SMB,
+                when (server.protocol) {
+                    StorageProtocol.WEBDAV -> SCAN_CONCURRENCY_WEBDAV
+                    StorageProtocol.NFS -> SCAN_CONCURRENCY_NFS
+                    StorageProtocol.SMB -> SCAN_CONCURRENCY_SMB
+                },
             )
             val serverFailed = when (server.protocol) {
                 // SMB：每次 list/read 通过池取用连接（用完归还，不关闭），并发遍历各走各的调用
@@ -262,6 +267,13 @@ class Scanner(private val pool: SmbPool) {
                 StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
                     walkRoots(
                         dav, server, onFile, snap, skippedDeepPaths, onNfo,
+                        semaphore, reuseNfo,
+                    )
+                }
+                // NFS：一次扫描一条会话，结束时 UMNT
+                StorageProtocol.NFS -> NfsStorage(server).use { nfs ->
+                    walkRoots(
+                        nfs, server, onFile, snap, skippedDeepPaths, onNfo,
                         semaphore, reuseNfo,
                     )
                 }
@@ -841,6 +853,7 @@ class Scanner(private val pool: SmbPool) {
         /** 扫描遍历的并发上限（P-02）：WebDAV 纯 HTTP 可放宽，SMB 保守一些避免把 NAS 打满 */
         private const val SCAN_CONCURRENCY_WEBDAV = 5
         private const val SCAN_CONCURRENCY_SMB = 3
+        private const val SCAN_CONCURRENCY_NFS = 2
 
         private val SKIP_DIRS = setOf(
             "#recycle", "\$recycle.bin", "recycle", "system volume information",

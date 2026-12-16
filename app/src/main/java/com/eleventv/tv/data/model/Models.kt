@@ -1,5 +1,7 @@
 package com.eleventv.tv.data.model
 
+import com.eleventv.tv.data.nfs.NfsPaths
+
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -253,16 +255,21 @@ object MediaRootSerializer : KSerializer<MediaRoot> {
  * [SMB] 走 smbj 私有栈；[WEBDAV] 走标准 HTTP，取流交给 Media3 自带的 `HttpDataSource`。
  * 后者的价值不在「功能更多」，而在**连接管理是别人写的**：重连、退避、Range 断点续传
  * 都不需要自己维护——SMB 那边每一条都要手写，且每次 NAS 抖动都要重新调参。
+ *
+ * [NFS] 走自研 NFSv3（ONC RPC + mountd，见 `data/nfs`）。NFS 没有密码认证，按来源 IP
+ * 与 AUTH_SYS 的 uid/gid 授权；导出路径填 [SmbServer.share]，取流走 `NfsDataSource`。
  */
 @Serializable
 enum class StorageProtocol {
     SMB,
-    WEBDAV;
+    WEBDAV,
+    NFS;
 
     val label: String
         get() = when (this) {
             SMB -> "SMB"
             WEBDAV -> "WebDAV"
+            NFS -> "NFS"
         }
 
     /** 该协议的默认端口 */
@@ -270,6 +277,7 @@ enum class StorageProtocol {
         get() = when (this) {
             SMB -> 445
             WEBDAV -> 5005
+            NFS -> 2049
         }
 }
 
@@ -308,6 +316,10 @@ data class SmbServer(
      * 与本值完全一致」时放行。旧 `servers.json` 没有该字段，反序列化自动落到空串。
      */
     val tlsFingerprint: String = "",
+    /** NFS AUTH_SYS 的身份 uid（仅 NFS 使用；NFS 无密码认证，NAS 按来源 IP + uid/gid 授权） */
+    val nfsUid: Int = 1000,
+    /** NFS AUTH_SYS 的身份 gid（仅 NFS 使用） */
+    val nfsGid: Int = 1000,
     /** WebDAV 路径前缀（如 `/media`），空 = 服务器根 */
     val basePath: String = "",
     /**
@@ -346,6 +358,22 @@ data class SmbServer(
         return if (clean.isEmpty()) "$baseUrl/" else "$baseUrl/$clean"
     }
 
+    /**
+     * 规范化后的 NFS 导出路径（保证前导 `/`，空串表示未填）。
+     *
+     * `share` 在 NFS 下复用为导出路径（如 `/volume1/media`）：它同时参与文件 id 的组成
+     * （`serverId|share|path`），保持同一字段可让播放记录在协议字段升级后仍能对上。
+     */
+    val nfsExportPath: String
+        get() = NfsPaths.normalizeExport(share)
+
+    /** 设置页卡片展示用的 NFS 地址（不进请求，只给人看） */
+    val nfsUrl: String
+        get() {
+            val portPart = if (port == NFS_DEFAULT_PORT || port == 445) "" else ":$port"
+            return "nfs://${host.trim()}$portPart${nfsExportPath}"
+        }
+
     /** 实际生效的扫描根：mediaRoots 优先，依次回落到旧字段 */
     val roots: List<MediaRoot>
         get() = mediaRoots.map { it.copy(path = it.path.trim('/')) }
@@ -356,6 +384,9 @@ data class SmbServer(
             .ifEmpty { listOf(MediaRoot(rootPath.trim('/'))) }
 
     companion object {
+        /** NFS 默认端口（rpcbind 会告知 nfsd 的实际端口，这里只作配置默认值与展示省略） */
+        const val NFS_DEFAULT_PORT = 2049
+
         /**
          * 逐段百分号编码。
          *

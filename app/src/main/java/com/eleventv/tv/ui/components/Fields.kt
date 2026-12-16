@@ -496,6 +496,10 @@ fun ProtocolPicker(
                     R.string.protocol_port_webdav_fmt,
                     StorageProtocol.WEBDAV.defaultPort,
                 )
+                StorageProtocol.NFS -> stringResource(
+                    R.string.protocol_port_nfs_fmt,
+                    StorageProtocol.NFS.defaultPort,
+                )
             },
             style = T.Caption,
             color = C.Text3,

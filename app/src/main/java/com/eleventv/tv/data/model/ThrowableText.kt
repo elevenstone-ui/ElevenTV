@@ -1,5 +1,6 @@
 package com.eleventv.tv.data.model
 
+import com.eleventv.tv.data.nfs.NfsException
 import com.eleventv.tv.data.smb.SmbException
 import com.eleventv.tv.data.webdav.DavException
 
@@ -13,5 +14,6 @@ import com.eleventv.tv.data.webdav.DavException
 fun Throwable.userText(): AppText? = when (this) {
     is SmbException -> text
     is DavException -> text
+    is NfsException -> text
     else -> null
 }

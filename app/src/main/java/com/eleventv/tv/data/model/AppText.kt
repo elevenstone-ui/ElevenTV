@@ -225,6 +225,24 @@ enum class TextId {
     DAV_TOO_LARGE,
     DAV_REDIRECT_BLOCKED,
 
+    // ---------------- NFS ----------------
+    NFS_CLOSED,
+    NFS_TIMEOUT,
+    NFS_CONNECT_FAILED,
+    NFS_RPCBIND_FAILED,
+    NFS_PORTMAP_NO_NFS,
+    NFS_EXPORT_REQUIRED,
+    NFS_MOUNT_FAILED,
+    NFS_NOT_FOUND,
+    NFS_ACCESS_DENIED,
+    NFS_IS_DIR,
+    NFS_NOT_DIR,
+    NFS_STALE,
+    NFS_IO_FAILED,
+    NFS_TOO_LARGE,
+    NFS_BAD_REPLY,
+    NFS_BAD_PATH,
+
     // ---------------- 播放器数据源 ----------------
     PLAYER_SMB_URI_NO_PATH,
     PLAYER_SMB_OPEN_FAILED,

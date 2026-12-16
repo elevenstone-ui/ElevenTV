@@ -230,11 +230,11 @@
     <string name="key_row_configured_fmt">已設定 · %1$s…%2$s</string>
 
     <!-- ==================== 網路與儲存 ==================== -->
-    <string name="settings_storage_title">網路儲存（SMB / WebDAV）</string>
+    <string name="settings_storage_title">網路儲存（SMB / WebDAV / NFS）</string>
     <string name="settings_no_servers">還沒有伺服器。新增後才能掃描媒體庫。</string>
     <string name="settings_keystore_warning">本裝置無法加密：伺服器密碼以【明文】存在本機。請避免共用這台電視，或留意恢復原廠設定後的洩漏風險。</string>
     <string name="settings_add_server">新增伺服器</string>
-    <string name="settings_dual_protocol_hint">同一台 NAS 可以同時設定 SMB 與 WebDAV，但只建議啟用其中一個：兩個都啟用時，同一部片會被掃描兩次，選集裡出現重複，播放走哪個協定也不可預期。切換啟用狀態後需要重新掃描媒體庫。</string>
+    <string name="settings_dual_protocol_hint">同一台 NAS 可以同時設定 SMB、WebDAV 或 NFS，但同一台 NAS 只建議啟用其中一個：多個都啟用時，同一部片會被掃描兩次，選集裡出現重複，播放走哪個協定也不可預期。切換啟用狀態後需要重新掃描媒體庫。</string>
     <string name="settings_test_speed_fail">未能測出下載速度（分享區裡沒有夠大的檔案，或讀取中斷）</string>
     <string name="settings_test_speed_fmt">下載速度 %1$s MB/s（讀取 %2$s MB / %3$dms，取自 %4$s）</string>
     <string name="settings_test_ok">連線成功</string>
@@ -341,7 +341,7 @@
 
     <!-- ==================== 關於 ==================== -->
     <string name="settings_about_version_fmt">版本 %1$s · 建置 %2$s</string>
-    <string name="settings_about_intro">支援區域網路 SMB 與 WebDAV 兩種網路儲存，資料全部保存在本機。刮削時僅把片名送給資料來源，不上傳任何檔案。</string>
+    <string name="settings_about_intro">支援區域網路 SMB、WebDAV 與 NFS 三種網路儲存，資料全部保存在本機。刮削時僅把片名送給資料來源，不上傳任何檔案。</string>
     <string name="settings_about_sources">資料來源</string>
     <string name="settings_about_tmdb_desc">影片資訊、評分與海報。本產品使用 TMDB API，但未獲得 TMDB 認可或認證。</string>
     <string name="settings_about_fanart_desc">部分劇照與背景圖。圖片版權歸原作者所有。</string>
@@ -364,7 +364,7 @@
     <string name="common_filtered_titles_fmt">%1$d / %2$d 部</string>
     <string name="home_row_recent">最近加入</string>
     <string name="home_empty_no_source_title">還沒有媒體內容</string>
-    <string name="home_empty_no_source_desc">新增 NAS 或 WebDAV 媒體來源，開始建立你的家庭劇院。</string>
+    <string name="home_empty_no_source_desc">新增 NAS、WebDAV 或 NFS 媒體來源，開始建立你的家庭劇院。</string>
     <string name="home_action_add_source">新增媒體來源</string>
     <string name="home_empty_title">還沒有媒體內容</string>
     <string name="home_scan_failed_title">掃描失敗</string>
@@ -487,8 +487,8 @@
     <string name="ob_read_dir_fail">無法讀取目錄</string>
     <string name="ob_connect_fail">連線失敗</string>
     <string name="ob_title">連接你的 NAS</string>
-    <string name="ob_intro">ElevenTV 只讀取區域網路裡 SMB 共享或 WebDAV 目錄上的影片，不上傳、不轉碼、不依賴任何線上服務。</string>
-    <string name="ob_step_protocol">選協定（SMB / WebDAV），填位址與路徑</string>
+    <string name="ob_intro">ElevenTV 只讀取區域網路裡 SMB 共享、WebDAV 目錄或 NFS 匯出上的影片，不上傳、不轉碼、不依賴任何線上服務。</string>
+    <string name="ob_step_protocol">選協定（SMB / WebDAV / NFS），填位址與路徑</string>
     <string name="ob_step_pick">瀏覽並勾選要收錄的目錄，可多選</string>
     <string name="ob_step_kind">給每個目錄指定類型（Movie → 電影）</string>
     <string name="ob_host">伺服器位址</string>
@@ -832,4 +832,32 @@
     </plurals>
     <string name="dav_other_plain_fmt">WebDAV 請求失敗（HTTP %1$d）；請求 %2$s</string>
     <string name="source_douban">豆瓣</string>
+    <!-- NFS -->
+    <string name="protocol_port_nfs_fmt">NFSv3 · 預設 %1$d</string>
+    <string name="player_nfs_fmt">NFS · %1$s</string>
+    <string name="player_timeout_nfs_fmt">%1$s。可重試；若反覆如此，檢查 NAS 是否休眠、NFS 匯出與來源 IP 授權是否仍有效。</string>
+    <string name="nfs_closed">NFS 連線已關閉</string>
+    <string name="nfs_timeout_fmt">NFS 請求逾時（%1$d ms 無回應）：%2$s</string>
+    <string name="nfs_connect_failed_fmt">無法連線 NFS %1$s:%2$d，請檢查位址、連接埠與網路</string>
+    <string name="nfs_rpcbind_failed_fmt">無法連線 rpcbind（%1$s）：NAS 未開啟 NFS 服務或連接埠被防火牆攔截</string>
+    <string name="nfs_portmap_no_nfs_fmt">rpcbind 未登記 NFSv3 服務（%1$s）：請在 NAS 上啟用 NFSv3</string>
+    <string name="nfs_export_required">請填寫 NFS 匯出路徑（如 /volume1/media）</string>
+    <string name="nfs_mount_failed_fmt">掛載 NFS 匯出「%1$s」失敗：%2$s</string>
+    <string name="nfs_not_found_fmt">NFS 路徑不存在：%1$s</string>
+    <string name="nfs_access_denied_fmt">NFS 權限不足：%1$s（檢查匯出權限與來源 IP 授權）</string>
+    <string name="nfs_is_dir_fmt">NFS 目標是目錄，不能當檔案讀取：%1$s</string>
+    <string name="nfs_not_dir_fmt">NFS 目標不是目錄：%1$s</string>
+    <string name="nfs_stale">NFS 檔案句柄已失效（匯出可能被重新掛載），請重試</string>
+    <string name="nfs_io_failed_fmt">NFS 操作失敗（%1$s）：%2$s</string>
+    <string name="nfs_too_large">檔案過大，無法讀取</string>
+    <string name="nfs_bad_reply_fmt">NFS 回應異常：%1$s</string>
+    <string name="nfs_bad_path_fmt">NFS 路徑非法：%1$s</string>
+    <string name="server_editor_nfs_export">NFS 匯出路徑</string>
+    <string name="server_editor_nfs_export_ph">/volume1/media</string>
+    <string name="server_editor_nfs_hint">填 NAS 上的匯出路徑（以 / 開頭），不是 SMB 共享名；NFS 無密碼認證，存取權限由 NAS 的匯出規則與來源 IP 決定</string>
+    <string name="server_editor_nfs_uid">NFS UID</string>
+    <string name="server_editor_nfs_gid">NFS GID</string>
+    <string name="ob_nfs_export">NFS 匯出路徑</string>
+    <string name="ob_nfs_export_ph">/volume1/media</string>
+    <string name="ob_nfs_hint">填 NAS 的 NFS 匯出路徑（以 / 開頭）；身分 UID/GID 預設 1000，可稍後在設定中修改</string>
 </resources>
