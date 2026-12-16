@@ -30,6 +30,9 @@ import com.eleventv.tv.data.scan.ScanSnapshot
 import com.eleventv.tv.data.scan.FilenameParser
 import com.eleventv.tv.data.scan.mergeEntries
 import com.eleventv.tv.data.smb.SmbStorage
+import com.eleventv.tv.data.iptv.EpgProgram
+import com.eleventv.tv.data.iptv.EpgResult
+import com.eleventv.tv.data.iptv.EpgService
 import com.eleventv.tv.data.iptv.IptvResult
 import com.eleventv.tv.data.iptv.IptvService
 import com.eleventv.tv.data.iptv.IptvTab
@@ -101,6 +104,7 @@ class LocalRepository(
     private val playbackStore = JsonStore(File(dir, "playback.json"))
     private val trackPrefStore = JsonStore(File(dir, "track_prefs.json"))
     private val iptvCacheStore = JsonStore(File(dir, "iptv_cache.json"))
+    private val epgCacheStore = JsonStore(File(dir, "epg_cache.json"))
     private val liveFavoritesStore = JsonStore(File(dir, "live_favorites.json"))
     private val liveProbeStore = JsonStore(File(dir, "live_probe.json"))
     private val scanSnapshotStore = JsonStore(File(dir, "scan_snapshot.json"))
@@ -137,12 +141,23 @@ class LocalRepository(
     private val _liveFavorites = MutableStateFlow<List<LiveChannel>>(emptyList())
     /** 频道 id → 是否有信号；只在探测出结果后才有 key，未探到的 id 不出现（UI 视为「暂按可用显示」） */
     private val _liveProbe = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    /** EPG 节目单：tvgId → 该频道所有节目（按开始时间升序），随 [refreshEpg] 刷新 */
+    private val _epgPrograms = MutableStateFlow<Map<String, List<EpgProgram>>>(emptyMap())
 
     /**
      * 直播源抓取服务。缓存文件 [iptvCacheStore] 按源 URL 存「M3U 原文 + ETag/Last-Modified」，
      * 抓取走 [Http.getWithMeta]（带条件请求），服务端没变就 304 复用缓存文本。
      */
     private val iptvService = IptvService(iptvCacheStore) { url, headers ->
+        Http.getWithMeta(url, headers)
+    }
+
+    /**
+     * EPG（XMLTV 节目单）抓取服务。缓存文件 [epgCacheStore] 存「解析后的节目索引 + ETag/Last-Modified」，
+     * 抓取走 [Http.getWithMeta]（带条件请求），服务端没变就 304 复用缓存索引。
+     * 单源一份，无需多源互斥锁。
+     */
+    private val epgService = EpgService(epgCacheStore) { url, headers ->
         Http.getWithMeta(url, headers)
     }
 
@@ -179,6 +194,7 @@ class LocalRepository(
     override val iptvWorld: StateFlow<List<LiveChannel>> = _iptvWorld.asStateFlow()
     override val liveFavorites: StateFlow<List<LiveChannel>> = _liveFavorites.asStateFlow()
     override val liveProbe: StateFlow<Map<String, Boolean>> = _liveProbe.asStateFlow()
+    override val epgPrograms: StateFlow<Map<String, List<EpgProgram>>> = _epgPrograms.asStateFlow()
 
     private val scanMutex = Mutex()
     private val scrapeMutex = Mutex()
@@ -1578,6 +1594,24 @@ class LocalRepository(
             fetchedAt = lastOkFetchedAt,
             error = error,
         )
+    }
+
+    /**
+     * 拉取并解析 EPG（XMLTV 节目单），刷新 [epgPrograms] 状态流。
+     *
+     * EPG 是全局单源（[AppSettings.epgUrl]），不按栏目分。空 URL（用户没填）直接清空
+     * 节目单并返回，UI 会显示「暂无节目单」。拉取失败时 [EpgService] 内部会回落缓存，
+     * 这里照样把结果写进状态流——缓存还在就有节目可看，没有就空表。
+     */
+    override suspend fun refreshEpg(): EpgResult {
+        val url = _settings.value.epgUrl.trim()
+        if (url.isEmpty()) {
+            _epgPrograms.value = emptyMap()
+            return EpgResult()
+        }
+        val r = epgService.refresh(url)
+        _epgPrograms.value = r.programsByChannel
+        return r
     }
 
     /**

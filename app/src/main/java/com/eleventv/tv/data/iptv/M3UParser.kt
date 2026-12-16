@@ -94,6 +94,7 @@ object M3UParser {
                         logo = meta?.logo ?: "",
                         group = meta?.group ?: "",
                         language = meta?.language ?: "",
+                        tvgId = meta?.tvgId ?: "",
                         url = trimmed,
                     )
                 }
@@ -113,6 +114,7 @@ object M3UParser {
         val logo: String,
         val group: String,
         val language: String,
+        val tvgId: String,
     )
 
     /**
@@ -141,6 +143,7 @@ object M3UParser {
             logo = attrMap["tvg-logo"].orEmpty(),
             group = attrMap["group-title"].orEmpty(),
             language = attrMap["tvg-language"].orEmpty(),
+            tvgId = attrMap["tvg-id"].orEmpty(),
         )
     }
 

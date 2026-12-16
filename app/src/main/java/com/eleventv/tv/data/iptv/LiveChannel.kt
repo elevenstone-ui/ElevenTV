@@ -23,6 +23,14 @@ data class LiveChannel(
     val group: String = "",
     /** 语言（`tvg-language`），可能为空 */
     val language: String = "",
+    /**
+     * 频道在 EPG（XMLTV）里的 channel id（`tvg-id`），可能为空。
+     *
+     * 有 EPG 源时，按这个 id 在 [com.eleventv.tv.data.iptv.EpgResult.programsByChannel]
+     * 里查当前/下一节目。老 M3U 源没写 `tvg-id` 的台会显示「暂无节目单」。
+     * 老设置向后兼容：`JsonStore` 设了 `ignoreUnknownKeys`，旧 json 没这个字段走默认空串。
+     */
+    val tvgId: String = "",
     /** 直播流 URL（多为 HLS `.m3u8`） */
     val url: String,
 )

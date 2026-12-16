@@ -798,6 +798,15 @@ data class AppSettings(
      */
     val liveCustomSources: List<LiveSource> = emptyList(),
     /**
+     * EPG 节目单（XMLTV）源地址。默认空 = 不拉节目单，直播页显示「暂无节目单」。
+     *
+     * 填一个 XMLTV 地址（国内常用 `https://epg.112112.xyz/...` 或自建），直播页会拉下来解析，
+     * 按 M3U 里每个频道的 `tvg-id` 匹配节目，在预览栏显示「现在播什么 / 接下来播什么」。
+     * 拉取带条件请求（304 复用缓存）与失败回落缓存，同 M3U 源。
+     * 老设置没此字段时（`JsonStore` 设了 `ignoreUnknownKeys`）走默认空串，不崩。
+     */
+    val epgUrl: String = "",
+    /**
      * 界面语言：`auto` 跟随系统 / `zh` 简体 / `zh-TW` 繁体 / `en` 英文。
      *
      * 只驱动 UI 文案（Android String Resources 的 locale 覆盖）。与媒体刮削语言

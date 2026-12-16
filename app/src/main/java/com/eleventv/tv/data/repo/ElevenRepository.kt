@@ -13,6 +13,8 @@ import com.eleventv.tv.data.model.ThroughputSample
 import com.eleventv.tv.data.model.TrackPref
 import com.eleventv.tv.data.model.Row
 import com.eleventv.tv.data.model.SmbServer
+import com.eleventv.tv.data.iptv.EpgProgram
+import com.eleventv.tv.data.iptv.EpgResult
 import com.eleventv.tv.data.iptv.IptvResult
 import com.eleventv.tv.data.iptv.LiveChannel
 import com.eleventv.tv.data.iptv.IptvTab
@@ -211,6 +213,23 @@ interface ElevenRepository {
 
     /** 停掉正在跑的探测（离开直播页时调用，避免后台空转）。 */
     fun stopProbe()
+
+    // ---- EPG 节目单（XMLTV） ----
+
+    /**
+     * EPG 节目单：tvgId → 该频道所有节目（按开始时间升序）。
+     *
+     * 随 [refreshEpg] 刷新。没填 EPG 源或拉取失败且无缓存时是空表，
+     * 直播页据此显示「暂无节目单」，不画虚构节目。
+     */
+    val epgPrograms: StateFlow<Map<String, List<EpgProgram>>>
+
+    /**
+     * 拉取并解析全局 EPG 源（[com.eleventv.tv.data.model.AppSettings.epgUrl]），刷新 [epgPrograms]。
+     *
+     * 空 URL 直接清空并返回；带条件请求（304 复用缓存）与失败回落缓存，同 M3U 源。
+     */
+    suspend fun refreshEpg(): EpgResult
 
     // ---- 数据备份 / 恢复 ----
 

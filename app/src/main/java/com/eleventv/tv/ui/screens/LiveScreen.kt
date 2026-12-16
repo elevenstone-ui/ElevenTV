@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.eleventv.tv.R
+import com.eleventv.tv.data.iptv.EpgProgram
 import com.eleventv.tv.data.iptv.IptvTab
 import com.eleventv.tv.data.iptv.LiveChannel
 import com.eleventv.tv.data.repo.ElevenRepository
@@ -121,6 +122,7 @@ fun LiveScreen(
     val world by repo.iptvWorld.collectAsState()
     val favorites by repo.liveFavorites.collectAsState()
     val probe by repo.liveProbe.collectAsState()
+    val epg by repo.epgPrograms.collectAsState()
     val isFavoritesTab = tab == IptvTab.FAVORITES
     val channels = when (tab) {
         IptvTab.FAVORITES -> favorites
@@ -249,6 +251,25 @@ fun LiveScreen(
     }
     DisposableEffect(Unit) {
         onDispose { repo.stopProbe() }
+    }
+
+    // EPG 是全局单源：进直播页拉一次（带条件请求 + 失败回落缓存），不随栏目切换重拉。
+    LaunchedEffect(Unit) {
+        repo.refreshEpg()
+    }
+
+    // 预览频道现在的 / 接下来的节目：按 tvgId 在 EPG 表里点查，没有就 null（显示「暂无节目单」）
+    val previewNow: EpgProgram? = remember(previewChannel, epg) {
+        val tvg = previewChannel?.tvgId?.takeIf { it.isNotBlank() } ?: return@remember null
+        val programs = epg[tvg] ?: return@remember null
+        val now = System.currentTimeMillis()
+        programs.firstOrNull { it.startMillis <= now && now < it.endMillis }
+    }
+    val previewNext: EpgProgram? = remember(previewChannel, epg) {
+        val tvg = previewChannel?.tvgId?.takeIf { it.isNotBlank() } ?: return@remember null
+        val programs = epg[tvg] ?: return@remember null
+        val now = System.currentTimeMillis()
+        programs.firstOrNull { it.startMillis >= now }
     }
 
     /** 切某频道收藏态；返回后的新值由 [favoriteIds] 自动驱动 UI 重绘 */
@@ -444,6 +465,8 @@ fun LiveScreen(
             channel = previewChannel,
             signal = previewChannel?.let { probe[it.id] },
             isFavorite = previewChannel?.let { it.id in favoriteIds } == true,
+            nowProgram = previewNow,
+            nextProgram = previewNext,
             onPlay = { channel -> onPlayChannel(channel) },
             onToggleFavorite = { channel -> toggleFavorite(channel) },
             playFocus = previewFocus,
@@ -695,8 +718,9 @@ private fun ChannelRow(
  * 右栏：频道预览与操作。
  *
  * 规范 3.4 要求右侧是「当前频道预览 / 频道名称 / 播放入口 / 收藏操作」。
- * **当前没有 XMLTV EPG，所以这里不画节目单**——不显示虚构的节目名和时间轴，
- * 只报真实信号状态。EPG 是后续独立功能，接入后这里再补。
+ * 接入 XMLTV EPG 后，这里按频道 tvgId 在 [com.eleventv.tv.data.iptv.EpgResult] 表里
+ * 查出「现在播什么 / 接下来播什么」。没配 EPG 源或该台没有节目数据时，
+ * 仍如实显示「暂无节目单」，不画虚构节目。
  */
 @Composable
 private fun PreviewPane(
@@ -704,6 +728,10 @@ private fun PreviewPane(
     /** 信号探测结果：true 有信号 / false 没信号 / null 还没探到 */
     signal: Boolean?,
     isFavorite: Boolean,
+    /** EPG 里该频道此刻的节目；null = 没有 EPG 数据或该台未匹配 */
+    nowProgram: EpgProgram?,
+    /** EPG 里该频道接下来的节目；null = 没有 */
+    nextProgram: EpgProgram?,
     onPlay: (LiveChannel) -> Unit,
     onToggleFavorite: (LiveChannel) -> Unit,
     playFocus: FocusRequester,
@@ -783,12 +811,32 @@ private fun PreviewPane(
         }
 
         VSpace(D.Lg)
-        TvText(
-            text = stringResource(R.string.live_no_epg),
-            style = T.Caption,
-            color = C.Text3,
-            maxLines = 3,
-        )
+        // EPG：有节目就显示「现在播 / 接下来」，没有就如实写「暂无节目单」。
+        // 时间按设备本地时区渲染（EpgProgram 里存的是 UTC 毫秒）。
+        when {
+            nowProgram != null || nextProgram != null -> {
+                if (nowProgram != null) {
+                    EpgProgramLine(
+                        label = stringResource(R.string.live_epg_now),
+                        program = nowProgram,
+                    )
+                }
+                if (nextProgram != null) {
+                    EpgProgramLine(
+                        label = stringResource(R.string.live_epg_next),
+                        program = nextProgram,
+                    )
+                }
+            }
+            else -> {
+                TvText(
+                    text = stringResource(R.string.live_no_epg),
+                    style = T.Caption,
+                    color = C.Text3,
+                    maxLines = 3,
+                )
+            }
+        }
 
         Box(Modifier.weight(1f))
 
@@ -816,6 +864,65 @@ private fun PreviewPane(
                 ),
                 icon = R.drawable.ic_heart,
                 variant = TvButtonVariant.Ghost,
+            )
+        }
+    }
+}
+
+/**
+ * EPG 节目单的一行：「[标签] 节目名 起~止时」。
+ *
+ * [EpgProgram] 里存的是 UTC 毫秒，这里按设备本地时区渲染——跨时区的 XMLTV 源
+ * （国内 +0800、全球 +0000）都按用户所在时区显示，不会差 8 小时。
+ * 时间是纯展示格式，不涉及可翻译语义，不走三语资源。
+ */
+@Composable
+private fun EpgProgramLine(
+    label: String,
+    program: EpgProgram,
+) {
+    val fmt = remember { java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()) }
+    val start = fmt.format(java.util.Date(program.startMillis))
+    val end = fmt.format(java.util.Date(program.endMillis))
+    // 节目名空时不显「（无）」，直接只显示时间，避免一行全是占位
+    val title = program.title.ifBlank { program.category }
+
+    VSpace(D.Sm)
+    Row(
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(D.Md),
+    ) {
+        TvText(
+            text = label,
+            style = T.Caption.copy(fontWeight = FontWeight(700)),
+            color = C.Mint,
+            maxLines = 1,
+            modifier = Modifier.width(72.dp),
+        )
+        Column(Modifier.weight(1f)) {
+            if (title.isNotBlank()) {
+                TvText(
+                    text = title,
+                    style = T.Body2,
+                    color = C.Text1,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (program.description.isNotBlank()) {
+                TvText(
+                    text = program.description,
+                    style = T.Caption,
+                    color = C.Text2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            TvText(
+                text = "$start – $end",
+                style = T.Caption,
+                color = C.Text3,
+                maxLines = 1,
             )
         }
     }

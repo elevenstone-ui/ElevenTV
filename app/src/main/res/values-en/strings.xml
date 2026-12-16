@@ -277,6 +277,8 @@
     <string name="settings_iptv_world">Worldwide source</string>
     <string name="settings_iptv_edit_domestic">Edit China source</string>
     <string name="settings_iptv_edit_world">Edit worldwide source</string>
+    <string name="settings_iptv_epg">EPG guide source</string>
+    <string name="settings_iptv_edit_epg">Edit EPG source</string>
     <string name="settings_iptv_custom">Custom sources</string>
     <string name="settings_iptv_custom_empty">None yet. Added sources refresh together with the built-in ones and merge into their category.</string>
     <string name="settings_iptv_unnamed">Unnamed source</string>
@@ -290,8 +292,14 @@
     <string name="live_draft_group">Category</string>
     <string name="live_key_domestic">China source M3U</string>
     <string name="live_key_world">Worldwide source M3U</string>
+    <string name="live_key_epg">EPG guide source</string>
+    <string name="live_key_epg_ph">Enter an XMLTV URL (e.g. https://example.com/epg.xml); leave blank to hide the guide</string>
     <string name="live_key_field">M3U URL</string>
     <string name="live_key_placeholder">Save empty = that category gets no channels; enter a reachable M3U link</string>
+
+    <!-- EPG guide (preview pane "On now / Up next") -->
+    <string name="live_epg_now">On now</string>
+    <string name="live_epg_next">Up next</string>
 
     <!-- ==================== Appearance &amp; language ==================== -->
     <string name="settings_appearance">Appearance &amp; language</string>

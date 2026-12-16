@@ -310,6 +310,7 @@ class BackupManager(
             "playback.json",
             "track_prefs.json",
             "iptv_cache.json",
+            "epg_cache.json",
             "live_favorites.json",
             "live_probe.json",
         )

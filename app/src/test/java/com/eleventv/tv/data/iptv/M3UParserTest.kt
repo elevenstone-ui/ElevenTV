@@ -29,6 +29,20 @@ class M3UParserTest {
         assertEquals("China", c.group)
         assertEquals("", c.language)
         assertEquals("http://example.com/cctv1.m3u8", c.url)
+        // EPG 匹配靠它：M3U 的 tvg-id 就是 XMLTV programme 的 channel 属性
+        assertEquals("CCTV1.official", c.tvgId)
+    }
+
+    @Test
+    fun `missing tvg-id defaults to empty`() {
+        val m3u = """
+            #EXTINF:-1 tvg-name="CCTV-1" ,CCTV-1
+            http://example.com/cctv1.m3u8
+        """.trimIndent()
+
+        val c = M3UParser.parseM3U(m3u).single()
+        assertEquals("CCTV-1", c.name)
+        assertEquals("", c.tvgId)
     }
 
     @Test

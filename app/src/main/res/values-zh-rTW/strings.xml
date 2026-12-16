@@ -273,6 +273,8 @@
     <string name="settings_iptv_world">全球直播源</string>
     <string name="settings_iptv_edit_domestic">修改國內源</string>
     <string name="settings_iptv_edit_world">修改全球源</string>
+    <string name="settings_iptv_epg">EPG 節目單源</string>
+    <string name="settings_iptv_edit_epg">修改 EPG 源</string>
     <string name="settings_iptv_custom">自訂直播源</string>
     <string name="settings_iptv_custom_empty">還沒新增。新增後會與內建源一起重新整理、合併進對應欄目。</string>
     <string name="settings_iptv_unnamed">未命名來源</string>
@@ -286,8 +288,14 @@
     <string name="live_draft_group">歸入欄目</string>
     <string name="live_key_domestic">國內直播源 M3U</string>
     <string name="live_key_world">全球直播源 M3U</string>
+    <string name="live_key_epg">EPG 節目單源</string>
+    <string name="live_key_epg_ph">填一個 XMLTV 位址（如 https://example.com/epg.xml）；留空則不顯示節目單</string>
     <string name="live_key_field">M3U 位址</string>
     <string name="live_key_placeholder">留空儲存 = 該欄目拉不到頻道；填一個可存取的 M3U 連結</string>
+
+    <!-- EPG 節目單（預覽欄「現在播 / 接下來」） -->
+    <string name="live_epg_now">現在播</string>
+    <string name="live_epg_next">接下來</string>
 
     <!-- ==================== 外觀與語言 ==================== -->
     <string name="settings_appearance">外觀與語言</string>

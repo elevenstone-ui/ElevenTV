@@ -56,6 +56,8 @@ fun IptvSettings(
     val keyWorldTitle = stringResource(R.string.live_key_world)
     val keyFieldLabel = stringResource(R.string.live_key_field)
     val keyPlaceholder = stringResource(R.string.live_key_placeholder)
+    val keyEpgTitle = stringResource(R.string.live_key_epg)
+    val keyEpgPlaceholder = stringResource(R.string.live_key_epg_ph)
 
 
     SettingsSectionScaffold(
@@ -107,6 +109,29 @@ fun IptvSettings(
                         modifier = focus.bind("live_btn_2"),
                     )
                 }
+                VSpace(D.Md)
+                // EPG 节目单源（XMLTV）：可选，填了才拉节目单；和内置/自定义 M3U 源并列
+                InfoRow(
+                    label = stringResource(R.string.settings_iptv_epg),
+                    value = settings.epgUrl.ifBlank { notSet },
+                    valueMaxLines = 2,
+                )
+                VSpace(D.Sm)
+                TvButton(
+                    onClick = {
+                        keyEdit = KeyEdit(
+                            label = keyEpgTitle,
+                            value = settings.epgUrl,
+                            fieldLabel = keyFieldLabel,
+                            placeholder = keyEpgPlaceholder,
+                            apply = { s, v -> s.copy(epgUrl = v) },
+                        )
+                    },
+                    label = stringResource(R.string.settings_iptv_edit_epg),
+                    icon = R.drawable.ic_globe,
+                    variant = TvButtonVariant.Ghost,
+                    modifier = focus.bind("live_btn_epg"),
+                )
                 VSpace(D.Md)
                 TvText(
                     text = stringResource(R.string.settings_iptv_custom),
