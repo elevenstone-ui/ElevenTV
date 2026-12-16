@@ -1,5 +1,6 @@
 package com.eleventv.tv.data.model
 
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -80,5 +81,29 @@ class SmbServerUrlTest {
         assertEquals(false, legacy.tls)
         // 旧 JSON 没有 protocol 字段，反序列化后仍要按 SMB 的默认端口工作
         assertEquals(445, legacy.port)
+    }
+
+    @Test
+    fun `旧 servers json 没有指纹字段时按空处理`() {
+        // 升级前保存的配置没有 tlsFingerprint，反序列化必须能正常落到默认空串，
+        // 不能因此解析失败把整份服务器列表变成空/损坏。
+        val legacy = """
+            {"id":"s1","name":"NAS","host":"nas.local","port":5006,"share":"media",
+             "protocol":"WEBDAV","tls":true}
+        """.trimIndent()
+        val decoded = Json { ignoreUnknownKeys = true }
+            .decodeFromString(SmbServer.serializer(), legacy)
+        assertEquals("", decoded.tlsFingerprint)
+        assertEquals(true, decoded.tls)
+    }
+
+    @Test
+    fun `tlsFingerprint 可序列化往返`() {
+        val fp = "ab".repeat(32)
+        val srv = dav(port = 5006, tls = true).copy(tlsFingerprint = fp)
+        val json = Json.encodeToString(SmbServer.serializer(), srv)
+        val back = Json.decodeFromString(SmbServer.serializer(), json)
+        assertEquals(fp, back.tlsFingerprint)
+        assertEquals(true, back.tls)
     }
 }

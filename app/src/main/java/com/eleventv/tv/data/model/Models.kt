@@ -298,8 +298,16 @@ data class SmbServer(
     // ---- 以下仅 WebDAV 使用 ----
     /** 连接协议。默认 SMB：旧配置反序列化后行为完全不变 */
     val protocol: StorageProtocol = StorageProtocol.SMB,
-    /** 走 HTTPS。仅 WebDAV 有效；局域网自签证书无法验证，通常直接用 HTTP */
+    /** 走 HTTPS。仅 WebDAV 有效；自签证书需配合 [tlsFingerprint] 显式信任 */
     val tls: Boolean = false,
+    /**
+     * 用户确认信任的服务器叶子证书 SHA-256 指纹（64 位小写十六进制，空 = 只信系统 CA）。
+     *
+     * 自签 HTTPS NAS 的证书无法通过系统信任库校验。测试连接失败时界面展示证书指纹，
+     * 用户核对后信任才写入这里；之后扫描与播放只在「系统校验通过」或「叶子证书指纹
+     * 与本值完全一致」时放行。旧 `servers.json` 没有该字段，反序列化自动落到空串。
+     */
+    val tlsFingerprint: String = "",
     /** WebDAV 路径前缀（如 `/media`），空 = 服务器根 */
     val basePath: String = "",
     /**

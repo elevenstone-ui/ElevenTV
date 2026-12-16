@@ -271,7 +271,13 @@
     <string name="server_editor_roots_ph">留空表示共享根目录</string>
     <string name="server_editor_name">显示名称</string>
     <string name="server_editor_name_ph">客厅 NAS</string>
-    <string name="server_editor_webdav_warning">WebDAV 用 HTTP 基础认证：密码以明文走局域网。请只在可信内网使用，或改用 https://。</string>
+    <string name="server_editor_webdav_warning">未启用 HTTPS：密码以明文（HTTP Basic）经局域网传输，可能被嗅探。请在 NAS 开启 HTTPS 后打开上面的开关。</string>
+    <string name="server_editor_tls_trust_retry">信任此证书并重试</string>
+    <string name="server_editor_tls_untrusted">服务器证书不受信任（自签证书常见）。请核对下面的 SHA-256 指纹与 NAS 证书一致后，再点「信任此证书并重试」：</string>
+    <string name="server_editor_tls_trusted_fmt">已信任证书指纹：%1$s</string>
+    <string name="server_editor_webdav_https_hint">已启用 HTTPS。NAS 多为自签证书：点「测试并保存」后核对并信任证书指纹；之后扫描与播放只认这张证书。</string>
+    <string name="server_editor_tls_desc">加密扫描与播放；自签证书需先信任指纹</string>
+    <string name="server_editor_tls">使用 HTTPS（TLS）</string>
 
     <!-- ==================== IPTV ==================== -->
     <string name="settings_iptv_domestic">国内直播源</string>
@@ -629,6 +635,7 @@
     <string name="player_timeout_fmt">读取超时：12 秒没有收到任何数据。%1$s</string>
     <string name="player_timeout_smb_fmt">%1$s。可重试；若反复如此，检查 NAS 是否休眠或网络是否稳定。</string>
     <string name="player_timeout_webdav_fmt">（%1$s）。可重试；若反复如此，检查 NAS 是否休眠、WebDAV 服务是否正常。</string>
+    <string name="player_err_webdav_tls">WebDAV HTTPS 证书不受信任：请到「设置 → 存储」点该服务器的「测试」，核对并信任证书指纹后再播放。</string>
     <string name="player_io_read_fmt">本次已读 %1$.1f MB / %2$d 次（均 %3$d KB/次），首包 %4$dms%5$s</string>
     <string name="player_io_reconnect_fmt">，重连 %1$d 次</string>
     <string name="player_io_zero_smb_fmt">本次读取 0 字节（打开 %1$d 次，耗时 %2$dms%3$s）</string>
@@ -775,7 +782,8 @@
     <string name="smb_write_failed_fmt">写入失败：%1$s</string>
 
     <!-- WebDAV -->
-    <string name="dav_ssl">HTTPS 证书校验失败：NAS 多为自签证书，改用 HTTP（关掉 TLS）即可</string>
+    <string name="dav_ssl">HTTPS 握手失败或证书不受信任（NAS 自签证书常见）：请到「设置 → 存储 → 编辑服务器」点「测试并保存」，核对并信任证书指纹；不要为了省事改用 HTTP，那会让密码明文传输。</string>
+    <string name="dav_redirect_blocked_fmt">WebDAV 重定向被安全策略拒绝（仅跟随同主机的跳转、禁止降级到 HTTP、同协议不换端口），避免把账号密码发给其他地址；目标 %1$s</string>
     <string name="dav_timeout_fmt">WebDAV 连接超时（%1$d 秒无响应）：地址或端口不通；请求 %2$s</string>
     <string name="dav_connect_failed_fmt">连不上 %1$s:%2$d：检查 NAS 是否在线、该端口是否有服务在监听（或被防火墙拦了）</string>
     <string name="dav_dns_fmt">域名解析失败（%1$s）：局域网里直接填 IP 更稳</string>

@@ -270,7 +270,13 @@
     <string name="server_editor_roots_ph">Leave empty for the share root</string>
     <string name="server_editor_name">Display name</string>
     <string name="server_editor_name_ph">Living room NAS</string>
-    <string name="server_editor_webdav_warning">WebDAV uses HTTP Basic auth: the password crosses the LAN in plain text. Use it only on a trusted network, or switch to https://.</string>
+    <string name="server_editor_webdav_warning">HTTPS is off: the password crosses the LAN in plain text (HTTP Basic) and can be sniffed. Enable HTTPS on the NAS, then turn this on.</string>
+    <string name="server_editor_tls_trust_retry">Trust this certificate and retry</string>
+    <string name="server_editor_tls_untrusted">The server certificate is not trusted (common for self-signed certificates). Verify the SHA-256 fingerprint below against the NAS certificate, then tap Trust this certificate and retry:</string>
+    <string name="server_editor_tls_trusted_fmt">Trusted certificate fingerprint: %1$s</string>
+    <string name="server_editor_webdav_https_hint">HTTPS is on. NAS devices usually use self-signed certificates: tap Test &amp; Save, verify and trust the certificate fingerprint; scanning and playback will then accept only that certificate.</string>
+    <string name="server_editor_tls_desc">Encrypt scanning and playback; self-signed certs need a trusted fingerprint</string>
+    <string name="server_editor_tls">Use HTTPS (TLS)</string>
 
     <!-- ==================== IPTV ==================== -->
     <string name="settings_iptv_domestic">China source</string>
@@ -629,6 +635,7 @@
     <string name="player_timeout_fmt">Read timeout: no data for 12 s. %1$s</string>
     <string name="player_timeout_smb_fmt">%1$s. You can retry; if it keeps happening, check whether the NAS is asleep or the network is unstable.</string>
     <string name="player_timeout_webdav_fmt">(%1$s). You can retry; if it keeps happening, check whether the NAS is asleep and the WebDAV service is healthy.</string>
+    <string name="player_err_webdav_tls">WebDAV HTTPS certificate is not trusted: go to Settings → Storage, tap Test on this server, and verify and trust its certificate fingerprint before playing.</string>
     <string name="player_io_read_fmt">Read %1$.1f MB / %2$d calls (avg %3$d KB/call), first pack %4$d ms%5$s</string>
     <string name="player_io_reconnect_fmt">, %1$d reconnects</string>
     <string name="player_io_zero_smb_fmt">0 bytes read this session (opened %1$d times, %2$d ms%3$s)</string>
@@ -775,7 +782,8 @@
     <string name="smb_write_failed_fmt">Write failed: %1$s</string>
 
     <!-- WebDAV -->
-    <string name="dav_ssl">HTTPS certificate check failed. NAS devices usually use self-signed certificates; switch to HTTP (turn TLS off)</string>
+    <string name="dav_ssl">HTTPS handshake failed or the certificate is not trusted (common with self-signed NAS certificates): go to Settings → Storage → Edit server, tap Test &amp; Save, and verify and trust the certificate fingerprint. Do not fall back to HTTP, which sends the password in plain text.</string>
+    <string name="dav_redirect_blocked_fmt">WebDAV redirect blocked by security policy (only same-host redirects that do not downgrade to HTTP or switch ports on the same scheme are followed) to avoid leaking credentials to another host; target %1$s</string>
     <string name="dav_timeout_fmt">WebDAV timed out (%1$d s without response): address or port unreachable; request %2$s</string>
     <string name="dav_connect_failed_fmt">Cannot connect to %1$s:%2$d: check that the NAS is online and something listens on that port (or a firewall blocks it)</string>
     <string name="dav_dns_fmt">DNS lookup failed (%1$s): using an IP address is more reliable on a LAN</string>

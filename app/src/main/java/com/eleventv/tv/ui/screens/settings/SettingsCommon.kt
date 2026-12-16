@@ -42,12 +42,14 @@ import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.MediaRoot
 import com.eleventv.tv.data.model.SmbServer
 import com.eleventv.tv.data.model.StorageProtocol
+import com.eleventv.tv.data.webdav.SslTrust
 import com.eleventv.tv.ui.TimeAgo
 import com.eleventv.tv.ui.labelRes
 import com.eleventv.tv.ui.components.ProtocolPicker
 import com.eleventv.tv.ui.components.TvButton
 import com.eleventv.tv.ui.components.TvButtonVariant
 import com.eleventv.tv.ui.components.TvDialog
+import com.eleventv.tv.ui.components.ToggleRow
 import com.eleventv.tv.ui.components.TvText
 import com.eleventv.tv.ui.components.TvTextField
 import com.eleventv.tv.ui.components.VSpace
@@ -56,7 +58,9 @@ import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.LocalDarkTheme
 import com.eleventv.tv.ui.design.T
 import com.eleventv.tv.ui.design.focusRing
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
 
@@ -435,6 +439,24 @@ fun ServerEditorDialog(
     var user by remember(initial) { mutableStateOf(initial?.username.orEmpty()) }
     var pass by remember(initial) { mutableStateOf(initial?.password.orEmpty()) }
 
+    // HTTPS 与证书 pin 只在 WebDAV 下生效。fingerprint 存规范化后的 64 位小写十六进制；
+    // 空串表示「只信系统 CA」。untrustedFingerprint 是测试失败时探测到的候选指纹，
+    // 等用户点「信任此证书并重试」才写入 fingerprint。
+    var tls by remember(initial) {
+        mutableStateOf(
+            (initial?.protocol ?: StorageProtocol.SMB) == StorageProtocol.WEBDAV &&
+                initial?.tls == true,
+        )
+    }
+    var fingerprint by remember(initial) {
+        mutableStateOf(SslTrust.normalizeFingerprint(initial?.tlsFingerprint.orEmpty()).orEmpty())
+    }
+    var untrustedFingerprint by remember { mutableStateOf<String?>(null) }
+
+    // WebDAV 的默认端口随 TLS 变：HTTP 5005 / HTTPS 5006（与 NAS 常见默认一致）
+    fun defaultPortFor(p: StorageProtocol, https: Boolean): Int =
+        if (p == StorageProtocol.WEBDAV && https) 5006 else p.defaultPort
+
     // 修正说明的模板在组合期取，供非 composable 的 onSuccess lambda 组装
     val pathTpl = stringResource(R.string.settings_correction_path_fmt)
     val rootsTpl = stringResource(R.string.settings_correction_roots_fmt)
@@ -481,7 +503,7 @@ fun ServerEditorDialog(
         id = initial?.id ?: ("srv-" + UUID.randomUUID().toString().take(8)),
         name = name.trim().ifBlank { host.trim() },
         host = host.trim(),
-        port = port.toIntOrNull()?.takeIf { it in 1..65535 } ?: protocol.defaultPort,
+        port = port.toIntOrNull()?.takeIf { it in 1..65535 } ?: defaultPortFor(protocol, tls),
         // 切到 WebDAV 时**不清空** share：它虽然不再参与连接，但它是文件 id 的一段
         // （`serverId|share|path`）。清掉会让整库的 id 全变，播放记录随之失联。
         // 隐藏字段留着当 id 盐，是这里唯一刻意的取舍。
@@ -502,11 +524,58 @@ fun ServerEditorDialog(
             .distinct()
             .map { path -> MediaRoot(path, initial?.roots?.firstOrNull { it.path == path }?.kind) },
         // 编辑已有服务器时透传这三个字段（B-09）：漏掉会让保存后 enabled 被重置为 true、
-        // lastScanAt 归零、tls 被关掉。
+        // lastScanAt 归零、tls 被关掉。指纹只在 WebDAV + HTTPS 时保留，避免切协议/关 TLS
+        // 后把旧 pin 偷偷存成下一台服务器的信任锚。
         enabled = initial?.enabled ?: true,
-        tls = initial?.tls ?: false,
+        tls = protocol == StorageProtocol.WEBDAV && tls,
+        tlsFingerprint = if (protocol == StorageProtocol.WEBDAV && tls) {
+            SslTrust.normalizeFingerprint(fingerprint).orEmpty()
+        } else {
+            ""
+        },
         lastScanAt = initial?.lastScanAt ?: 0L,
     )
+
+    /**
+     * 测试连接（可选带刚确认的 pin）。
+     *
+     * 失败且像是证书问题时，探测服务器证书指纹并展示让用户确认；探测只做 TLS 握手、
+     * 不发 HTTP 请求，不会把用户名密码带出去。成功则沿用「测通即存」：把实际测通的
+     * 那份（可能带 WebDAV 路径大小写修正）交给 onSave。
+     */
+    fun runTest(trustPin: String? = null) {
+        testing = true
+        error = null
+        untrustedFingerprint = null
+        scope.launch {
+            val draft = build().let { d ->
+                if (trustPin != null) d.copy(tls = true, tlsFingerprint = trustPin) else d
+            }
+            val r = onTest(draft)
+            testing = false
+            val ex = r.exceptionOrNull()
+            if (ex != null) {
+                val offer = if (draft.protocol == StorageProtocol.WEBDAV && draft.tls &&
+                    SslTrust.isCertificateFailure(ex)
+                ) {
+                    withContext(Dispatchers.IO) { SslTrust.probe(draft.host, draft.port) }
+                } else {
+                    null
+                }
+                if (offer != null) {
+                    untrustedFingerprint = offer
+                } else {
+                    error = ex.userText()?.resolveWith(res) ?: ex.message
+                }
+                return@launch
+            }
+            r.onSuccess { ok ->
+                // 保存的是**测通的那份**，不是手里这份草稿：WebDAV 会在 404 时
+                // 自动把路径大小写改成服务器实际写法，存草稿等于白测。
+                onSave(ok, correctionNote(draft, ok))
+            }
+        }
+    }
 
     // WebDAV 不需要共享名（路径直接在 URL 里），所以必填项随协议变
     val valid = host.isNotBlank() &&
@@ -525,22 +594,7 @@ fun ServerEditorDialog(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 TvButton(
-                    onClick = {
-                        testing = true
-                        error = null
-                        scope.launch {
-                            val draft = build()
-                            val r = onTest(draft)
-                            testing = false
-                            error = r.exceptionOrNull()?.let { it.userText()?.resolveWith(res) ?: it.message }
-                            // 保存的是**测通的那份**，不是手里这份草稿：WebDAV 会在 404 时
-                            // 自动把路径大小写改成服务器实际写法，存草稿等于白测。
-                            r.onSuccess { ok ->
-                                // 测通即存：TV 上再点一次「保存」是多余的一步
-                                onSave(ok, correctionNote(draft, ok))
-                            }
-                        }
-                    },
+                    onClick = { runTest() },
                     label = stringResource(R.string.server_editor_test_save),
                     icon = if (testing) null else R.drawable.ic_globe,
                     variant = TvButtonVariant.Primary,
@@ -568,7 +622,16 @@ fun ServerEditorDialog(
             onSelect = { picked ->
                 if (picked != protocol) {
                     // 端口还停在旧协议的默认值时才跟着切，用户手填过的端口不动
-                    if (port.toIntOrNull() == protocol.defaultPort) port = picked.defaultPort.toString()
+                    if (port.toIntOrNull() == defaultPortFor(protocol, tls)) {
+                        port = picked.defaultPort.toString()
+                    }
+                    // 切到 SMB 时清掉 HTTPS 与旧 pin：tls 只对 WebDAV 有意义，
+                    // 残留的 pin 会让下次切回 WebDAV 时悄悄信任一张旧证书。
+                    if (picked != StorageProtocol.WEBDAV) {
+                        tls = false
+                        fingerprint = ""
+                        untrustedFingerprint = null
+                    }
                     // SMB → WebDAV 时用共享名兜底路径前缀。
                     //
                     // NAS 的 WebDAV 把「共享文件夹」暴露成根下的第一层，所以共享名就是天然的
@@ -617,6 +680,25 @@ fun ServerEditorDialog(
                 label = stringResource(R.string.server_editor_path),
                 placeholder = stringResource(R.string.server_editor_path_ph),
             )
+            VSpace(D.Sm)
+            ToggleRow(
+                label = stringResource(R.string.server_editor_tls),
+                description = stringResource(R.string.server_editor_tls_desc),
+                checked = tls,
+                onToggle = {
+                    val next = !tls
+                    // 只在端口还停在旧默认值（HTTP 5005 / HTTPS 5006）时跟着切，
+                    // 用户手填过的自定义端口不动。
+                    if (port.toIntOrNull() == defaultPortFor(StorageProtocol.WEBDAV, tls)) {
+                        port = defaultPortFor(StorageProtocol.WEBDAV, next).toString()
+                    }
+                    tls = next
+                    untrustedFingerprint = null
+                    error = null
+                    // 关掉 HTTPS 即撤销已信任的证书 pin，避免下次打开时沿用旧指纹
+                    if (!next) fingerprint = ""
+                },
+            )
         }
         VSpace(D.Lg)
         Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
@@ -638,15 +720,36 @@ fun ServerEditorDialog(
             }
         }
         // WebDAV 走 HTTP + Basic 认证（用户名密码明文走网线），局域网内被嗅探即泄露；
-        // SMB 是协议内加密握手，不在此列。仅 WebDAV 时提示，且只在用 http:// 时强调。
+        // SMB 是协议内加密握手，不在此列。HTTP 时用错误色醒目警告；HTTPS 时说明
+        // 自签证书的信任流程并展示已信任的指纹。
         if (protocol == StorageProtocol.WEBDAV) {
             VSpace(D.Sm)
-            TvText(
-                text = stringResource(R.string.server_editor_webdav_warning),
-                style = T.Caption,
-                color = C.Text3,
-                maxLines = 1,
-            )
+            if (!tls) {
+                TvText(
+                    text = stringResource(R.string.server_editor_webdav_warning),
+                    style = T.Caption,
+                    color = C.Error,
+                    maxLines = 2,
+                )
+            } else {
+                TvText(
+                    text = stringResource(R.string.server_editor_webdav_https_hint),
+                    style = T.Caption,
+                    color = C.Text3,
+                    maxLines = 2,
+                )
+                SslTrust.normalizeFingerprint(fingerprint)?.let { pin ->
+                    TvText(
+                        text = stringResource(
+                            R.string.server_editor_tls_trusted_fmt,
+                            SslTrust.formatFingerprint(pin),
+                        ),
+                        style = T.Caption,
+                        color = C.Text3,
+                        maxLines = 3,
+                    )
+                }
+            }
         }
         VSpace(D.Lg)
         TvTextField(
@@ -663,11 +766,40 @@ fun ServerEditorDialog(
             placeholder = stringResource(R.string.server_editor_name_ph),
         )
 
-        error?.let {
+        if (untrustedFingerprint == null) {
+            error?.let {
+                VSpace(D.Lg)
+                // 6 行：WebDAV 的 404 诊断会把「实际可用的子目录/大小写」一并带出来，
+                // 4 行不够，截掉的正好是最有用的那半句
+                TvText(it, style = T.Caption, color = C.Error, maxLines = 6)
+            }
+        }
+        untrustedFingerprint?.let { fp ->
             VSpace(D.Lg)
-            // 6 行：WebDAV 的 404 诊断会把「实际可用的子目录/大小写」一并带出来，
-            // 4 行不够，截掉的正好是最有用的那半句
-            TvText(it, style = T.Caption, color = C.Error, maxLines = 6)
+            TvText(
+                text = stringResource(R.string.server_editor_tls_untrusted),
+                style = T.Caption,
+                color = C.Error,
+                maxLines = 4,
+            )
+            VSpace(D.Sm)
+            TvText(
+                text = SslTrust.formatFingerprint(fp),
+                style = T.Caption,
+                color = C.Text1,
+                maxLines = 3,
+            )
+            VSpace(D.Sm)
+            TvButton(
+                onClick = {
+                    fingerprint = fp
+                    runTest(fp)
+                },
+                label = stringResource(R.string.server_editor_tls_trust_retry),
+                icon = R.drawable.ic_check_circle,
+                variant = TvButtonVariant.Ghost,
+                enabled = !testing,
+            )
         }
     }
 }

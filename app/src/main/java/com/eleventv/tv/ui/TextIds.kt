@@ -178,6 +178,7 @@ fun TextId.resRef(): ResRef = when (this) {
     TextId.DAV_STATUS_REDIRECT -> ResRef.Str(R.string.dav_status_redirect)
     TextId.DAV_STATUS_SERVER_ERROR -> ResRef.Str(R.string.dav_status_server_error)
     TextId.DAV_TOO_LARGE -> ResRef.Str(R.string.dav_too_large)
+    TextId.DAV_REDIRECT_BLOCKED -> ResRef.Str(R.string.dav_redirect_blocked_fmt)
 
     // ---------------- 播放器数据源 ----------------
     TextId.PLAYER_SMB_URI_NO_PATH -> ResRef.Str(R.string.player_smb_uri_no_path_fmt)

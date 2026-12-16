@@ -223,6 +223,7 @@ enum class TextId {
     DAV_STATUS_REDIRECT,
     DAV_STATUS_SERVER_ERROR,
     DAV_TOO_LARGE,
+    DAV_REDIRECT_BLOCKED,
 
     // ---------------- 播放器数据源 ----------------
     PLAYER_SMB_URI_NO_PATH,

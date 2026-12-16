@@ -78,6 +78,25 @@ internal object DavHttp {
     private val xmlMediaType = "application/xml; charset=utf-8".toMediaType()
 
     /**
+     * 按指纹缓存的 TLS 客户端。
+     *
+     * 每台服务器有自己的 pin；同一 pin 的重复请求必须复用同一个客户端，否则每次
+     * `PROPFIND` 都重新建 `SSLContext`/连接池，扫描目录树时会退回到「每目录重握手」。
+     */
+    private val tlsClients = java.util.concurrent.ConcurrentHashMap<String, OkHttpClient>()
+
+    private fun clientFor(tlsFingerprint: String?): OkHttpClient {
+        val pin = tlsFingerprint?.let { SslTrust.normalizeFingerprint(it) } ?: return baseClient
+        return tlsClients.getOrPut(pin) {
+            val tls = SslTrust.tlsConfig(setOf(pin))
+            baseClient.newBuilder()
+                .sslSocketFactory(tls.socketFactory, tls.trustManager)
+                .hostnameVerifier(tls.hostnameVerifier)
+                .build()
+        }
+    }
+
+    /**
      * 发一次 WebDAV 请求。
      *
      * ## 可取消（2.2.20）
@@ -101,10 +120,19 @@ internal object DavHttp {
         headers: Map<String, String>,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
+        /**
+         * WebDAV 服务器显式信任的叶子证书 SHA-256 指纹（空 / null = 只信系统 CA）。
+         *
+         * 自签 HTTPS NAS 在系统校验那步就失败，必须在 TLS 层就放行，而不是像 OkHttp
+         * 的 `CertificatePinner` 那样等系统校验通过之后再比对；见 [SslTrust]。
+         * 只有与 WebDavStorage 同源的请求才会带非空值，普通 HTTP 调用保持默认客户端。
+         */
+        tlsFingerprint: String? = null,
     ): DavResponse {
         // newBuilder() 共享同一个 ConnectionPool / Dispatcher，只覆盖本次超时，
         // 因此同一目录树里的连续请求能复用已建立的连接。
-        val client = baseClient.newBuilder()
+        val client = clientFor(tlsFingerprint)
+            .newBuilder()
             .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
             .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
             // readTimeout 只管「两次读之间的间隙」，不约束整通请求的总时长：NAS 以极慢速度

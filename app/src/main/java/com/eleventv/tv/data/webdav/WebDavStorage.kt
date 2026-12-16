@@ -255,7 +255,7 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
             putAll(extraHeaders)
         }
         val response = try {
-            DavHttp.exchange(url, method, body, headers, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS)
+            DavHttp.exchange(url, method, body, headers, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS, server.tlsFingerprint)
         } catch (e: DavException) {
             throw e
         } catch (e: javax.net.ssl.SSLHandshakeException) {
@@ -291,8 +291,12 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
         if (response.code in REDIRECTS && hop < 2) {
             val location = response.headers["location"]
             if (!location.isNullOrBlank()) {
-                val next = runCatching { URI(url).resolve(location).toString() }.getOrNull()
-                if (!next.isNullOrBlank()) return call(method, next, body, extraHeaders, hop + 1)
+                when (val next = DavRedirectPolicy.resolve(url, location)) {
+                    is DavRedirectPolicy.Result.Follow ->
+                        return call(method, next.url, body, extraHeaders, hop + 1)
+                    is DavRedirectPolicy.Result.Unsafe -> throw unsafeRedirect(next.target)
+                    DavRedirectPolicy.Result.Ignore -> Unit
+                }
             }
         }
         return response
@@ -361,7 +365,7 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
         }
 
         val response = try {
-            DavHttp.exchange(url, "PROPFIND", body, headers, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS)
+            DavHttp.exchange(url, "PROPFIND", body, headers, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS, server.tlsFingerprint)
         } catch (e: DavException) {
             throw e
         } catch (e: javax.net.ssl.SSLHandshakeException) {
@@ -404,8 +408,11 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
         if (response.code in REDIRECTS && hop < 2) {
             val location = response.headers["location"]
             if (!location.isNullOrBlank()) {
-                val next = runCatching { URI(url).resolve(location).toString() }.getOrNull()
-                if (!next.isNullOrBlank()) return request(next, depth, hop + 1)
+                when (val next = DavRedirectPolicy.resolve(url, location)) {
+                    is DavRedirectPolicy.Result.Follow -> return request(next.url, depth, hop + 1)
+                    is DavRedirectPolicy.Result.Unsafe -> throw unsafeRedirect(next.target)
+                    DavRedirectPolicy.Result.Ignore -> Unit
+                }
             }
         }
 
@@ -497,6 +504,15 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
         val u = URI(this)
         "${u.scheme}://${u.host}${if (u.port > 0) ":${u.port}" else ""}${u.rawPath.orEmpty()}"
     }.getOrDefault(substringBefore('?'))
+
+    /** 不安全重定向统一报错：终止跟随，不把 Basic 凭据发给目标地址 */
+    private fun unsafeRedirect(target: String): DavException {
+        val safe = target.safeForLog()
+        return DavException(
+            "unsafe redirect blocked: $safe",
+            text = text(TextId.DAV_REDIRECT_BLOCKED, safe),
+        )
+    }
 
     // ---------------- XML ----------------
 

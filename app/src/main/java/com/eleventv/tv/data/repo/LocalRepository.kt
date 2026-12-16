@@ -25,6 +25,7 @@ import com.eleventv.tv.data.model.text
 import com.eleventv.tv.data.model.userText
 import com.eleventv.tv.data.nfo.NfoImporter
 import com.eleventv.tv.data.nfo.NfoWriter
+import com.eleventv.tv.data.webdav.SslTrust
 import com.eleventv.tv.data.scan.Scanner
 import com.eleventv.tv.data.scan.ScanSnapshot
 import com.eleventv.tv.data.scan.FilenameParser
@@ -262,6 +263,7 @@ class LocalRepository(
                     stored.copy(password = plain)
                 }
             }
+            SslTrust.syncPlaybackPins(_servers.value.map { it.tlsFingerprint })
             _settings.value = settingsStore.read(AppSettings.serializer(), defaultSettings())
             publishLibrary(libraryStore.read(entriesSerializer, emptyList()))
             _playback.value = playbackStore.read(playbackSerializer, emptyList())
@@ -414,7 +416,7 @@ class LocalRepository(
             put("User-Agent", "ElevenTV/2.0")
         }
         val start = System.nanoTime()
-        val resp = DavHttp.exchange(url, "GET", null, headers, 15_000, 30_000)
+        val resp = DavHttp.exchange(url, "GET", null, headers, 15_000, 30_000, server.tlsFingerprint)
         val elapsedMs = (System.nanoTime() - start) / 1_000_000L
         if (resp.body.isEmpty() || elapsedMs <= 0) return null
         return ThroughputSample(
@@ -527,6 +529,7 @@ class LocalRepository(
         serversMutex.withLock {
             val list = _servers.value.filterNot { it.id == server.id } + server
             _servers.value = list.sortedBy { it.name }
+            SslTrust.syncPlaybackPins(_servers.value.map { it.tlsFingerprint })
             // 用户重新保存过该服务器（通常就是来重填密码的），原密文可以安全替换
             passwordNeedsRefill -= server.id
             persistServers()
@@ -545,6 +548,7 @@ class LocalRepository(
         serversMutex.withLock {
             passwordNeedsRefill -= id
             _servers.value = _servers.value.filterNot { it.id == id }
+            SslTrust.syncPlaybackPins(_servers.value.map { it.tlsFingerprint })
             persistServers()
         }
 
@@ -836,6 +840,7 @@ class LocalRepository(
             }
             if (marked != _servers.value) {
                 _servers.value = marked
+                SslTrust.syncPlaybackPins(_servers.value.map { it.tlsFingerprint })
                 persistServers()
             }
         }

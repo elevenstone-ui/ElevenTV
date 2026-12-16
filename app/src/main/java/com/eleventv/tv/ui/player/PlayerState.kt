@@ -47,6 +47,7 @@ import com.eleventv.tv.data.model.StorageProtocol
 import com.eleventv.tv.data.model.TrackPref
 import com.eleventv.tv.data.player.SmbDataSource
 import com.eleventv.tv.data.repo.episodeLabel
+import com.eleventv.tv.data.webdav.SslTrust
 import com.eleventv.tv.data.webdav.davRequestHeaders
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1750,6 +1751,11 @@ class PlayerState(
     }
 
     override fun onPlayerError(e: PlaybackException) {
+        // HTTPS WebDAV 的证书不受信任是配置问题：自动重试不会变好，而且要给用户
+        // 「去设置里信任证书指纹」的明确提示，不能只甩一段英文 SSL 异常。
+        val davTlsFailure = boundServer?.let {
+            it.protocol == StorageProtocol.WEBDAV && it.tls
+        } == true && SslTrust.isCertificateFailure(e)
         // 取流类失败先自己救一次再说话。
         //
         // 这类错误几乎全是「连接没了」：SMBJ 的 socket 超时会关掉整条连接，NAS 也会
@@ -1759,7 +1765,7 @@ class PlayerState(
         val recoverable = e.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
             e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
-        if (recoverable && !autoRetried && !released) {
+        if (recoverable && !autoRetried && !released && !davTlsFailure) {
             autoRetried = true
             val generation = playGeneration
             Log.w(TAG, "取流失败，1 秒后自动重试一次：${e.message}")
@@ -1775,7 +1781,9 @@ class PlayerState(
         errorFromStall = false
         errorIsDecode = e.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
             e.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
-        error = when (e.errorCode) {
+        error = if (davTlsFailure) {
+            context.getString(R.string.player_err_webdav_tls)
+        } else when (e.errorCode) {
             PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
                 context.getString(R.string.player_err_file_missing)
 
