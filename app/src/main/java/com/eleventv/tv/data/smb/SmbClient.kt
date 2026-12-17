@@ -484,27 +484,41 @@ class SmbPool {
             }
         }
 
-        synchronized(lockOf(key)) {
-            // 拿到锁后必须再看一眼：并发进来时别的线程可能刚建好一条，
-            // 原来的写法会直接覆盖 map，那条连接既没人用也没人关
-            slots[key]?.let { slot ->
-                try {
-                    return use(key, slot, block)
-                } catch (_: StaleConnection) {
-                    // 还是坏的，重建
+        // 慢路径：锁**只保护查表与建连**，不包住 block。
+        //
+        // 旧写法在 synchronized 里直接 use()，首个请求的整段 list/read（或断线重连后
+        // 的第一次操作）会把同 key 的其他线程全堵在锁上——扫描 3 路并发、播放与扫描
+        // 撞车时最明显。现在拿到 Slot 立刻出锁；并发重建仍由「锁内复查 + map 只放
+        // 一条」保证，和快路径一样允许多个调用共用同一条 SMB 连接。
+        var fresh = false
+        repeat(2) { round ->
+            fresh = false
+            val slot = synchronized(lockOf(key)) {
+                val existing = slots[key]
+                if (existing != null && existing.connection.alive && !existing.retired) {
+                    existing
+                } else {
+                    if (existing != null) {
+                        if (!existing.connection.alive) {
+                            Log.i(TAG, "连接已断开，提前重建：${server.display}/${server.share}")
+                        }
+                        retire(key, existing)
+                    }
+                    val created = Slot(SmbConnection.connect(server), System.currentTimeMillis())
+                    slots[key] = created
+                    fresh = true
+                    created
                 }
             }
-
-            val fresh = SmbConnection.connect(server)
-            val slot = Slot(fresh, System.currentTimeMillis())
-            slots[key] = slot
             try {
                 return use(key, slot, block)
             } catch (e: StaleConnection) {
-                // 新建的连接也失败：把原始错误抛给调用方，别在这里死循环重试
-                throw e.cause ?: e
+                // 自己新建的连接也失败：把原始错误抛给调用方，别在这里死循环重试
+                if (fresh || round == 1) throw e.cause ?: e
+                // 复用的是别的线程刚建好/留下的连接且已失效：下一轮重建一次
             }
         }
+        throw IllegalStateException("unreachable")
     }
 
     /** 在一条连接上执行 [block]；失败即把这条连接退休并抛出 [StaleConnection] 让外层重建 */

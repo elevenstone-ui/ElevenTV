@@ -138,24 +138,42 @@ object SslTrust {
     }
 
     /**
-     * 只做 TLS 握手，读出服务器叶子证书的 SHA-256 指纹。
+     * TLS 探测结果：叶子证书指纹 + 有效期。
+     *
+     * 只带指纹不够：QTS 等 NAS 出厂自签证书常见「指纹没变但有效期已过」，此时让用户
+     * 点「信任此证书并重试」永远不会成功（[PinnedTrustManager] 对 pin 命中的证书仍执行
+     * 有效期校验），界面必须在展示指纹前先判断有效期并给出可行动的报错。
+     */
+    data class ProbeResult(
+        val fingerprint: String,
+        /** 生效时间（epoch 毫秒） */
+        val notBefore: Long,
+        /** 过期时间（epoch 毫秒） */
+        val notAfter: Long,
+    ) {
+        fun isExpired(now: Long = System.currentTimeMillis()): Boolean = now > notAfter
+        fun isNotYetValid(now: Long = System.currentTimeMillis()): Boolean = now < notBefore
+    }
+
+    /**
+     * 只做 TLS 握手，读出服务器叶子证书的指纹与有效期。
      *
      * 不发送任何 HTTP 请求，所以探测本身不会泄露凭据；用于「测试连接」失败时
-     * 给用户展示指纹并询问是否信任。握手失败（端口不是 HTTPS、TLS 版本不兼容等）
-     * 返回 null，调用方回退到普通报错文案。
+     * 判断是不可信的（未过期）自签证书还是已过期/未生效证书并展示对应提示。
+     * 握手失败（端口不是 HTTPS、TLS 版本不兼容等）返回 null，调用方回退到普通报错文案。
      */
-    fun probe(
+    fun probeResult(
         host: String,
         port: Int,
         connectTimeoutMs: Int = 5_000,
         readTimeoutMs: Int = 5_000,
-    ): String? {
+    ): ProbeResult? {
         val cleanHost = host.trim()
         if (cleanHost.isEmpty() || port !in 1..65535) return null
         var socket: SSLSocket? = null
         return try {
             val ctx = SSLContext.getInstance("TLS")
-            // 探测只为取证书指纹，不验证链；真正的信任校验在 PinnedTrustManager 里。
+            // 探测只为取证书信息，不验证链；真正的信任校验在 PinnedTrustManager 里。
             ctx.init(null, arrayOf<X509TrustManager>(TrustAllManager), null)
             val ssl = ctx.socketFactory.createSocket() as SSLSocket
             socket = ssl
@@ -172,13 +190,31 @@ object SslTrust {
             ssl.soTimeout = readTimeoutMs
             ssl.startHandshake()
             val leaf = ssl.session.peerCertificates.firstOrNull() as? X509Certificate
-            leaf?.let { fingerprintOf(it) }
+            leaf?.let {
+                ProbeResult(
+                    fingerprint = fingerprintOf(it),
+                    notBefore = it.notBefore.time,
+                    notAfter = it.notAfter.time,
+                )
+            }
         } catch (e: Exception) {
             null
         } finally {
             runCatching { socket?.close() }
         }
     }
+
+    /**
+     * 只做 TLS 握手，读出服务器叶子证书的 SHA-256 指纹（[probeResult] 的简化返回）。
+     *
+     * 不发送任何 HTTP 请求，所以探测本身不会泄露凭据；握手失败返回 null。
+     */
+    fun probe(
+        host: String,
+        port: Int,
+        connectTimeoutMs: Int = 5_000,
+        readTimeoutMs: Int = 5_000,
+    ): String? = probeResult(host, port, connectTimeoutMs, readTimeoutMs)?.fingerprint
 
     /**
      * 给 OkHttp / `HttpsURLConnection` 用的 TLS 配置。

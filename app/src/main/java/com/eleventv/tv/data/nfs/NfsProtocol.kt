@@ -175,6 +175,36 @@ internal class XdrReader(private val data: ByteArray, start: Int = 0) {
         return fixed(n)
     }
 
+    /**
+     * 读一个变长 opaque 字段，把前 [copyBytes] 字节**直接**拷进 [dst] 的 [dstOffset]，
+     * 剩余字节和 4 字节对齐填充只跳过、不分配。
+     *
+     * 大文件 READ 的关键路径：返回的 `data` 通常 64KB～1MB，以前 `opaque()` 先整块
+     * `copyOfRange` 再被调用方 `arraycopy` 到目标缓冲，白多一份峰值内存。这里连
+     * 返回数组都不建，直接落到播放器的目标数组里。返回字段的真实长度，供调用方核对
+     * `count` 是否越界。
+     */
+    fun opaqueInto(dst: ByteArray, dstOffset: Int, copyBytes: Int, maxBytes: Int): Int {
+        val n = u32()
+        if (n < 0 || n > maxBytes) {
+            throw NfsException(
+                "XDR opaque length out of range: $n (max $maxBytes)",
+                text = text(TextId.NFS_BAD_REPLY, "length $n > $maxBytes"),
+            )
+        }
+        if (copyBytes < 0 || copyBytes > n || dstOffset < 0 || dstOffset + copyBytes > dst.size) {
+            throw NfsException(
+                "XDR opaqueInto out of range: copy=$copyBytes len=$n dst=$dstOffset/${dst.size}",
+                text = text(TextId.NFS_BAD_REPLY, "opaque buffer overflow"),
+            )
+        }
+        val pad = (4 - (n and 3)) and 3
+        need(n + pad)
+        if (copyBytes > 0) System.arraycopy(data, pos, dst, dstOffset, copyBytes)
+        pos += n + pad
+        return n
+    }
+
     fun string(maxBytes: Int = 4096): String {
         val bytes = opaque(maxBytes)
         // 字符串里不该出现 NUL；留着会污染日志与文件系统调用
@@ -222,10 +252,11 @@ internal class RpcConnection(
             try {
                 socket.soTimeout = readTimeoutMs
                 val header = (0x8000_0000.toInt()) or message.size
-                val out = ByteArrayOutputStream(message.size + 4)
-                writeU32(out, header)
-                out.write(message)
-                output.write(out.toByteArray())
+                output.write((header ushr 24) and 0xFF)
+                output.write((header ushr 16) and 0xFF)
+                output.write((header ushr 8) and 0xFF)
+                output.write(header and 0xFF)
+                output.write(message)
                 output.flush()
                 val reply = readRecord(input, maxReplyBytes)
                 return parseReply(reply, id, prog, vers, proc, opLabel)
@@ -321,35 +352,52 @@ internal class RpcConnection(
             return head + args
         }
 
-        private fun writeU32(out: ByteArrayOutputStream, v: Int) {
-            out.write((v ushr 24) and 0xFF)
-            out.write((v ushr 16) and 0xFF)
-            out.write((v ushr 8) and 0xFF)
-            out.write(v and 0xFF)
-        }
-
         /** 读取一条 record-marking 消息：支持分片，限制总大小防恶意大包。 */
         fun readRecord(input: BufferedInputStream, maxBytes: Int): ByteArray {
-            val out = ByteArrayOutputStream(512)
+            val firstH = readU32Fully(input)
+            val firstLast = (firstH and 0x8000_0000.toInt()) != 0
+            val firstLen = firstH and 0x7FFF_FFFF
+            if (firstLen > maxBytes) throw recordTooLarge(firstLen, maxBytes)
+            // 常见路径：TCP 上单分片整条记录。直接按长度分配并读满，不再经过
+            // ByteArrayOutputStream + toByteArray() 的整包复制（READ 1MB 时省一份峰值）。
+            if (firstLast) {
+                val buf = ByteArray(firstLen)
+                readFully(input, buf, 0, firstLen)
+                return buf
+            }
+            // 慢路径（多分片）：只有这时才拼接，仍受 maxBytes 上限约束
+            val out = ByteArrayOutputStream(maxOf(firstLen, 512))
+            val chunk = ByteArray(8192)
+            var h = firstH
             while (true) {
-                val h = readU32Fully(input)
                 val last = (h and 0x8000_0000.toInt()) != 0
                 val len = h and 0x7FFF_FFFF
-                if (len < 0 || out.size() + len > maxBytes) {
-                    throw NfsException(
-                        "RPC record too large: ${out.size()} + $len > $maxBytes",
-                        text = text(TextId.NFS_BAD_REPLY, "record too large"),
-                    )
+                if (len > maxBytes || out.size() + len > maxBytes) {
+                    throw recordTooLarge(out.size() + len, maxBytes)
                 }
                 var left = len
-                val buf = ByteArray(8192)
                 while (left > 0) {
-                    val n = input.read(buf, 0, minOf(left, buf.size))
+                    val n = input.read(chunk, 0, minOf(left, chunk.size))
                     if (n < 0) throw IOException("unexpected EOF in RPC record")
-                    out.write(buf, 0, n)
+                    out.write(chunk, 0, n)
                     left -= n
                 }
                 if (last) return out.toByteArray()
+                h = readU32Fully(input)
+            }
+        }
+
+        private fun recordTooLarge(size: Int, maxBytes: Int) = NfsException(
+            "RPC record too large: $size > $maxBytes",
+            text = text(TextId.NFS_BAD_REPLY, "record too large"),
+        )
+
+        private fun readFully(input: BufferedInputStream, dst: ByteArray, offset: Int, len: Int) {
+            var got = 0
+            while (got < len) {
+                val n = input.read(dst, offset + got, len - got)
+                if (n < 0) throw IOException("unexpected EOF in RPC record")
+                got += n
             }
         }
 

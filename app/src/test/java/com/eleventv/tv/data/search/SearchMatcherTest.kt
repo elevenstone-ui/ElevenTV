@@ -228,6 +228,29 @@ class SearchMatcherTest {
     }
 
     @Test
+    fun `字符级缓存让重复汉字只映射一次`() {
+        var calls = 0
+        val cached = CachedCharMapping { ch ->
+            calls++
+            when (ch) {
+                '三' -> "s"
+                '体' -> "t"
+                else -> ch.toString()
+            }
+        }
+        assertEquals("stst", initialsOf("三体三体", cached::invoke))
+        assertEquals("同一汉字在整库中只转写一次", 2, calls)
+        assertEquals(2, cached.size)
+    }
+
+    @Test
+    fun `空占位索引仍可按标题字面匹配`() {
+        val e = entry("a", title = "Blade Runner")
+        val result = filterAndSort(listOf(e), SearchCriteria(query = "blade"), SearchIndex.EMPTY)
+        assertEquals(listOf(e), result)
+    }
+
+    @Test
     fun filterAndSortCombinesKindAndQuery() {
         val sanyiti = entry("a", MediaKind.MOVIE, title = "三体")
         val sanyitidrama = entry("b", MediaKind.SERIES, title = "三体")

@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +48,8 @@ import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
 import com.eleventv.tv.ui.design.focusRing
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * 搜索页：对本地媒体库做「分类 + 排序 + 类型/年份筛选 + 首字母搜索」。
@@ -80,8 +83,14 @@ fun SearchScreen(
     // 拼音索引：只在媒体库快照变化时重建（逐字 ICU 转写是整库量级的开销），
     // 敲字时只是在这个索引上做 contains。原来是在过滤闭包里现算，
     // 等于每输入一个字符就把全库重新转写一遍。
-    val index = remember(entries, initialMapping) {
-        SearchIndex.build(entries) { title -> initialsOf(title, initialMapping::invoke) }
+    //
+    // 2.2.24：构建挪到 Dispatchers.Default，不再在组合主线程同步跑 ICU（库几千条时
+    // 进搜索页或扫描刷新都会卡一帧以上）。构建期间先用 SearchIndex.EMPTY 占位：
+    // 缺条目时退回标题字面匹配，首帧照常出结果，索引就绪后自动补上拼音命中。
+    val index by produceState<SearchIndex?>(initialValue = null, entries, initialMapping) {
+        value = withContext(Dispatchers.Default) {
+            SearchIndex.build(entries) { title -> initialsOf(title, initialMapping::invoke) }
+        }
     }
     // 播放记录先按条目 id 建表：原来每条结果都 firstOrNull 扫一遍整份记录，
     // 几千部影片时是平方级比较，每次输入都会跑一遍。
@@ -98,7 +107,7 @@ fun SearchScreen(
     }
 
     val results = remember(entries, criteria, index, playbackById) {
-        filterAndSort(entries, criteria, index)
+        filterAndSort(entries, criteria, index ?: SearchIndex.EMPTY)
             .map { e -> e.toSummary(playbackById[e.id]) }
     }
 

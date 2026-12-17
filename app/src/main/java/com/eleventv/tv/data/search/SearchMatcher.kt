@@ -3,6 +3,7 @@ package com.eleventv.tv.data.search
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaKind
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 搜索页的纯逻辑：过滤、排序、首字母匹配。
@@ -71,6 +72,14 @@ class SearchIndex private constructor(private val haystacks: Map<String, String>
             }
             return SearchIndex(map)
         }
+
+        /**
+         * 空占位索引：索引在后台线程构建期间先用它顶着。
+         *
+         * 查不到条目时 [SearchIndex.haystackOf] 会退回按标题字面匹配（不走拼音），
+         * 所以首帧不会因为索引未就绪而整页空白；索引就绪后重组即可补上拼音命中。
+         */
+        val EMPTY = SearchIndex(emptyMap())
     }
 }
 
@@ -148,6 +157,21 @@ fun initialsOf(title: String, mapping: (Char) -> String = ::charInitial): String
         for (ch in title) append(mapping(ch))
     }
 
+/**
+ * 给「单字符 → 首字母」映射加一层字符级缓存。
+ *
+ * 标题里「的」「人」「大」这类字反复出现，ICU Tranliterator 逐字转写又不便宜；
+ * 整库重建索引时同字只算一次。用 ConcurrentHashMap：索引现在在后台线程构建，
+ * 缓存也允许以后被多个搜索/重建流程共享。
+ */
+internal class CachedCharMapping(private val mapping: (Char) -> String) {
+    private val cache = ConcurrentHashMap<Char, String>(256)
+
+    operator fun invoke(ch: Char): String = cache.computeIfAbsent(ch) { mapping(it) }
+
+    internal val size: Int get() = cache.size
+}
+
 /** 设备侧的字符首字母映射：汉字走 ICU 转拼音取首字母，失败则原样。 */
 class IcuCharInitial : kotlin.jvm.functions.Function1<Char, String> {
     private val transliterator: android.icu.text.Transliterator? = try {
@@ -156,7 +180,12 @@ class IcuCharInitial : kotlin.jvm.functions.Function1<Char, String> {
         null
     }
 
-    override fun invoke(ch: Char): String {
+    // 字符级缓存：同一个汉字在整库索引构建里只做一次 ICU 转写
+    private val cached = CachedCharMapping(::map)
+
+    override fun invoke(ch: Char): String = cached(ch)
+
+    private fun map(ch: Char): String {
         if (ch.isLetterOrDigit() && ch.code < 128) return ch.toString()
         transliterator?.let { t ->
             val pinyin = runCatching { t.transliterate(ch.toString()) }.getOrNull()

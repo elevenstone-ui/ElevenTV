@@ -277,6 +277,8 @@
     <string name="server_editor_webdav_https_hint">HTTPS is on. NAS devices usually use self-signed certificates: tap Test &amp; Save, verify and trust the certificate fingerprint; scanning and playback will then accept only that certificate.</string>
     <string name="server_editor_tls_desc">Encrypt scanning and playback; self-signed certs need a trusted fingerprint</string>
     <string name="server_editor_tls">Use HTTPS (TLS)</string>
+    <string name="server_editor_tls_expired_fmt">The server certificate expired on %1$s (the self-signed NAS certificate was not renewed). Regenerate or renew the HTTPS certificate on the NAS first, then come back and tap Test &amp; Save to verify the new fingerprint; an expired certificate cannot be trusted to enable HTTPS.</string>
+    <string name="server_editor_tls_not_yet_valid_fmt">The server certificate is not valid yet (valid from %1$s). Check that the TV and NAS clocks are correct, or regenerate the certificate on the NAS and try again.</string>
 
     <!-- ==================== IPTV ==================== -->
     <string name="settings_iptv_domestic">China source</string>
@@ -350,6 +352,16 @@
     <string name="settings_about_tmdb_desc">Movie information, ratings and posters. This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
     <string name="settings_about_fanart_desc">Some stills and backdrops. Image copyright belongs to the original authors.</string>
     <string name="settings_about_tmdb_legal">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
+    <string name="settings_about_cache_title">Image cache</string>
+    <string name="settings_about_cache_desc">Posters and backdrops are cached on this device to speed up scrolling. After clearing, images reload on first view.</string>
+    <string name="settings_about_cache_usage">Currently used</string>
+    <string name="settings_about_cache_measuring">Calculating…</string>
+    <string name="settings_about_cache_clear">Clear image cache</string>
+    <string name="settings_about_cache_confirm_title">Clear image cache</string>
+    <string name="settings_about_cache_confirm_body">All cached posters and backdrops (about %1$s) will be removed and reloaded on next view.</string>
+    <string name="settings_about_cache_confirm">Clear</string>
+    <string name="settings_about_cache_cleared_title">Cache cleared</string>
+    <string name="settings_about_cache_cleared_body_fmt">Freed %1$s of image cache.</string>
 
     <!-- ==================== 页面文案（2.2.6 起逐页迁移） ==================== -->
     <string name="kind_movie">Movies</string>
@@ -394,6 +406,8 @@
     <string name="browse_chip_year">Year</string>
     <string name="browse_chip_genre">Genre</string>
     <string name="browse_chip_sort_fmt">Sort: %1$s</string>
+    <string name="browse_filter_expand">Filters &amp; sort</string>
+    <string name="browse_filter_collapse">Hide filters &amp; sort</string>
     <string name="browse_empty_title">No %1$s yet</string>
     <string name="browse_empty_desc">Nothing in the library has been identified as %1$s. Rescan from Settings, or adjust the scraped categories.</string>
     <string name="browse_action_back_home">Back to home</string>
@@ -596,6 +610,7 @@
     <string name="osd_forward10">Forward 10 s</string>
     <string name="osd_audio">Audio</string>
     <string name="osd_subtitle">Subtitles</string>
+    <string name="osd_speed">Speed</string>
     <string name="osd_decoder">Decoder</string>
     <string name="osd_episodes">Episodes</string>
     <string name="osd_info">Status</string>
@@ -614,6 +629,8 @@
     <string name="player_status_range">Dynamic range</string>
     <string name="player_status_decoder">Decoder</string>
     <string name="player_status_speed">Speed</string>
+    <string name="player_speed_normal">Normal speed</string>
+    <string name="player_speed_toast_fmt">Speed: %1$s</string>
     <string name="player_status_source">Source</string>
     <string name="player_status_buffer">Buffer</string>
     <string name="player_buffering">Buffering…</string>
@@ -853,7 +870,7 @@
     <string name="nfs_export_required">Enter the NFS export path (e.g. /volume1/media)</string>
     <string name="nfs_mount_failed_fmt">Failed to mount NFS export “%1$s”: %2$s</string>
     <string name="nfs_not_found_fmt">NFS path not found: %1$s</string>
-    <string name="nfs_access_denied_fmt">NFS permission denied: %1$s (check export permissions and client IP rules)</string>
+    <string name="nfs_access_denied_fmt">NFS permission denied: %1$s (check export permissions, client IP rules, and whether the directory owner matches the NFS UID/GID; 0700 directories require the owner\'s UID/GID)</string>
     <string name="nfs_is_dir_fmt">NFS target is a directory, not a file: %1$s</string>
     <string name="nfs_not_dir_fmt">NFS target is not a directory: %1$s</string>
     <string name="nfs_stale">NFS file handle is stale (the export may have been remounted); please retry</string>

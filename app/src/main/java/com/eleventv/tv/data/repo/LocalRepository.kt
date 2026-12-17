@@ -211,6 +211,9 @@ class LocalRepository(
     private val epgMutex = Mutex()
     /** 收藏落盘互斥：CAS 之后写「此刻的最新值」，避免并发落盘顺序倒置写回旧列表（审查 P1-15） */
     private val liveFavoritesMutex = Mutex()
+    /** ready 提前放行后，UI 若已改过收藏，后台补读旧文件不得覆盖 */
+    @Volatile
+    private var liveFavoritesDirty = false
     /** EPG 刷新代际：只有最新一次刷新能写回状态流，旧请求晚到也不覆盖新结果 */
     private val epgGeneration = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -252,6 +255,7 @@ class LocalRepository(
             // 已经能用新 Keystore 解开，残留的旧 id 会让 persistServers() 把内存里的
             // 明文密码直接写盘（B-05）。
             passwordNeedsRefill.clear()
+            liveFavoritesDirty = false
             // 落盘时加密了 SMB 密码（见 SecretBox）；内存里保持明文，连接时要用。
             // 解不开的条目保留原始密文并登记，避免被空串回写覆盖（见 BUG-07）。
             _servers.value = serverStore.read(serversSerializer, emptyList()).map { stored ->
@@ -269,14 +273,43 @@ class LocalRepository(
             publishLibrary(libraryStore.read(entriesSerializer, emptyList()))
             _playback.value = playbackStore.read(playbackSerializer, emptyList())
             _trackPrefs.value = trackPrefStore.read(trackPrefSerializer, emptyList())
-            _liveFavorites.value = liveFavoritesStore.read(liveFavoritesSerializer, emptyList())
-            // 先把磁盘里「同源」的 EPG 缓存发布出去：进直播页先有节目可看，不必等网络刷新
-            // （审查 P2-7）。缓存 URL 与当前设置不一致时不发布，避免换源后先闪旧源节目。
-            val cachedEpg = epgService.cached(_settings.value.epgUrl)
-            _epgPrograms.value = cachedEpg?.programsByChannel ?: emptyMap()
-            _epgResult.value = cachedEpg ?: EpgResult()
+            // 首屏（首页海报墙 / 设置 / 播放记录）到这里已经齐了，立即放行启动层。
+            //
+            // 直播收藏与 EPG 缓存不是首屏数据：尤其 EPG 缓存是整份 XMLTV 解析后的
+            // 节目索引，大的源有几十 MB，以前压着 ready 一起读，冷启动要多停在
+            // 品牌页上等它；现在交给后台协程补，进直播页前通常已经就绪。
             _ready.value = true
             Log.i(TAG, "已载入 ${_servers.value.size} 个服务器、${_library.value.entries.size} 个条目")
+            loadDeferredCaches()
+        }
+    }
+
+    /**
+     * ready 之后后台补读非首屏缓存：直播收藏与 EPG 节目单。
+     *
+     * 两处都带并发保护：ready 提前放行后，用户可能在补读完成前就点了收藏 / 刷新 EPG，
+     * 旧文件内容绝不能反过来覆盖新状态。
+     */
+    private fun loadDeferredCaches() {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val saved = liveFavoritesStore.read(liveFavoritesSerializer, emptyList())
+                liveFavoritesMutex.withLock {
+                    if (!liveFavoritesDirty) _liveFavorites.value = saved
+                }
+            }.onFailure { Log.w(TAG, "读取直播收藏失败：${it.message}") }
+
+            runCatching {
+                val generation = epgGeneration.get()
+                val url = _settings.value.epgUrl
+                val cachedEpg = epgService.cached(url)
+                epgMutex.withLock {
+                    if (epgGeneration.get() == generation && _settings.value.epgUrl == url) {
+                        _epgPrograms.value = cachedEpg?.programsByChannel ?: emptyMap()
+                        _epgResult.value = cachedEpg ?: EpgResult()
+                    }
+                }
+            }.onFailure { Log.w(TAG, "读取 EPG 缓存失败：${it.message}") }
         }
     }
 
@@ -1746,6 +1779,7 @@ class LocalRepository(
      * 这样即便 M3U 源里某个台被下架，收藏的频道仍能靠快照直接起播。
      */
     override suspend fun toggleLiveFavorite(channel: LiveChannel): Boolean = liveFavoritesMutex.withLock {
+        liveFavoritesDirty = true
         // 用 compareAndSet 循环做原子 CAS：「读 value → 算新值 → 写回」不是原子的，
         // 快速连点时两次调用若都基于同一旧值会互相覆盖（一次加、一次删各算各的，
         // 最终态取决于谁后写）。CAS 失败（期间有别的写入）就重读重试，保证不丢操作。

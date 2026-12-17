@@ -273,6 +273,8 @@
     <string name="server_editor_webdav_https_hint">已啟用 HTTPS。NAS 多為自簽憑證：點「測試並儲存」後核對並信任憑證指紋；之後掃描與播放只認這張憑證。</string>
     <string name="server_editor_tls_desc">加密掃描與播放；自簽憑證需先信任指紋</string>
     <string name="server_editor_tls">使用 HTTPS（TLS）</string>
+    <string name="server_editor_tls_expired_fmt">伺服器憑證已於 %1$s 過期（NAS 上的自簽憑證未續期）。請先在 NAS 上重新產生或續期 HTTPS 憑證，再回來點「測試並儲存」核對新指紋；過期憑證即使信任也無法啟用 HTTPS。</string>
+    <string name="server_editor_tls_not_yet_valid_fmt">伺服器憑證尚未生效（生效時間 %1$s）。請檢查電視與 NAS 的系統時間是否正確，或在 NAS 上重新產生憑證後再試。</string>
 
     <!-- ==================== IPTV ==================== -->
     <string name="settings_iptv_domestic">國內直播源</string>
@@ -346,6 +348,16 @@
     <string name="settings_about_tmdb_desc">影片資訊、評分與海報。本產品使用 TMDB API，但未獲得 TMDB 認可或認證。</string>
     <string name="settings_about_fanart_desc">部分劇照與背景圖。圖片版權歸原作者所有。</string>
     <string name="settings_about_tmdb_legal">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
+    <string name="settings_about_cache_title">圖片快取</string>
+    <string name="settings_about_cache_desc">海報與背景圖快取在本機，用於加速列表捲動。清理後首次瀏覽會重新載入圖片。</string>
+    <string name="settings_about_cache_usage">目前佔用</string>
+    <string name="settings_about_cache_measuring">計算中…</string>
+    <string name="settings_about_cache_clear">清理圖片快取</string>
+    <string name="settings_about_cache_confirm_title">清理圖片快取</string>
+    <string name="settings_about_cache_confirm_body">將清除全部已快取的海報與背景圖（約 %1$s），下次瀏覽需重新載入。</string>
+    <string name="settings_about_cache_confirm">清理</string>
+    <string name="settings_about_cache_cleared_title">已清理</string>
+    <string name="settings_about_cache_cleared_body_fmt">已釋放 %1$s 圖片快取。</string>
 
     <!-- ==================== 页面文案（2.2.6 起逐页迁移） ==================== -->
     <string name="kind_movie">電影</string>
@@ -390,6 +402,8 @@
     <string name="browse_chip_year">年份</string>
     <string name="browse_chip_genre">類型</string>
     <string name="browse_chip_sort_fmt">排序：%1$s</string>
+    <string name="browse_filter_expand">篩選與排序</string>
+    <string name="browse_filter_collapse">收起篩選與排序</string>
     <string name="browse_empty_title">暫無%1$s</string>
     <string name="browse_empty_desc">媒體庫裡還沒有辨識為%1$s的項目。可以在設定頁重新掃描，或調整刮削後的分類。</string>
     <string name="browse_action_back_home">回首頁</string>
@@ -590,6 +604,7 @@
     <string name="osd_forward10">前進 10 秒</string>
     <string name="osd_audio">音軌</string>
     <string name="osd_subtitle">字幕</string>
+    <string name="osd_speed">倍速</string>
     <string name="osd_decoder">解碼</string>
     <string name="osd_episodes">選集</string>
     <string name="osd_info">狀態</string>
@@ -608,6 +623,8 @@
     <string name="player_status_range">動態範圍</string>
     <string name="player_status_decoder">解碼方式</string>
     <string name="player_status_speed">倍速</string>
+    <string name="player_speed_normal">正常速度</string>
+    <string name="player_speed_toast_fmt">已切換倍速：%1$s</string>
     <string name="player_status_source">資料來源</string>
     <string name="player_status_buffer">緩衝</string>
     <string name="player_buffering">讀取中…</string>
@@ -844,7 +861,7 @@
     <string name="nfs_export_required">請填寫 NFS 匯出路徑（如 /volume1/media）</string>
     <string name="nfs_mount_failed_fmt">掛載 NFS 匯出「%1$s」失敗：%2$s</string>
     <string name="nfs_not_found_fmt">NFS 路徑不存在：%1$s</string>
-    <string name="nfs_access_denied_fmt">NFS 權限不足：%1$s（檢查匯出權限與來源 IP 授權）</string>
+    <string name="nfs_access_denied_fmt">NFS 權限不足：%1$s（請檢查匯出權限、來源 IP 授權，以及目錄擁有者是否與 NFS UID/GID 相符；0700 目錄需填擁有者 UID/GID）</string>
     <string name="nfs_is_dir_fmt">NFS 目標是目錄，不能當檔案讀取：%1$s</string>
     <string name="nfs_not_dir_fmt">NFS 目標不是目錄：%1$s</string>
     <string name="nfs_stale">NFS 檔案句柄已失效（匯出可能被重新掛載），請重試</string>

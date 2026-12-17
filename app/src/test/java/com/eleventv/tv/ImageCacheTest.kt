@@ -48,4 +48,29 @@ class ImageCacheTest {
         // 带版本号会让每次升级都白丢整个缓存
         assertEquals(false, ImageCache.DIR_NAME.any { it.isDigit() })
     }
+
+    @Test
+    fun `目录占用递归统计文件大小，不存在的目录按 0 算`() {
+        val dir = java.nio.file.Files.createTempDirectory("image-cache-test").toFile()
+        try {
+            assertEquals(0L, ImageCache.dirBytes(java.io.File(dir, "missing")))
+            assertEquals(0L, ImageCache.dirBytes(dir))
+            val sub = java.io.File(dir, "sub").apply { mkdirs() }
+            java.io.File(dir, "a.bin").writeBytes(ByteArray(100))
+            java.io.File(sub, "b.bin").writeBytes(ByteArray(50))
+            assertEquals(150L, ImageCache.dirBytes(dir))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `字节格式化按 1024 进制并保留一位小数`() {
+        assertEquals("0 B", ImageCache.formatBytes(0))
+        assertEquals("1023 B", ImageCache.formatBytes(1023))
+        assertEquals("1.0 KB", ImageCache.formatBytes(1024))
+        assertEquals("1.5 MB", ImageCache.formatBytes(1024L * 1024 * 3 / 2))
+        assertEquals("2.0 GB", ImageCache.formatBytes(2L * 1024 * 1024 * 1024))
+        assertEquals("0 B", ImageCache.formatBytes(-5))
+    }
 }

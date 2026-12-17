@@ -135,7 +135,7 @@ fun PlayerScreen(state: PlayerState, modifier: Modifier = Modifier) {
                 title = if (state.osd == OsdMode.Episodes) {
                     stringResource(R.string.osd_episodes)
                 } else {
-                    stringResource(R.string.player_tracks)
+                    stringResource(state.panelTitleRes)
                 },
                 options = state.options,
                 selected = state.selected,
@@ -501,6 +501,7 @@ private fun iconOf(action: OsdAction, playing: Boolean): Int = when (action) {
     OsdAction.Forward10 -> R.drawable.ic_forward
     OsdAction.Audio -> R.drawable.ic_audio
     OsdAction.Subtitle -> R.drawable.ic_subtitle
+    OsdAction.Speed -> R.drawable.ic_playback_speed
     OsdAction.Decoder -> R.drawable.ic_speed
     OsdAction.Episodes -> R.drawable.ic_episodes
     OsdAction.Info -> R.drawable.ic_gauge
@@ -834,9 +835,15 @@ private fun fmtBitrate(bps: Int): String = when {
     else -> "${bps / 1000} kbps"
 }
 
-/** 播放倍速：整数不补小数（1×），其余保留一位（1.5×） */
-private fun fmtSpeed(speed: Float): String =
-    if (speed == speed.toLong().toFloat()) "${speed.toLong()}×" else "%.1f×".format(speed)
+/** 播放倍速：整数不补小数（1×），其余最多两位并去掉末尾 0（0.75× / 1.5×） */
+private fun fmtSpeed(speed: Float): String {
+    val text = if (speed == speed.toLong().toFloat()) {
+        speed.toLong().toString()
+    } else {
+        String.format(java.util.Locale.ROOT, "%.2f", speed).trimEnd('0').trimEnd('.')
+    }
+    return "$text×"
+}
 
 /** 帧率：整数不带小数（24/25/30），非整数保留两位（23.976/29.97/59.94）。null/0 显示 "—" */
 private fun fmtFrameRate(fps: Float?): String = when {

@@ -565,17 +565,34 @@ fun ServerEditorDialog(
             testing = false
             val ex = r.exceptionOrNull()
             if (ex != null) {
-                val offer = if (draft.protocol == StorageProtocol.WEBDAV && draft.tls &&
+                val probe = if (draft.protocol == StorageProtocol.WEBDAV && draft.tls &&
                     SslTrust.isCertificateFailure(ex)
                 ) {
-                    withContext(Dispatchers.IO) { SslTrust.probe(draft.host, draft.port) }
+                    withContext(Dispatchers.IO) {
+                        SslTrust.probeResult(draft.host, draft.port)
+                    }
                 } else {
                     null
                 }
-                if (offer != null) {
-                    untrustedFingerprint = offer
-                } else {
-                    error = ex.userText()?.resolveWith(res) ?: ex.message
+                when {
+                    // 过期 / 未生效证书不能给「信任并重试」按钮：pin 命中也会被有效期校验拒绝，
+                    // 点了只会无限回到同一页。直接说明原因和该去 NAS 做什么。
+                    probe != null && probe.isExpired() -> {
+                        if (trustPin != null) fingerprint = ""
+                        error = res.getString(
+                            R.string.server_editor_tls_expired_fmt,
+                            formatCertTime(probe.notAfter),
+                        )
+                    }
+                    probe != null && probe.isNotYetValid() -> {
+                        if (trustPin != null) fingerprint = ""
+                        error = res.getString(
+                            R.string.server_editor_tls_not_yet_valid_fmt,
+                            formatCertTime(probe.notBefore),
+                        )
+                    }
+                    probe != null -> untrustedFingerprint = probe.fingerprint
+                    else -> error = ex.userText()?.resolveWith(res) ?: ex.message
                 }
                 return@launch
             }
@@ -851,3 +868,9 @@ fun ServerEditorDialog(
         }
     }
 }
+
+/** 证书有效期展示：本地时区 `yyyy-MM-dd HH:mm`，仅用于「证书已过期/尚未生效」报错 */
+private fun formatCertTime(epochMs: Long): String =
+    java.time.Instant.ofEpochMilli(epochMs)
+        .atZone(java.time.ZoneId.systemDefault())
+        .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.getDefault()))

@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.MediaKind
@@ -56,9 +57,9 @@ private enum class BrowsePicker { Year, Genre, Sort }
  *
  * ## 筛选与排序
  *
- * 2.2.2 起按规范 3.2 补上：状态（全部 / 未观看 / 已观看）、规格（4K / HDR·DV）、
- * 年份、类型，外加三种排序。规则本身都在 [LibraryFilters] 里，这个页面只负责
- * 「把 query 交给它、把结果画出来」。
+ * 2.2.24 起整个筛选排序菜单默认收起：海报墙首屏优先给内容，只留一个「筛选与排序」
+ * 开关和当前生效条件的摘要；点开后展开全部 chip，再点收起。规则本身都在
+ * [LibraryFilters] 里，这个页面只负责「把 query 交给它、把结果画出来」。
  *
  * 年份和类型做成弹窗而不是常驻 chip：一部剧的类型能到七八个、年份横跨几十年，
  * 全摊在筛选行里会挤掉状态这些高频项，遥控器要横移很多格才够得着。
@@ -69,7 +70,7 @@ private enum class BrowsePicker { Year, Genre, Sort }
  * 按←→还能换标签）。从首页的「查看全部」进来则没有这个前提：点击时焦点在内容区，
  * 页面一换，原来那个节点没了，Compose 会把焦点落到组合里最靠前的可聚焦元素——
  * 也就是顶部菜单的「首页」，用户得先按↓再往右挪到自己想看的那一类。
- * [requestInitialFocus] 就是这两种来路的区分，进来直接把焦点交给筛选行第一项。
+ * [requestInitialFocus] 就是这两种来路的区分，进来直接把焦点交给筛选排序开关。
  *
  * @param requestInitialFocus 进入本页时是否主动把焦点交给内容区（从内容区进来时置 true）
  */
@@ -87,11 +88,11 @@ fun BrowseScreen(
 ) {
     val navFocus = LocalNavFocus.current
 
-    // 内容区的入口：菜单↓落在筛选行第一项「全部」上。
+    // 内容区的入口：菜单↓落在筛选排序开关上（收起态唯一可见的筛选入口）。
     //
-    // 不落在第一张海报上，否则筛选行在视觉上明明在网格上方，却永远按不到——
+    // 不落在第一张海报上，否则筛选入口在视觉上明明在网格上方，却永远按不到——
     // 用户会以为这一页没有筛选功能。网格那边传 attachContentEntry = false，
-    // 把这个 requester 让给 chip。
+    // 把这个 requester 让给筛选开关；展开后网格首行按↑也回到同一个开关。
     val localEntryFocus = remember { FocusRequester() }
     val entryRequester = navFocus?.contentEntry ?: localEntryFocus
 
@@ -99,6 +100,8 @@ fun BrowseScreen(
     // 排序也一并重置，避免「我明明选过评分排序」和实际不符。
     var query by remember(kind) { mutableStateOf(LibraryQuery()) }
     var picker by remember(kind) { mutableStateOf<BrowsePicker?>(null) }
+    // 菜单默认收起；切分类也回到收起，首屏不堆一排 chip。
+    var filterExpanded by remember(kind) { mutableStateOf(false) }
 
     val filtered = remember(items, query) { LibraryFilters.apply(items, query) }
     val years = remember(items) { LibraryFilters.years(items) }
@@ -120,7 +123,7 @@ fun BrowseScreen(
         if (!requestInitialFocus || focusId != null) return@LaunchedEffect
         repeat(4) {
             withFrameNanos { }
-            if (runCatching { navFocus?.contentEntry?.requestFocus() }.isSuccess) {
+            if (runCatching { entryRequester.requestFocus() }.isSuccess) {
                 onInitialFocusHandled()
                 return@LaunchedEffect
             }
@@ -170,7 +173,8 @@ fun BrowseScreen(
             .fillMaxSize()
             .background(C.Ink0),
     ) {
-        // ---- 标题行：页面名 / 数量 / 回首页 ----
+        // ---- 标题行：页面名 / 数量 ----
+        // 不再放「首页」按钮：筛选行接管了首行按↑的落点，它实际上永远聚焦不到。
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(D.Lg),
@@ -192,89 +196,138 @@ fun BrowseScreen(
                     color = C.Text3,
                 )
             }
-            Box(Modifier.weight(1f))
-            TvButton(
-                onClick = onBack,
-                label = stringResource(R.string.common_home),
-                icon = R.drawable.ic_home,
-                variant = TvButtonVariant.Ghost,
-            )
         }
 
-        // ---- 筛选行：常驻的五个条件 + 两个弹窗入口 + 排序 ----
+        // ---- 筛选排序菜单：默认收起，点开后才展开全部条件 ----
         //
-        // 用 Row + horizontalScroll 而不是 LazyRow：一共不到十项，全部组合的开销可以忽略，
-        // 而 LazyRow 会回收视口外的 chip，从弹窗回来时焦点可能落在一个还没组合的项上。
+        // 收起态只留一个开关，右侧用一行摘要写明当前生效的条件和排序：
+        // 否则用户看到数量变少却不知道被什么筛了，只能逐项展开排查。
+        val activeSummary = if (filterExpanded) {
+            ""
+        } else {
+            buildList {
+                when (query.watch) {
+                    WatchFilter.Unwatched -> add(stringResource(R.string.browse_chip_unwatched))
+                    WatchFilter.Watched -> add(stringResource(R.string.browse_chip_watched))
+                    WatchFilter.All -> Unit
+                }
+                when (query.spec) {
+                    SpecFilter.Uhd -> add("4K")
+                    SpecFilter.Hdr -> add("HDR·DV")
+                    SpecFilter.All -> Unit
+                }
+                query.year?.let { add(yearFmt.format(it)) }
+                query.genre?.let { add(it) }
+                if (query.sort != TitleSort.AddedDesc) {
+                    add(stringResource(R.string.browse_chip_sort_fmt, stringResource(query.sort.labelRes)))
+                }
+            }.joinToString(" · ")
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(D.Md),
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
                 // 上下留出焦点环放大与光晕的空间，否则会被下一行内容压住
                 .padding(vertical = 6.dp)
-                .padding(start = D.ScreenPaddingX),
+                .padding(start = D.ScreenPaddingX, end = D.ScreenPaddingX),
         ) {
             TVFilterChip(
-                label = stringResource(R.string.browse_chip_all),
-                selected = !query.hasFilter,
-                onClick = { query = LibraryQuery(sort = query.sort) },
+                label = stringResource(
+                    if (filterExpanded) R.string.browse_filter_collapse
+                    else R.string.browse_filter_expand,
+                ),
+                selected = filterExpanded || query.hasFilter,
+                onClick = { filterExpanded = !filterExpanded },
                 requester = entryRequester,
             )
-            TVFilterChip(
-                label = stringResource(R.string.browse_chip_unwatched),
-                selected = query.watch == WatchFilter.Unwatched,
-                onClick = {
-                    query = query.copy(
-                        watch = if (query.watch == WatchFilter.Unwatched) WatchFilter.All else WatchFilter.Unwatched,
-                    )
-                },
-            )
-            TVFilterChip(
-                label = stringResource(R.string.browse_chip_watched),
-                selected = query.watch == WatchFilter.Watched,
-                onClick = {
-                    query = query.copy(
-                        watch = if (query.watch == WatchFilter.Watched) WatchFilter.All else WatchFilter.Watched,
-                    )
-                },
-            )
-            TVFilterChip(
-                label = "4K",
-                selected = query.spec == SpecFilter.Uhd,
-                onClick = {
-                    query = query.copy(spec = if (query.spec == SpecFilter.Uhd) SpecFilter.All else SpecFilter.Uhd)
-                },
-            )
-            TVFilterChip(
-                label = "HDR·DV",
-                selected = query.spec == SpecFilter.Hdr,
-                onClick = {
-                    query = query.copy(spec = if (query.spec == SpecFilter.Hdr) SpecFilter.All else SpecFilter.Hdr)
-                },
-            )
-            TVFilterChip(
-                label = query.year?.let { yearFmt.format(it) }
-                    ?: stringResource(R.string.browse_chip_year),
-                selected = query.year != null,
-                onClick = { picker = BrowsePicker.Year },
-            )
-            TVFilterChip(
-                label = query.genre ?: stringResource(R.string.browse_chip_genre),
-                selected = query.genre != null,
-                onClick = { picker = BrowsePicker.Genre },
-            )
-            TVFilterChip(
-                label = stringResource(
-                    R.string.browse_chip_sort_fmt,
-                    stringResource(query.sort.labelRes),
-                ),
-                // 排序不是筛选，不点亮成主色，否则用户会以为有未清除的条件
-                selected = false,
-                onClick = { picker = BrowsePicker.Sort },
-            )
-            // 滚动到末尾时留出右边距，最后一个 chip 的焦点环不会被屏幕边缘切掉
-            Spacer(Modifier.width(D.ScreenPaddingX))
+            if (activeSummary.isNotEmpty()) {
+                TvText(
+                    text = activeSummary,
+                    style = T.Caption,
+                    color = C.Text3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        if (filterExpanded) {
+            // 展开后的条件行：五个条件 + 两个弹窗入口 + 排序。
+            //
+            // 用 Row + horizontalScroll 而不是 LazyRow：一共不到十项，全部组合的开销可以忽略，
+            // 而 LazyRow 会回收视口外的 chip，从弹窗回来时焦点可能落在一个还没组合的项上。
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(D.Md),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    // 上下留出焦点环放大与光晕的空间，否则会被下一行内容压住
+                    .padding(vertical = 6.dp)
+                    .padding(start = D.ScreenPaddingX),
+            ) {
+                TVFilterChip(
+                    label = stringResource(R.string.browse_chip_all),
+                    selected = !query.hasFilter,
+                    onClick = { query = LibraryQuery(sort = query.sort) },
+                )
+                TVFilterChip(
+                    label = stringResource(R.string.browse_chip_unwatched),
+                    selected = query.watch == WatchFilter.Unwatched,
+                    onClick = {
+                        query = query.copy(
+                            watch = if (query.watch == WatchFilter.Unwatched) WatchFilter.All else WatchFilter.Unwatched,
+                        )
+                    },
+                )
+                TVFilterChip(
+                    label = stringResource(R.string.browse_chip_watched),
+                    selected = query.watch == WatchFilter.Watched,
+                    onClick = {
+                        query = query.copy(
+                            watch = if (query.watch == WatchFilter.Watched) WatchFilter.All else WatchFilter.Watched,
+                        )
+                    },
+                )
+                TVFilterChip(
+                    label = "4K",
+                    selected = query.spec == SpecFilter.Uhd,
+                    onClick = {
+                        query = query.copy(spec = if (query.spec == SpecFilter.Uhd) SpecFilter.All else SpecFilter.Uhd)
+                    },
+                )
+                TVFilterChip(
+                    label = "HDR·DV",
+                    selected = query.spec == SpecFilter.Hdr,
+                    onClick = {
+                        query = query.copy(spec = if (query.spec == SpecFilter.Hdr) SpecFilter.All else SpecFilter.Hdr)
+                    },
+                )
+                TVFilterChip(
+                    label = query.year?.let { yearFmt.format(it) }
+                        ?: stringResource(R.string.browse_chip_year),
+                    selected = query.year != null,
+                    onClick = { picker = BrowsePicker.Year },
+                )
+                TVFilterChip(
+                    label = query.genre ?: stringResource(R.string.browse_chip_genre),
+                    selected = query.genre != null,
+                    onClick = { picker = BrowsePicker.Genre },
+                )
+                TVFilterChip(
+                    label = stringResource(
+                        R.string.browse_chip_sort_fmt,
+                        stringResource(query.sort.labelRes),
+                    ),
+                    // 排序不是筛选，不点亮成主色，否则用户会以为有未清除的条件
+                    selected = false,
+                    onClick = { picker = BrowsePicker.Sort },
+                )
+                // 滚动到末尾时留出右边距，最后一个 chip 的焦点环不会被屏幕边缘切掉
+                Spacer(Modifier.width(D.ScreenPaddingX))
+            }
         }
 
         when {
@@ -321,10 +374,10 @@ fun BrowseScreen(
                         columns = PosterGrid.columns(available.value),
                         focusId = focusId,
                         onFocusHandled = onFocusHandled,
-                        // 入口已经给了筛选行的「全部」chip，网格不再抢
+                        // 入口已经给了筛选排序开关，网格不再抢
                         attachContentEntry = false,
-                        // 第一行按↑回筛选行，而不是直接跳回顶部菜单：
-                        // 筛选行就在上面，跳过它会让用户以为这一页只有海报
+                        // 第一行按↑回筛选排序开关，而不是直接跳回顶部菜单：
+                        // 筛选菜单就在上面，跳过它会让用户以为这一页没有筛选（尤其收起态）
                         onFirstRowUp = { runCatching { entryRequester.requestFocus() }.isSuccess },
                     )
                 }

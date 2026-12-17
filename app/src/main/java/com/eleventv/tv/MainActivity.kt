@@ -18,6 +18,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.media3.common.util.UnstableApi
+import com.eleventv.tv.data.model.LibraryEntry
+import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.ui.AppRoot
 import com.eleventv.tv.ui.components.BrandSplash
 import com.eleventv.tv.ui.components.SplashSound
@@ -26,6 +28,8 @@ import com.eleventv.tv.ui.design.ElevenTheme
 import com.eleventv.tv.ui.design.M
 import com.eleventv.tv.ui.player.PlayerActivity
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.eleventv.tv.ui.sound.UiSound
 import com.eleventv.tv.ui.sound.LocalUiSound
 import androidx.compose.runtime.SideEffect
@@ -76,12 +80,36 @@ class MainActivity : ComponentActivity() {
         setContent {
             CompositionLocalProvider(LocalUiSound provides uiSound) {
                 // 外观开关存在设置里，切换后要立刻重绘整棵树：LocalPalette 是
-                // staticCompositionLocalOf，换值会让所有读取处一起失效
-                val settings by repo.settings.collectAsState()
+                // staticCompositionLocalOf，换值会让所有读取处一起失效。
+                //
+                // 根部只订阅真正影响整棵树的 dark / uiSound 两个派生值：以前直接收整份
+                // AppSettings，改任一设置（包括设置页保存的无关项）都会让根部重组，
+                // 连带 AppRoot 整棵树做无效比较。用 remember 住派生 flow，避免每次
+                // 重组都新建 flow 把 collectAsState 的协程重启。
+                val darkFlow = remember(repo) {
+                    repo.settings.map { !it.lightTheme }.distinctUntilChanged()
+                }
+                val soundFlow = remember(repo) {
+                    repo.settings.map { it.uiSound }.distinctUntilChanged()
+                }
+                val dark by darkFlow.collectAsState(initial = !repo.settings.value.lightTheme)
+                val soundEnabled by soundFlow.collectAsState(initial = repo.settings.value.uiSound)
                 // 音效实例恒定，开关只是它内部一个布尔：切开关不需要重组整棵树，
                 // 下一次按键就生效
-                SideEffect { uiSound.enabled = settings.uiSound }
-                ElevenTheme(dark = !settings.lightTheme) {
+                SideEffect { uiSound.enabled = soundEnabled }
+
+                // 回调 remember 住，根部重组（切主题/音效）时 AppRoot 收到同一引用，
+                // 不会因为新 lambda 导致整棵子树无效化
+                val onPlayFile: (LibraryEntry, MediaFile) -> Unit = remember {
+                    { entry, file ->
+                        startActivity(PlayerActivity.intent(this@MainActivity, entry.id, file.id))
+                    }
+                }
+                val onExitApp: () -> Unit = remember {
+                    { this@MainActivity.finishAndRemoveTask() }
+                }
+
+                ElevenTheme(dark = dark) {
                     val ready by repo.ready.collectAsState()
 
                     /**
@@ -151,13 +179,11 @@ class MainActivity : ComponentActivity() {
                         if (contentMounted) {
                             AppRoot(
                                 repo = repo,
-                                onPlayFile = { entry, file ->
-                                    startActivity(PlayerActivity.intent(this@MainActivity, entry.id, file.id))
-                                },
+                                onPlayFile = onPlayFile,
                                 // 用 finishAndRemoveTask 而不是 finish：
                                 // 这是"退出应用"的语义，只 finish 的话 Activity 还挂在任务里，
                                 // 从最近应用点回来会直接复活在首页——看起来就像"退出只退回了首页"。
-                                onExitApp = { finishAndRemoveTask() },
+                                onExitApp = onExitApp,
                                 // 启动页期间交出返回键，和下面那个 handler 互斥；
                                 // 靠状态而不是"谁后注册"来决定谁生效
                                 backEnabled = !splash,

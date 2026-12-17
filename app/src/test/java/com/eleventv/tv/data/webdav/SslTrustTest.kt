@@ -159,6 +159,19 @@ class SslTrustTest {
     // ---------------- 探测 ----------------
 
     @Test
+    fun `探测结果按有效期分类`() {
+        // 边界与 X509Certificate.checkValidity 一致：now > notAfter 才算过期，
+        // now < notBefore 才算尚未生效；相等时有效。
+        val r = SslTrust.ProbeResult(certFp, notBefore = 1_000L, notAfter = 2_000L)
+        assertFalse(r.isExpired(1_500L))
+        assertFalse(r.isNotYetValid(1_500L))
+        assertFalse(r.isExpired(2_000L))
+        assertFalse(r.isNotYetValid(1_000L))
+        assertTrue(r.isExpired(2_001L))
+        assertTrue(r.isNotYetValid(999L))
+    }
+
+    @Test
     fun `探测无法握手的端口返回 null`() {
         // 拿到一个刚关闭的本地端口：连接被拒 → 探测失败返回 null（不抛异常）
         val port = java.net.ServerSocket(0).use { it.localPort }

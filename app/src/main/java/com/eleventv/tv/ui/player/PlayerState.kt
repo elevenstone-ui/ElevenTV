@@ -69,6 +69,7 @@ enum class OsdAction(@StringRes val labelRes: Int) {
     Forward10(R.string.osd_forward10),
     Audio(R.string.osd_audio),
     Subtitle(R.string.osd_subtitle),
+    Speed(R.string.osd_speed),
     Decoder(R.string.osd_decoder),
     Episodes(R.string.osd_episodes),
     Info(R.string.osd_info),
@@ -253,8 +254,18 @@ class PlayerState(
             null -> "—"
         }
 
-    /** 当前播放倍速（基本恒为 1.0，保留字段供后续加倍速功能） */
+    /** 当前播放倍速（来自播放器的实际值，状态面板实时显示） */
     var statusSpeed by mutableStateOf(1f)
+        private set
+
+    /**
+     * 本次播放器会话选定的倍速（跨集、切解码器重建播放器后继续生效）。
+     * 不写回设置：倍速是「这一部/这一场」的临时偏好，退出播放器即恢复 1×。
+     */
+    private var playbackSpeed = 1f
+
+    /** 轨道类面板的标题：音轨/字幕共用「轨道」，倍速面板显示「播放倍速」 */
+    var panelTitleRes by mutableStateOf(R.string.player_tracks)
         private set
 
     // 解码方式（自动/硬件解码/软件解码）直接用 state.decoder 即可——
@@ -363,6 +374,7 @@ class PlayerState(
             add(OsdAction.Episodes)
         }
         add(OsdAction.Subtitle)
+        add(OsdAction.Speed)
         add(OsdAction.Decoder)
         add(OsdAction.Info)
     }
@@ -794,6 +806,7 @@ class PlayerState(
             OsdAction.Forward10 -> seekBy(SEEK_STEP)
             OsdAction.Audio -> openPanel(OsdMode.Tracks, buildAudioOptions())
             OsdAction.Subtitle -> openPanel(OsdMode.Tracks, buildSubtitleOptions())
+            OsdAction.Speed -> openPanel(OsdMode.Tracks, buildSpeedOptions(), R.string.osd_speed)
             OsdAction.Decoder -> {
                 val next = when (decoder) {
                     Decoder.Auto -> Decoder.Hardware
@@ -809,7 +822,12 @@ class PlayerState(
         armAutoHide()
     }
 
-    private fun openPanel(mode: OsdMode, items: List<PanelOption>) {
+    private fun openPanel(
+        mode: OsdMode,
+        items: List<PanelOption>,
+        @StringRes titleRes: Int = R.string.player_tracks,
+    ) {
+        panelTitleRes = titleRes
         options = items
         selected = items.indexOfFirst { it.selected }.coerceAtLeast(0)
         osd = mode
@@ -1075,6 +1093,24 @@ class PlayerState(
             ) { }
         }
         return result
+    }
+
+    private fun buildSpeedOptions(): List<PanelOption> =
+        SPEED_STEPS.map { speed ->
+            PanelOption(
+                label = speedLabel(speed),
+                detail = if (speed == 1f) context.getString(R.string.player_speed_normal) else null,
+                selected = kotlin.math.abs(playbackSpeed - speed) < 0.001f,
+                onPick = { chooseSpeed(speed) },
+            )
+        }
+
+    private fun chooseSpeed(speed: Float) {
+        playbackSpeed = speed
+        player.setPlaybackSpeed(speed)
+        statusSpeed = speed
+        closePanel()
+        showToast(context.getString(R.string.player_speed_toast_fmt, speedLabel(speed)))
     }
 
     private fun buildEpisodeOptions(): List<PanelOption> =
@@ -1345,7 +1381,11 @@ class PlayerState(
         statusVideoBitrate = 0
         statusAudioDesc = null
         statusHdr = null
-        statusSpeed = player.playbackParameters.speed
+        // 切解码器 / 跨协议换集会重建播放器，新实例默认 1×；重建后要把本次会话选定倍速补回去
+        if (player.playbackParameters.speed != playbackSpeed) {
+            player.setPlaybackSpeed(playbackSpeed)
+        }
+        statusSpeed = playbackSpeed
         statusFrameRate = null
         SmbIoStats.reset(active = srv.protocol == StorageProtocol.SMB)
         NfsIoStats.reset(active = srv.protocol == StorageProtocol.NFS)
@@ -1930,6 +1970,19 @@ class PlayerState(
             KeyEvent.KEYCODE_MEDIA_REWIND,
         )
     }
+}
+
+/** 倍速面板档位。0.75× 方便补长片/慢节奏；2× 封顶，再快音频变调、字幕也难跟上 */
+private val SPEED_STEPS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
+/** 倍速标签：整数不补小数（1×），其余去掉末尾 0（0.75× / 1.5×） */
+private fun speedLabel(speed: Float): String {
+    val text = if (speed == speed.toInt().toFloat()) {
+        speed.toInt().toString()
+    } else {
+        String.format(Locale.ROOT, "%.2f", speed).trimEnd('0').trimEnd('.')
+    }
+    return "$text×"
 }
 
 /**

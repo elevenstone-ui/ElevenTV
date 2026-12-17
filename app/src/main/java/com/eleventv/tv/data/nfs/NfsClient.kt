@@ -142,7 +142,7 @@ class NfsClient private constructor(
                 }
             }
         }
-        val fileFh = fh!!
+        val fileFh: ByteArray = fh
         cacheFh(childKey(parentPath, name), fileFh)
 
         // 截断旧内容：不做这一步，新 NFO 比旧 NFO 短时尾部会残留旧字节
@@ -288,6 +288,12 @@ class NfsClient private constructor(
                 gotEntries = true
                 if (name.isEmpty() || name == "." || name == "..") continue
                 if (isUnsafeName(name)) continue
+                // READDIRPLUS 已经随条目给了子句柄：直接缓存。
+                // 旧逻辑只在 attr 为空时才用 childFh，正常带属性时把它丢掉了，
+                // 后面读文件/进子目录还得再从父目录逐级 LOOKUP。
+                if (childFh != null && childFh.isNotEmpty()) {
+                    cacheFh(childKey(path, name), childFh)
+                }
                 val kind = statEntry(dirFh, path, name, attr, childFh) ?: continue
                 out += toRemoteEntry(name, kind)
                 total++
@@ -506,13 +512,21 @@ class NfsClient private constructor(
             readPostOpAttr(r) // file_attributes
             val count = r.u32()
             eof = r.bool()
-            val data = r.opaque(maxOf(want, readMax) + 16)
-            if (count < 0 || count > data.size || count > want) {
-                throw badReply("READ count=$count want=$want data=${data.size}")
+            if (count < 0 || count > want) {
+                throw badReply("READ count=$count want=$want")
             }
             val n = minOf(count, length - filled)
+            // 响应数据直接落进目标数组，不再先 opaque() 拷一份临时 ByteArray
+            val dataLen = r.opaqueInto(
+                dst = target,
+                dstOffset = targetOffset + filled,
+                copyBytes = n,
+                maxBytes = maxOf(want, readMax) + 16,
+            )
+            if (count > dataLen) {
+                throw badReply("READ count=$count data=$dataLen")
+            }
             if (n <= 0) break
-            System.arraycopy(data, 0, target, targetOffset + filled, n)
             filled += n
             if (count == 0) break
         }

@@ -61,4 +61,55 @@ object ImageCache {
                     .build()
             }
             .build()
+
+    /** 磁盘缓存目录（`context.cacheDir/image_cache`） */
+    fun diskDir(context: Context): File = File(context.cacheDir, DIR_NAME)
+
+    /**
+     * 磁盘缓存当前占用。
+     *
+     * 优先用 Coil 的 `diskCache.size`：它按 journal 里的有效条目统计，不把 journal 自身
+     * （几十到几百 KB）算进占用，清理后能如实归零；拿不到 loader 时才退回递归删目录统计。
+     */
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    fun diskUsageBytes(context: Context): Long {
+        val loader = runCatching { coil.Coil.imageLoader(context) }.getOrNull()
+        val size = runCatching { loader?.diskCache?.size }.getOrNull()
+        return size ?: dirBytes(diskDir(context))
+    }
+
+    /** 纯文件遍历，拆出来方便单测用临时目录验证（不依赖 Android Context） */
+    internal fun dirBytes(dir: File): Long {
+        if (!dir.exists()) return 0L
+        return dir.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    /** 字节数转可读文本（1024 进制；设置页显示缓存占用用） */
+    fun formatBytes(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        return when {
+            safe >= 1024L * 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f GB", safe / (1024.0 * 1024 * 1024))
+            safe >= 1024L * 1024 -> String.format(java.util.Locale.US, "%.1f MB", safe / (1024.0 * 1024))
+            safe >= 1024L -> String.format(java.util.Locale.US, "%.1f KB", safe / 1024.0)
+            else -> "$safe B"
+        }
+    }
+
+    /**
+     * 清空图片缓存（内存 + 磁盘）。
+     *
+     * 走 Coil 自己的 `clear()` 而不是直接删目录：磁盘缓存有 journal，
+     * 绕过它删文件会让后续读写对不上账。只有在拿不到 loader（测试/异常）时才退回删目录。
+     */
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    fun clear(context: Context) {
+        val loader = runCatching { coil.Coil.imageLoader(context) }.getOrNull()
+        runCatching { loader?.memoryCache?.clear() }
+        val disk = loader?.diskCache
+        if (disk != null) {
+            runCatching { disk.clear() }
+        } else {
+            runCatching { diskDir(context).deleteRecursively() }
+        }
+    }
 }

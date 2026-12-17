@@ -5,6 +5,7 @@ import com.eleventv.tv.data.model.StorageProtocol
 import com.eleventv.tv.data.model.TextId
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
@@ -98,6 +99,19 @@ class NfsClientTest {
         }
         assertTrue("应当先试过 READDIRPLUS", fake.readdirPlusCalls.get() > 0)
         assertTrue("应当退回 READDIR", fake.readdirCalls.get() > 0)
+    }
+
+    @Test
+    fun `READDIRPLUS 返回的子句柄直接缓存，读取文件不再额外 LOOKUP`() {
+        connect().use { c ->
+            val items = c.list("movies")
+            assertEquals(3, items.size)
+            val afterList = fake.lookupCalls.get()
+            assertArrayEquals("hello".toByteArray(), c.readSmall("movies/a.txt", 64))
+            assertEquals("a.txt 的句柄应来自 READDIRPLUS", afterList, fake.lookupCalls.get())
+            assertArrayEquals("cee".toByteArray(), c.readSmall("movies/c.txt", 64))
+            assertEquals("c.txt 的句柄应来自 READDIRPLUS", afterList, fake.lookupCalls.get())
+        }
     }
 
     @Test
@@ -243,6 +257,67 @@ class NfsClientTest {
         assertEquals(1300, r.u32())
         assertEquals(0, r.u32()) // 无附加组
     }
+
+    @Test
+    fun `XdrReader opaqueInto 直接写入目标缓冲并校验边界`() {
+        val w = XdrWriter()
+        w.u32(7)
+        w.opaque(byteArrayOf(1, 2, 3, 4, 5))
+        val bytes = w.raw()
+
+        val r = XdrReader(bytes)
+        assertEquals(7, r.u32())
+        val dst = ByteArray(8) { 9 }
+        val len = r.opaqueInto(dst, 1, copyBytes = 3, maxBytes = 16)
+        assertEquals(5, len)
+        assertEquals(0, r.remaining)
+        assertArrayEquals(byteArrayOf(9, 1, 2, 3, 9, 9, 9, 9), dst)
+
+        // copyBytes 超过字段长度、目标数组装不下，都必须拒绝而不是越界写
+        val overCopy = runCatching {
+            XdrReader(bytes).apply { u32() }.opaqueInto(dst, 0, copyBytes = 6, maxBytes = 16)
+        }.exceptionOrNull()
+        assertTrue(overCopy is NfsException)
+        val overflow = runCatching {
+            XdrReader(bytes).apply { u32() }.opaqueInto(ByteArray(2), 0, copyBytes = 3, maxBytes = 16)
+        }.exceptionOrNull()
+        assertTrue(overflow is NfsException)
+        val tooLong = runCatching {
+            XdrReader(bytes).apply { u32() }.opaqueInto(dst, 0, copyBytes = 1, maxBytes = 4)
+        }.exceptionOrNull()
+        assertTrue(tooLong is NfsException)
+    }
+
+    @Test
+    fun `RPC 记录读取兼容单分片与多分片并限制总长度`() {
+        fun frame(payload: ByteArray, last: Boolean): ByteArray {
+            val h = (if (last) 0x8000_0000.toInt() else 0) or payload.size
+            return byteArrayOf(
+                (h ushr 24).toByte(),
+                (h ushr 16).toByte(),
+                (h ushr 8).toByte(),
+                h.toByte(),
+            ) + payload
+        }
+        fun read(bytes: ByteArray, max: Int = 1024): ByteArray =
+            RpcConnection.readRecord(BufferedInputStream(ByteArrayInputStream(bytes)), max)
+
+        assertArrayEquals("hello".toByteArray(), read(frame("hello".toByteArray(), last = true)))
+        val two = frame("abc".toByteArray(), last = false) + frame("defg".toByteArray(), last = true)
+        assertArrayEquals("abcdefg".toByteArray(), read(two))
+
+        val tooBig = runCatching { read(frame(ByteArray(10), last = true), max = 4) }.exceptionOrNull()
+        assertTrue(tooBig is NfsException)
+        assertEquals(
+            TextId.NFS_BAD_REPLY,
+            ((tooBig as NfsException).text as com.eleventv.tv.data.model.AppText.Of).id,
+        )
+        // 多分片累加超限同样拦截，避免恶意分片绕过单条长度检查
+        val multiTooBig = runCatching {
+            read(frame(ByteArray(4), last = false) + frame(ByteArray(4), last = true), max = 6)
+        }.exceptionOrNull()
+        assertTrue(multiTooBig is NfsException)
+    }
 }
 
 /**
@@ -269,6 +344,7 @@ private class FakeNfsServer : Closeable {
     var mntStatus: Int = 0
     val readdirPlusCalls = AtomicInteger(0)
     val readdirCalls = AtomicInteger(0)
+    val lookupCalls = AtomicInteger(0)
     val lastUid = AtomicInteger(-1)
     val lastGid = AtomicInteger(-1)
 
@@ -457,6 +533,7 @@ private class FakeNfsServer : Closeable {
             }.raw()
         }
         NfsConst.PROC_LOOKUP -> {
+            lookupCalls.incrementAndGet()
             val dirFh = bytesToPath(a.opaque(128))
             val name = a.string()
             val dir = resolveFh(dirFh)
