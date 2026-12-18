@@ -684,6 +684,10 @@ class BackupManager internal constructor(
          *
          * 不含 live_probe.wal：它是 LiveProbeService 探测期间的增量日志（运行时文件），
          * 正常结束就会合并进 live_probe.json 并删除；崩溃残留由下次启动重放后清理。
+         *
+         * 不含 iptv_index.json 与 iptv/：它们是 IptvService 运行期的分源缓存（2.2.36 / M1）；
+         * 导出备份前由 exportLegacySnapshot 把全部源合并写回受管的 iptv_cache.json，
+         * 恢复时再把该整表迁回分源布局——备份格式与旧版本兼容性都不变。
          */
         private val DATA_FILES = listOf(
             "servers.json",

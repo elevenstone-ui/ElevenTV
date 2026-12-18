@@ -45,6 +45,9 @@ class JsonStore(
     private val openRead: (File) -> String = { it.readText() },
 ) {
 
+    /** 数据文件路径（内部用：IptvService 从旧整表文件推目录、指纹与导出快照） */
+    internal val path: File get() = file
+
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true

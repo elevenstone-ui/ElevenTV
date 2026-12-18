@@ -148,10 +148,13 @@ class LocalRepository(
     private val _epgResult = MutableStateFlow(EpgResult())
 
     /**
-     * 直播源抓取服务。缓存文件 [iptvCacheStore] 按源 URL 存「M3U 原文 + ETag/Last-Modified」，
-     * 抓取走 [Http.getWithMeta]（带条件请求），服务端没变就 304 复用缓存文本。
+     * 直播源抓取服务。缓存按源分文件存（2.2.36 / M1：`iptv/<sha256(url)>.json` + 小索引
+     * `iptv_index.json`，刷新单源只写它自己那份），抓取走 [Http.getWithMeta]（带条件请求），
+     * 服务端没变就 304 复用缓存文本。[iptvCacheStore] 是旧整表 `iptv_cache.json`：
+     * 首次加载/恢复时迁移来源，导出备份前由 [IptvService.exportLegacySnapshot] 写回最新快照，
+     * 让备份包继续只含旧文件名、旧版本也能恢复。
      */
-    private val iptvService = IptvService(iptvCacheStore) { url, headers ->
+    private val iptvService = IptvService(iptvCacheStore, dir) { url, headers ->
         Http.getWithMeta(url, headers)
     }
 
@@ -1864,6 +1867,9 @@ class LocalRepository(
         // 直接打包会导出一份"旧"数据。用 updateSettings 的 transform 只刷新 settings 不够，
         // 这里显式 flush 关键文件（实现见下方 flushForBackup）。
         flushForBackup()
+        // 直播源缓存平时按源分文件存（iptv/ + 索引，不进备份白名单）：导出前合并成一份
+        // 最新整表写回 iptv_cache.json，备份包仍只含旧文件名，恢复链路对新旧版本都通。
+        runCatching { iptvService.exportLegacySnapshot() }
         backupManager.export(stamp)
     }
 
@@ -1874,8 +1880,9 @@ class LocalRepository(
      * 不重载的话界面看到的仍是旧库，直到用户重启应用。
      *
      * init() 重读 6 个 StateFlow，但备份还含两个非 StateFlow 的文件：
-     * - iptv_cache.json：IptvService 有进程内整表缓存与解析缓存，恢复后要显式失效，
-     *   否则下一次刷新会继续用恢复前的整表并把恢复回来的内容覆盖掉；
+     * - iptv_cache.json：IptvService 有进程内索引/解析缓存，且运行期数据在分源文件里；
+     *   恢复后要显式失效，让下一次访问按恢复回来的旧整表重新装填分源文件（并清掉
+     *   恢复前残留的旧源），否则会继续用恢复前的缓存；
      * - live_probe.json：LiveProbeService 有进程内 memo + 内存 _liveProbe，
      *   不失效的话直播页仍按恢复前那份探测结果跑失效台逻辑。这里显式清掉
      *   （连 live_probe.wal 增量日志一起清，避免恢复前的旧日志重放回来顶掉恢复值）。
