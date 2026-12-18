@@ -21,12 +21,23 @@ fun AppText.resolve(): String = resolveWith(LocalResources.current)
 fun AppText.resolveWith(res: Resources): String = when (this) {
     is AppText.Of -> when (val ref = id.resRef()) {
         is ResRef.Str -> res.getString(ref.id, *args.unwrapAll(res))
-        // 数量文案被当成普通文案用了：按 1 取，至少不崩
-        is ResRef.Plurals -> res.getQuantityString(ref.id, 1, *args.unwrapAll(res))
+        // 数量文案被当成普通文案用了：按 1 取，至少不崩。
+        // 复数格式串里通常用 %1$d 承载数量（「%1$d 个目录读取失败」），调用方没传参数时
+        // 要把 1 补成格式参数，否则 getQuantityString 无参格式化会抛
+        // MissingFormatArgumentException。
+        is ResRef.Plurals -> {
+            val fmt = args.unwrapAll(res)
+            res.getQuantityString(ref.id, 1, *(if (fmt.isEmpty()) arrayOf<Any>(1) else fmt))
+        }
     }
 
     is AppText.Count -> when (val ref = id.resRef()) {
-        is ResRef.Plurals -> res.getQuantityString(ref.id, count, *args.unwrapAll(res))
+        // 数量文案：count 既决定英文 one / other，也对应格式串里的 %1$d，
+        // 必须作为第一个格式参数传进去（2.2.30 真机崩溃：扫描有失败目录后，
+        // 打开「设置 → 媒体库」渲染 SCAN_DONE_FAILED_DIRS 直接抛
+        // MissingFormatArgumentException: Format specifier '%1$d'）。
+        // 其余 args 依次对应 %2$…。
+        is ResRef.Plurals -> res.getQuantityString(ref.id, count, count, *args.unwrapAll(res))
         // 普通 string 被当成数量文案用了：退回 getString，不让界面因为一条文案
         // 的类型写错而崩掉
         is ResRef.Str -> res.getString(ref.id, *args.unwrapAll(res))
