@@ -619,6 +619,8 @@
     <string name="player_exit">退出</string>
     <string name="player_decoder_fmt">解码：%1$s</string>
     <string name="player_osd_hint">上下选择 · OK 确认 · 返回上一级</string>
+    <string name="player_ended">已播放完毕</string>
+    <string name="player_ended_hint">按 OK 重播 · 返回键退出</string>
     <string name="player_status_title">状态</string>
     <string name="player_status_close">返回关闭</string>
     <string name="player_status_resolution">分辨率</string>

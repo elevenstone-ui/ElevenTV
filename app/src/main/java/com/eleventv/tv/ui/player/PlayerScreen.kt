@@ -154,6 +154,31 @@ fun PlayerScreen(state: PlayerState, modifier: Modifier = Modifier) {
             )
         }
 
+        // 最后一集（或单片）播完后的常驻提示：OSD 自动收起、画面停在黑屏时仍能说明状态
+        if (state.ended) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .background(C.Scrim, RoundedCornerShape(12.dp))
+                    .padding(horizontal = D.X2l, vertical = D.Lg),
+            ) {
+                TvText(
+                    text = stringResource(R.string.player_ended),
+                    style = T.Title1,
+                    color = C.Text1,
+                    maxLines = 1,
+                )
+                VSpace(D.Sm)
+                TvText(
+                    text = stringResource(R.string.player_ended_hint),
+                    style = T.Caption,
+                    color = C.Text3,
+                    maxLines = 1,
+                )
+            }
+        }
+
         state.toast?.let { text ->
             Box(
                 modifier = Modifier

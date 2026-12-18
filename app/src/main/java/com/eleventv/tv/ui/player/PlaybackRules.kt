@@ -66,4 +66,27 @@ object PlaybackRules {
         alreadyRestored: Boolean,
         audioTrackCount: Int,
     ): Boolean = !alreadyRestored && !rememberedLabel.isNullOrEmpty() && audioTrackCount > 0
+
+    /** 自然播完后的去向，由 [afterEnded] 判定。 */
+    enum class EndAction {
+        /** 自动连播下一集 */
+        PlayNext,
+
+        /** 最后一集（或单片）播完：界面显示「已播放完毕」 */
+        Finished,
+
+        /** 还有下一集但关了自动连播：只回到主 OSD */
+        Stay,
+    }
+
+    /**
+     * `STATE_ENDED` 分支的唯一判定：
+     * 没有下一集 = 最后一集播完，无论自动连播开关如何都显示「已播放完毕」；
+     * 还有下一集才按开关决定自动连播，或停在 OSD 等用户操作。
+     */
+    fun afterEnded(hasNext: Boolean, autoNext: Boolean): EndAction = when {
+        !hasNext -> EndAction.Finished
+        autoNext -> EndAction.PlayNext
+        else -> EndAction.Stay
+    }
 }

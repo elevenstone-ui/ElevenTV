@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -80,7 +81,10 @@ fun PosterCard(
     focusModifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(D.RadiusPoster)
-    Column(modifier = modifier.width(D.PosterW)) {
+    // LazyVerticalGrid 用 Constraints.fixedWidth(格宽) 量每一项，普通 width() 会被强制拉成
+    // 格宽（960dp 屏 6 列时 133dp）：海报固定 120dp 没变，而 fillMaxWidth 的进度条却撑满
+    // 整格，视觉上向右多出一截＝进度条偏移。requiredWidth 不吃父约束，整张卡严格 120dp。
+    Column(modifier = modifier.requiredWidth(D.PosterW)) {
         Box(
             modifier = Modifier
                 .size(D.PosterW, D.PosterH)

@@ -131,4 +131,45 @@ class PlaybackRulesTest {
         assertFalse(PlaybackRules.shouldRestoreAudio(null, alreadyRestored = false, audioTrackCount = 2))
         assertFalse(PlaybackRules.shouldRestoreAudio("", alreadyRestored = false, audioTrackCount = 2))
     }
+
+    // ---------------- afterEnded ----------------
+
+    @Test
+    fun `最后一集播完显示已播放完毕，不受自动连播开关影响`() {
+        assertEquals(
+            PlaybackRules.EndAction.Finished,
+            PlaybackRules.afterEnded(hasNext = false, autoNext = true),
+        )
+        assertEquals(
+            PlaybackRules.EndAction.Finished,
+            PlaybackRules.afterEnded(hasNext = false, autoNext = false),
+        )
+    }
+
+    @Test
+    fun `还有下一集时开自动连播就播下一集`() {
+        assertEquals(
+            PlaybackRules.EndAction.PlayNext,
+            PlaybackRules.afterEnded(hasNext = true, autoNext = true),
+        )
+    }
+
+    @Test
+    fun `还有下一集但关了自动连播只停在主 OSD`() {
+        assertEquals(
+            PlaybackRules.EndAction.Stay,
+            PlaybackRules.afterEnded(hasNext = true, autoNext = false),
+        )
+    }
+
+    @Test
+    fun `选集列表最后一项判为最后一集`() {
+        val files = listOf(ep("e1", 1, 1), ep("e2", 1, 2))
+        val last = files.last()
+        val hasNext = PlaybackRules.nextEpisode(files, last.id) != null
+        assertEquals(
+            PlaybackRules.EndAction.Finished,
+            PlaybackRules.afterEnded(hasNext = hasNext, autoNext = true),
+        )
+    }
 }

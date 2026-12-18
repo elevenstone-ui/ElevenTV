@@ -187,6 +187,13 @@ class PlayerState(
     var toast by mutableStateOf<String?>(null)
         private set
 
+    /**
+     * 剧集最后一集（或单片影片）已播完，界面显示常驻「已播放完毕」。
+     * 重播、拖动、切集/重试时复位；还有下一集但用户关了自动连播时不置位。
+     */
+    var ended by mutableStateOf(false)
+        private set
+
     /** 打开面板时快照的选项；面板关闭即清空 */
     var options by mutableStateOf<List<PanelOption>>(emptyList())
         private set
@@ -421,6 +428,7 @@ class PlayerState(
 
     fun togglePlayPause() {
         if (player.playbackState == Player.STATE_ENDED) {
+            ended = false
             player.seekTo(0)
             player.play()
             // ENDED 时 ticker 被摘掉，而重播不走 start()；不在这里挂回来，
@@ -434,6 +442,8 @@ class PlayerState(
     }
 
     fun seekBy(deltaMs: Long) {
+        // 播完后回拖/前进会离开结尾状态，常驻提示同步撤掉
+        if (ended) ended = false
         val duration = if (durationMs > 0) {
             durationMs
         } else {
@@ -1349,6 +1359,7 @@ class PlayerState(
         }
         // 每次换片 / 重试 / 切解码器都作废旧代际，让排队中的自动重试自动失效
         playGeneration++
+        ended = false
         error = null
         errorIsDecode = false
         errorSelected = 0
@@ -1771,6 +1782,7 @@ class PlayerState(
 
     override fun onPlaybackStateChanged(playbackState: Int) {
         if (playbackState == Player.STATE_READY) {
+            ended = false
             durationMs = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
             // 真正播起来了：把「自动重试」的机会还回去，下次断流还能再救一次
             autoRetried = false
@@ -1784,9 +1796,15 @@ class PlayerState(
         if (playbackState == Player.STATE_ENDED) {
             saveProgress()
             val next = nextEpisode()
-            if (settings.autoNextEpisode && next != null) {
+            val action = PlaybackRules.afterEnded(
+                hasNext = next != null,
+                autoNext = settings.autoNextEpisode,
+            )
+            if (action == PlaybackRules.EndAction.PlayNext && next != null) {
                 playFile(next)
             } else {
+                // 最后一集（或单片）播完亮「已播放完毕」；还有下一集但关了自动连播不亮
+                ended = action == PlaybackRules.EndAction.Finished
                 osd = OsdMode.Main
                 selected = 0
                 armAutoHide()

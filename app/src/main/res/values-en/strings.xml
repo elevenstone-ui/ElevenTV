@@ -619,6 +619,8 @@
     <string name="player_exit">Exit</string>
     <string name="player_decoder_fmt">Decoder: %1$s</string>
     <string name="player_osd_hint">Up / down to choose · OK · Back one level</string>
+    <string name="player_ended">Playback finished</string>
+    <string name="player_ended_hint">Press OK to replay · Back to exit</string>
     <string name="player_status_title">Status</string>
     <string name="player_status_close">Back to close</string>
     <string name="player_status_resolution">Resolution</string>
