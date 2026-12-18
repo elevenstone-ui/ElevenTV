@@ -679,7 +679,12 @@ class BackupManager internal constructor(
         private val ITEM_REGEX =
             Regex("\\{\"name\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"size\"\\s*:\\s*(\\d+)\\s*,\\s*\"sha256\"\\s*:\\s*\"([0-9a-f]+)\"\\}")
 
-        /** 受管数据文件——与 LocalRepository 的 store 一一对应，不含 subs/ 字幕目录 */
+        /**
+         * 受管数据文件——与 LocalRepository 的 store 一一对应，不含 subs/ 字幕目录。
+         *
+         * 不含 live_probe.wal：它是 LiveProbeService 探测期间的增量日志（运行时文件），
+         * 正常结束就会合并进 live_probe.json 并删除；崩溃残留由下次启动重放后清理。
+         */
         private val DATA_FILES = listOf(
             "servers.json",
             "settings.json",

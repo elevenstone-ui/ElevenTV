@@ -173,6 +173,9 @@ class LocalRepository(
     private val liveProbeService = LiveProbeService(
         store = liveProbeStore,
         probe = { url -> LiveProbe.isAlive(url) },
+        // 2.2.34（S4）：探测期间只追加 live_probe.wal，结束时合并回 live_probe.json 并清空。
+        // 运行时文件，不进备份清单；异常退出后由 cached() 重放，恢复备份时随 invalidate 清掉。
+        walFile = File(dir, "live_probe.wal"),
     )
 
     /** 当前在跑的探测 Job；重开页面/切栏目时先取消旧的，保证同一时刻只有一批在探 */
@@ -1874,7 +1877,8 @@ class LocalRepository(
      * - iptv_cache.json：IptvService 有进程内整表缓存与解析缓存，恢复后要显式失效，
      *   否则下一次刷新会继续用恢复前的整表并把恢复回来的内容覆盖掉；
      * - live_probe.json：LiveProbeService 有进程内 memo + 内存 _liveProbe，
-     *   不失效的话直播页仍按恢复前那份探测结果跑失效台逻辑。这里显式清掉。
+     *   不失效的话直播页仍按恢复前那份探测结果跑失效台逻辑。这里显式清掉
+     *   （连 live_probe.wal 增量日志一起清，避免恢复前的旧日志重放回来顶掉恢复值）。
      */
     override suspend fun restoreBackup(name: String) = withContext(Dispatchers.IO) {
         val result = backupManager.restore(name)
