@@ -154,14 +154,16 @@ fun PlayerScreen(state: PlayerState, modifier: Modifier = Modifier) {
             )
         }
 
-        // 最后一集（或单片）播完后的常驻提示：OSD 自动收起、画面停在黑屏时仍能说明状态；
-        // 焦点态（OSD 显示）下第二行提示跟着焦点按钮走——OK 执行当前动作，返回只收起 OSD
+        // 最后一集（或单片）播完后的常驻卡片：标题 + 操作提示 + 「重播 / 返回」两个按钮。
+        // 按钮不走 Compose 焦点：OSD 收起时由 PlayerState 用左右键切 endedChoice、OK 激活；
+        // OSD 显示（焦点态）时按钮不高亮，第二行提示跟着 OSD 焦点按钮走
         if (state.ended) {
             val hint = PlaybackRules.endedHint(state.osd, state.osdActions.getOrNull(state.selected))
             val hintText = when (hint) {
                 is PlaybackRules.EndedHint.Plain -> stringResource(hint.res)
                 is PlaybackRules.EndedHint.Action -> stringResource(hint.res, stringResource(hint.actionRes))
             }
+            val buttonsFocused = state.osd == OsdMode.Hidden
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
@@ -182,6 +184,26 @@ fun PlayerScreen(state: PlayerState, modifier: Modifier = Modifier) {
                     color = C.Text3,
                     maxLines = 1,
                 )
+                VSpace(D.Lg)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(D.Lg),
+                ) {
+                    TvButton(
+                        onClick = { state.togglePlayPause() },
+                        label = stringResource(R.string.player_ended_replay),
+                        icon = R.drawable.ic_replay,
+                        variant = TvButtonVariant.Primary,
+                        highlighted = buttonsFocused && state.endedChoice == EndedChoice.Replay,
+                    )
+                    TvButton(
+                        onClick = { state.exit() },
+                        label = stringResource(R.string.common_back),
+                        icon = R.drawable.ic_chevron_left,
+                        variant = TvButtonVariant.Ghost,
+                        highlighted = buttonsFocused && state.endedChoice == EndedChoice.Back,
+                    )
+                }
             }
         }
 

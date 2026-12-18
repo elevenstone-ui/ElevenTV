@@ -177,11 +177,18 @@ class PlaybackRulesTest {
     // ---------------- endedHint ----------------
 
     @Test
-    fun `OSD 收起时提示按 OK 重播 返回键退出`() {
+    fun `OSD 收起时提示左右选择 确认 返回键退出`() {
         assertEquals(
             PlaybackRules.EndedHint.Plain(R.string.player_ended_hint),
             PlaybackRules.endedHint(OsdMode.Hidden, OsdAction.PlayPause),
         )
+    }
+
+    @Test
+    fun `播完界面左右键在重播与返回之间移动`() {
+        // 左键落到「重播」，右键落到「返回」；只有两个按钮，到头停住不绕回
+        assertEquals(EndedChoice.Replay, PlaybackRules.moveEndedChoice(-1))
+        assertEquals(EndedChoice.Back, PlaybackRules.moveEndedChoice(1))
     }
 
     @Test

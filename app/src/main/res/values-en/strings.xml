@@ -620,7 +620,8 @@
     <string name="player_decoder_fmt">Decoder: %1$s</string>
     <string name="player_osd_hint">Up / down to choose · OK · Back one level</string>
     <string name="player_ended">Playback finished</string>
-    <string name="player_ended_hint">Press OK to replay · Back to exit</string>
+    <string name="player_ended_hint">Left/right to choose · OK to confirm · Back to exit</string>
+    <string name="player_ended_replay">Replay</string>
     <string name="player_ended_hint_osd_fmt">Press OK to %1$s · Back to hide OSD</string>
     <string name="player_ended_hint_osd_seek">Left/right to seek · Back to hide OSD</string>
     <string name="player_ended_hint_osd_info">Press OK to go back · Back to hide OSD</string>

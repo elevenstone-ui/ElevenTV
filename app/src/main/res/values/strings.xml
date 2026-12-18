@@ -620,7 +620,8 @@
     <string name="player_decoder_fmt">解码：%1$s</string>
     <string name="player_osd_hint">上下选择 · OK 确认 · 返回上一级</string>
     <string name="player_ended">已播放完毕</string>
-    <string name="player_ended_hint">按 OK 重播 · 返回键退出</string>
+    <string name="player_ended_hint">左右选择 · OK 确认 · 返回键退出</string>
+    <string name="player_ended_replay">重播</string>
     <string name="player_ended_hint_osd_fmt">按 OK %1$s · 返回键收起 OSD</string>
     <string name="player_ended_hint_osd_seek">左右调整进度 · 返回键收起 OSD</string>
     <string name="player_ended_hint_osd_info">按 OK 返回 · 返回键收起 OSD</string>

@@ -103,7 +103,7 @@ object PlaybackRules {
 
     /**
      * 播完提示第二行随 OSD / 焦点变化：
-     * - OSD 收起：只有 OK 重播、返回退出两个键可用；
+     * - OSD 收起：焦点在「重播 / 返回」两个按钮上，左右切换、OK 确认，返回键直接退出；
      * - 主 OSD（焦点态）：OK 执行当前高亮的按钮，返回键只收起 OSD——文案跟着焦点按钮走，
      *   否则写着「按 OK 重播」而焦点其实停在「字幕」上会误导；
      * - 进度条 / 音轨面板 / 状态面板：各自的操作提示，复用面板原有的 [R.string.player_osd_hint]。
@@ -132,4 +132,8 @@ object PlaybackRules {
         OsdAction.Episodes -> R.string.player_ended_act_episodes
         OsdAction.Info -> R.string.player_ended_act_info
     }
+
+    /** 播完界面（OSD 收起）左右键移动选中按钮：左到「重播」、右到「返回」，到头停住 */
+    fun moveEndedChoice(dir: Int): EndedChoice =
+        if (dir > 0) EndedChoice.Back else EndedChoice.Replay
 }

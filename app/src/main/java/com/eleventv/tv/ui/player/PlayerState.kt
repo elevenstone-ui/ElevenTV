@@ -75,6 +75,9 @@ enum class OsdAction(@StringRes val labelRes: Int) {
     Info(R.string.osd_info),
 }
 
+/** 播完界面「已播放完毕」下面的两个按钮；只在 OSD 收起时由左右键切换、OK 确认。 */
+enum class EndedChoice { Replay, Back }
+
 /** 面板里的一行。`apply` 由构建时捕获，选中即执行。 */
 data class PanelOption(
     val label: String,
@@ -192,6 +195,10 @@ class PlayerState(
      * 重播、拖动、切集/重试时复位；还有下一集但用户关了自动连播时不置位。
      */
     var ended by mutableStateOf(false)
+        private set
+
+    /** 播完界面当前高亮的按钮（默认重播）；播完时复位 */
+    var endedChoice by mutableStateOf(EndedChoice.Replay)
         private set
 
     /** 打开面板时快照的选项；面板关闭即清空 */
@@ -674,8 +681,18 @@ class PlayerState(
 
     private fun onCenter(): Boolean = when (osd) {
         OsdMode.Hidden -> {
-            togglePlayPause()
-            showOsd(OsdMode.Main)
+            if (ended) {
+                // 播完界面：OK 激活当前高亮的按钮（重播 / 返回）
+                if (endedChoice == EndedChoice.Back) {
+                    exit()
+                } else {
+                    togglePlayPause()
+                    showOsd(OsdMode.Main)
+                }
+            } else {
+                togglePlayPause()
+                showOsd(OsdMode.Main)
+            }
             true
         }
 
@@ -721,9 +738,15 @@ class PlayerState(
 
     private fun onHorizontal(dir: Int, repeatCount: Int = 0): Boolean = when (osd) {
         OsdMode.Hidden -> {
-            // 节流掉的重复事件仍然返回 true（已消费），否则会漏给系统变成焦点搜索
-            if (repeatSeekAllowed(repeatCount)) seekBy(dir * SEEK_STEP)
-            showOsd(OsdMode.Seek)
+            if (ended) {
+                // 播完界面：左右在「重播 / 返回」两个按钮间移动，不再直接 seek；
+                // 要拖进度按上/下唤出 OSD 再左右即可
+                endedChoice = PlaybackRules.moveEndedChoice(dir)
+            } else {
+                // 节流掉的重复事件仍然返回 true（已消费），否则会漏给系统变成焦点搜索
+                if (repeatSeekAllowed(repeatCount)) seekBy(dir * SEEK_STEP)
+                showOsd(OsdMode.Seek)
+            }
             true
         }
 
@@ -1805,6 +1828,7 @@ class PlayerState(
             } else {
                 // 最后一集（或单片）播完亮「已播放完毕」；还有下一集但关了自动连播不亮
                 ended = action == PlaybackRules.EndAction.Finished
+                if (ended) endedChoice = EndedChoice.Replay
                 osd = OsdMode.Main
                 selected = 0
                 armAutoHide()
