@@ -244,24 +244,23 @@ class Scanner(private val pool: SmbPool) {
                 }
             }
 
-            // 每个服务器按协议限并发：WebDAV 上限 3、起始 2 路（真机实测：5 路并发 PROPFIND
-            // 约 20 秒内把 NAS 的 TLS/Apache worker 打满，之后 10–40 秒整台不可达；
-            // 3 路以内可稳定扫描，仍保留失败降档与自适应恢复）。
+            // 每个服务器按协议限并发。WebDAV 固定 1 路串行（2.2.33 真机对照实测，
+            // 同一台群晖 NAS、同一份 332 部媒体库）：
+            //   1 路：扫描 55 秒，0 个目录失败 / 0 个 NFO 失败，NAS 全程 5006 正常响应；
+            //   上限 2（起始 1，成功 8 次后恢复到 2）：两轮分别 2 个 / 4 个目录失败、
+            //     4 / 5 个 NFO 失败，扫描期间 NAS 整机不可达窗口 20–40 秒；
+            //   上限 3 起始 2：更频繁的整机不可达与十余个目录失败（2.2.32 实测）。
+            // NAS 的 Apache/TLS 处理能力扛不住 2 路以上并发 PROPFIND，因此不再恢复并发；
+            // 仍走 AdaptiveLimiter，共享集合全部线程安全，语义与串行一致。
             // SMB 3 路（同一会话多路复用）；NFS 只有一条串行 RPC 连接，并发只会排队，
             // 保持 2 路让解析/落库与网络读叠一点即可。
-            // 2.2.32：固定 Semaphore 换成 AdaptiveLimiter，失败降档、连续成功再恢复；
-            // 共享集合仍全部线程安全，语义与串行一致。
             val concurrency = when (server.protocol) {
                 StorageProtocol.WEBDAV -> SCAN_CONCURRENCY_WEBDAV
                 StorageProtocol.NFS -> SCAN_CONCURRENCY_NFS
                 StorageProtocol.SMB -> SCAN_CONCURRENCY_SMB
             }
             val limiter: ScanLimiter = when (server.protocol) {
-                StorageProtocol.WEBDAV -> AdaptiveLimiter(
-                    maxPermits = SCAN_CONCURRENCY_WEBDAV,
-                    initialPermits = SCAN_CONCURRENCY_WEBDAV_INITIAL,
-                    minPermits = 1,
-                )
+                StorageProtocol.WEBDAV -> AdaptiveLimiter(SCAN_CONCURRENCY_WEBDAV)
                 StorageProtocol.SMB -> AdaptiveLimiter(SCAN_CONCURRENCY_SMB)
                 StorageProtocol.NFS -> AdaptiveLimiter(SCAN_CONCURRENCY_NFS)
             }
@@ -921,11 +920,13 @@ class Scanner(private val pool: SmbPool) {
         private const val HEX = "0123456789abcdef"
         private const val UNKNOWN_YEAR = 0
 
-        /** 扫描遍历的并发上限（P-02）：WebDAV / SMB 保守，避免把 NAS 打满 */
-        private const val SCAN_CONCURRENCY_WEBDAV = 3
-
-        /** WebDAV 起始并发（2.2.32）：先 2 路起步，成功多了再恢复到上限 3，避免一上来打满 NAS */
-        private const val SCAN_CONCURRENCY_WEBDAV_INITIAL = 2
+        /**
+         * 扫描遍历的并发上限（P-02）：WebDAV / SMB 保守，避免把 NAS 打满。
+         *
+         * WebDAV = 1（2.2.33 真机对照实测）：2 路（上限 2、起始 1）仍会让 NAS 整机不可达
+         * 20–40 秒并丢 2–4 个目录；1 路串行 55 秒完成、0 失败、NAS 全程正常。
+         */
+        private const val SCAN_CONCURRENCY_WEBDAV = 1
         private const val SCAN_CONCURRENCY_SMB = 3
         private const val SCAN_CONCURRENCY_NFS = 2
 
