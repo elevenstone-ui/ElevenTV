@@ -1,5 +1,6 @@
 package com.eleventv.tv.ui.player
 
+import com.eleventv.tv.R
 import com.eleventv.tv.data.model.MediaFile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -170,6 +171,77 @@ class PlaybackRulesTest {
         assertEquals(
             PlaybackRules.EndAction.Finished,
             PlaybackRules.afterEnded(hasNext = hasNext, autoNext = true),
+        )
+    }
+
+    // ---------------- endedHint ----------------
+
+    @Test
+    fun `OSD 收起时提示按 OK 重播 返回键退出`() {
+        assertEquals(
+            PlaybackRules.EndedHint.Plain(R.string.player_ended_hint),
+            PlaybackRules.endedHint(OsdMode.Hidden, OsdAction.PlayPause),
+        )
+    }
+
+    @Test
+    fun `主 OSD 默认焦点在播放时提示按 OK 重播 返回键收起 OSD`() {
+        assertEquals(
+            PlaybackRules.EndedHint.Action(
+                R.string.player_ended_hint_osd_fmt,
+                R.string.player_ended_act_replay,
+            ),
+            PlaybackRules.endedHint(OsdMode.Main, OsdAction.PlayPause),
+        )
+    }
+
+    @Test
+    fun `主 OSD 焦点移到其他按钮时提示跟着焦点动作变`() {
+        val expected = mapOf(
+            OsdAction.Back10 to R.string.player_ended_act_back10,
+            OsdAction.Forward10 to R.string.player_ended_act_forward10,
+            OsdAction.Audio to R.string.player_ended_act_audio,
+            OsdAction.Subtitle to R.string.player_ended_act_subtitle,
+            OsdAction.Speed to R.string.player_ended_act_speed,
+            OsdAction.Decoder to R.string.player_ended_act_decoder,
+            OsdAction.Episodes to R.string.player_ended_act_episodes,
+            OsdAction.Info to R.string.player_ended_act_info,
+        )
+        // 每个主 OSD 按钮都必须有对应动作短语，新增按钮忘了配会在这里红灯
+        assertEquals(OsdAction.entries.size, expected.size + 1)
+        for ((action, actRes) in expected) {
+            assertEquals(
+                PlaybackRules.EndedHint.Action(R.string.player_ended_hint_osd_fmt, actRes),
+                PlaybackRules.endedHint(OsdMode.Main, action),
+            )
+        }
+    }
+
+    @Test
+    fun `主 OSD 焦点为空时按默认重播提示`() {
+        assertEquals(
+            PlaybackRules.endedHint(OsdMode.Main, OsdAction.PlayPause),
+            PlaybackRules.endedHint(OsdMode.Main, null),
+        )
+    }
+
+    @Test
+    fun `进度条 面板 状态面板各有对应提示`() {
+        assertEquals(
+            PlaybackRules.EndedHint.Plain(R.string.player_ended_hint_osd_seek),
+            PlaybackRules.endedHint(OsdMode.Seek, OsdAction.PlayPause),
+        )
+        assertEquals(
+            PlaybackRules.EndedHint.Plain(R.string.player_osd_hint),
+            PlaybackRules.endedHint(OsdMode.Tracks, OsdAction.PlayPause),
+        )
+        assertEquals(
+            PlaybackRules.EndedHint.Plain(R.string.player_osd_hint),
+            PlaybackRules.endedHint(OsdMode.Episodes, OsdAction.PlayPause),
+        )
+        assertEquals(
+            PlaybackRules.EndedHint.Plain(R.string.player_ended_hint_osd_info),
+            PlaybackRules.endedHint(OsdMode.Info, OsdAction.PlayPause),
         )
     }
 }

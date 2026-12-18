@@ -154,8 +154,14 @@ fun PlayerScreen(state: PlayerState, modifier: Modifier = Modifier) {
             )
         }
 
-        // 最后一集（或单片）播完后的常驻提示：OSD 自动收起、画面停在黑屏时仍能说明状态
+        // 最后一集（或单片）播完后的常驻提示：OSD 自动收起、画面停在黑屏时仍能说明状态；
+        // 焦点态（OSD 显示）下第二行提示跟着焦点按钮走——OK 执行当前动作，返回只收起 OSD
         if (state.ended) {
+            val hint = PlaybackRules.endedHint(state.osd, state.osdActions.getOrNull(state.selected))
+            val hintText = when (hint) {
+                is PlaybackRules.EndedHint.Plain -> stringResource(hint.res)
+                is PlaybackRules.EndedHint.Action -> stringResource(hint.res, stringResource(hint.actionRes))
+            }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
@@ -171,7 +177,7 @@ fun PlayerScreen(state: PlayerState, modifier: Modifier = Modifier) {
                 )
                 VSpace(D.Sm)
                 TvText(
-                    text = stringResource(R.string.player_ended_hint),
+                    text = hintText,
                     style = T.Caption,
                     color = C.Text3,
                     maxLines = 1,

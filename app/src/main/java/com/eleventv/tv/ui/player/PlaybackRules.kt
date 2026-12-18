@@ -1,5 +1,7 @@
 package com.eleventv.tv.ui.player
 
+import androidx.annotation.StringRes
+import com.eleventv.tv.R
 import com.eleventv.tv.data.model.MediaFile
 
 /**
@@ -88,5 +90,46 @@ object PlaybackRules {
         !hasNext -> EndAction.Finished
         autoNext -> EndAction.PlayNext
         else -> EndAction.Stay
+    }
+
+    /** 播完提示第二行（操作提示）的文案形态，由 [endedHint] 给出。 */
+    sealed interface EndedHint {
+        /** 固定文案 */
+        data class Plain(@StringRes val res: Int) : EndedHint
+
+        /** 带当前焦点动作的格式文案：`按 OK %1$s · 返回键收起 OSD`，%1$s 取 [actionRes] */
+        data class Action(@StringRes val res: Int, @StringRes val actionRes: Int) : EndedHint
+    }
+
+    /**
+     * 播完提示第二行随 OSD / 焦点变化：
+     * - OSD 收起：只有 OK 重播、返回退出两个键可用；
+     * - 主 OSD（焦点态）：OK 执行当前高亮的按钮，返回键只收起 OSD——文案跟着焦点按钮走，
+     *   否则写着「按 OK 重播」而焦点其实停在「字幕」上会误导；
+     * - 进度条 / 音轨面板 / 状态面板：各自的操作提示，复用面板原有的 [R.string.player_osd_hint]。
+     */
+    fun endedHint(osd: OsdMode, focused: OsdAction?): EndedHint = when (osd) {
+        OsdMode.Hidden -> EndedHint.Plain(R.string.player_ended_hint)
+        OsdMode.Main -> EndedHint.Action(
+            res = R.string.player_ended_hint_osd_fmt,
+            actionRes = endedActionRes(focused ?: OsdAction.PlayPause),
+        )
+        OsdMode.Seek -> EndedHint.Plain(R.string.player_ended_hint_osd_seek)
+        OsdMode.Tracks, OsdMode.Episodes -> EndedHint.Plain(R.string.player_osd_hint)
+        OsdMode.Info -> EndedHint.Plain(R.string.player_ended_hint_osd_info)
+    }
+
+    /** 主 OSD 焦点按钮在播完提示里的动作短语 */
+    @StringRes
+    private fun endedActionRes(action: OsdAction): Int = when (action) {
+        OsdAction.PlayPause -> R.string.player_ended_act_replay
+        OsdAction.Back10 -> R.string.player_ended_act_back10
+        OsdAction.Forward10 -> R.string.player_ended_act_forward10
+        OsdAction.Audio -> R.string.player_ended_act_audio
+        OsdAction.Subtitle -> R.string.player_ended_act_subtitle
+        OsdAction.Speed -> R.string.player_ended_act_speed
+        OsdAction.Decoder -> R.string.player_ended_act_decoder
+        OsdAction.Episodes -> R.string.player_ended_act_episodes
+        OsdAction.Info -> R.string.player_ended_act_info
     }
 }
