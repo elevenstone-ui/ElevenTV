@@ -703,7 +703,7 @@ class LocalRepository(
 
     // ---------------- 扫描 ----------------
 
-    override suspend fun scan() {
+    override suspend fun scan(forceFull: Boolean) {
         if (!scanMutex.tryLock()) return
         try {
             val startedAt = System.currentTimeMillis()
@@ -732,10 +732,15 @@ class LocalRepository(
             // 按 id 建索引：下面每个新条目都要回查旧条目，线性扫整库是 O(F×P)
             val previousById = previous.associateBy { it.id }
 
-            // 增量扫描：读上一份目录指纹快照（命中指纹的目录本轮不再 list）
-            val oldSnapshot = runCatching {
-                scanSnapshotStore.read(scanSnapshotSerializer, ScanSnapshot())
-            }.getOrNull()
+            // 增量扫描：读上一份目录指纹快照（命中指纹的目录本轮不再 list）。
+            // forceFull（M4 全量重扫入口）时传 null 跳过增量，整库逐层实扫并重建快照。
+            val oldSnapshot = if (forceFull) {
+                null
+            } else {
+                runCatching {
+                    scanSnapshotStore.read(scanSnapshotSerializer, ScanSnapshot())
+                }.getOrNull()
+            }
             val onScanProgress: (com.eleventv.tv.data.scan.ScanProgress) -> Unit = { p ->
                 _scanJob.value = JobState(
                     status = JobStatus.Running,

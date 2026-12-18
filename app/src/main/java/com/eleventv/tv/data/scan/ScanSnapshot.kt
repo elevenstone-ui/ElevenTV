@@ -48,6 +48,22 @@ data class ScanSnapshot(
          * 读取失败的下一轮会重试。
          */
         val nfoFiles: List<SnapFile> = emptyList(),
+        /**
+         * 最近一次「整棵子树被完整校验」的时间（毫秒）；0 = 从未完整校验。
+         *
+         * 2.2.37 / M4：深层 TTL 回放只看这个时间（加上 [stableRounds]），不再向下 list。
+         * 目录本身被列出而子目录只是叶子安全回放时刷新为本轮时间；若子目录里还有
+         * 未完整校验的层级，则取子目录里最早的那个时间（最弱一环），绝不虚报。
+         */
+        val verifiedAt: Long = 0L,
+        /**
+         * 连续多少轮扫描该目录指纹与上一轮一致（M4）。
+         *
+         * 首次/指纹变化归零；每命中一轮 +1（封顶 [MAX_STABLE_ROUNDS]）。
+         * 深层 TTL 回放要求子树根至少连续 [DEEP_STABLE_ROUNDS] 轮未变化，
+         * 避免刚改完的目录立刻被 TTL 跳过。
+         */
+        val stableRounds: Int = 0,
     )
 
     /** 子目录项：名字 + 目录 mtime（0 = 服务器不给，不可靠）。 */
@@ -67,8 +83,14 @@ data class ScanSnapshot(
     )
 
     companion object {
-        /** 2：DirSnapshot 新增 nfoFiles（P-01），旧快照整份作废一次走全量 */
-        const val VERSION = 2
+        /**
+         * 3（2.2.37 / M4）：DirSnapshot 新增 verifiedAt / stableRounds（深层目录 TTL 复查），
+         * 旧快照整份作废一次走全量。2：新增 nfoFiles（P-01）。
+         */
+        const val VERSION = 3
+
+        /** 相邻两轮都未变化的目录最多记到多少轮（防 Int 溢出，也不影响 TTL 判定） */
+        const val MAX_STABLE_ROUNDS = 1000
         private const val HEX = "0123456789abcdef"
 
         /** 一个文件的签名：name:size:mtime。任一变化都算不同。 */

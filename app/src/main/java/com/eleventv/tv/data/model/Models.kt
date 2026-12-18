@@ -800,6 +800,12 @@ data class AppSettings(
      * 关：每次全量遍历所有目录。默认开；老设置向后兼容（无此字段走 true）。
      */
     val incrementalScan: Boolean = true,
+    /**
+     * 深层目录复查（2.2.37 / M4）。开：增量扫描时，三级以上文件夹子树在 24 小时 TTL 内且
+     * 连续多轮未变，就不再逐层 list；根与直接子层仍每轮实扫。关掉后每次逐层核对。
+     * 默认开；老设置无此字段走 true。
+     */
+    val incrementalDeepScan: Boolean = true,
     val minFileSizeMb: Int = 50,
     val videoExtensions: List<String> = listOf("mkv", "mp4", "avi", "ts", "m2ts", "mov", "wmv", "flv", "rmvb", "iso"),
     // 播放

@@ -97,6 +97,37 @@ class ScanSnapshotTest {
     fun `snapshot version is bumped so old snapshots without nfo records are discarded`() {
         // 旧快照没有 nfoFiles 字段，直接沿用会被当成「没读过 NFO」或反之，
         // 通过提升版本让旧快照整份作废一次，走全量重建。
-        assertEquals(2, ScanSnapshot.VERSION)
+        // 3（2.2.37 / M4）：新增 verifiedAt / stableRounds，旧快照同样作废一次。
+        assertEquals(3, ScanSnapshot.VERSION)
+    }
+
+    @Test
+    fun `snapshot round-trips deep replay verification fields`() {
+        val snap = ScanSnapshot(
+            version = ScanSnapshot.VERSION,
+            settingsSig = "mkv|50",
+            dirs = mapOf(
+                "s1|media|TV/Cat" to ScanSnapshot.DirSnapshot(
+                    fingerprint = "fp",
+                    files = emptyList(),
+                    subDirs = listOf(ScanSnapshot.SnapDir("Show", 500L)),
+                    verifiedAt = 1_790_000_000_000L,
+                    stableRounds = 3,
+                ),
+            ),
+        )
+        val decoded = json.decodeFromString(
+            ScanSnapshot.serializer(),
+            json.encodeToString(ScanSnapshot.serializer(), snap),
+        )
+        assertEquals(snap, decoded)
+        val dir = decoded.dirs.values.single()
+        assertEquals(1_790_000_000_000L, dir.verifiedAt)
+        assertEquals(3, dir.stableRounds)
+        // 老快照（无这两个字段）反序列化走默认值：verifiedAt=0 / stableRounds=0，不信任 TTL
+        val oldFields = """{"version":3,"settingsSig":"x","dirs":{"k":{"fingerprint":"f"}}}"""
+        val legacy = json.decodeFromString(ScanSnapshot.serializer(), oldFields)
+        assertEquals(0L, legacy.dirs.getValue("k").verifiedAt)
+        assertEquals(0, legacy.dirs.getValue("k").stableRounds)
     }
 }

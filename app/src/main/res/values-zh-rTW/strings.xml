@@ -183,6 +183,9 @@
     <string name="settings_auto_scan_desc">每次開啟 App 掃一遍媒體庫；更改伺服器設定後請手動重新掃描</string>
     <string name="settings_incremental">增量掃描</string>
     <string name="settings_incremental_desc">記住上次每個目錄的內容指紋，庫裡沒加新片時跳過未變的目錄，掃描更快、幾乎不佔網路。關掉後每次都全量遍歷。</string>
+    <string name="settings_incremental_deep">深層目錄複查</string>
+    <string name="settings_incremental_deep_desc">三層以上未變化的資料夾在 24 小時內不再逐層列出目錄；新片最晚約 24 小時後出現，點「完整重新掃描」可立即發現。</string>
+    <string name="settings_scan_full">完整重新掃描</string>
     <string name="settings_nfo_import">匯入本機 NFO</string>
     <string name="settings_nfo_import_desc">掃描時讀取影片資料夾裡的 movie.nfo、tvshow.nfo 和單集 NFO，直接使用本機資訊，不再連網刮削</string>
 

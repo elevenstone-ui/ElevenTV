@@ -150,14 +150,14 @@ fun AppRoot(
      * 所以取消不会写出半个媒体库；finally 里也会解锁 scanMutex，下次能正常再扫。
      */
     var scanTask by remember { mutableStateOf<Job?>(null) }
-    fun startScan() {
+    fun startScan(forceFull: Boolean = false) {
         // 用 isCompleted 而不是 isActive：取消后到 catch/finally 解锁 scanMutex 之间
         // 还有一小段窗口，此时 isActive 已是 false 但协程尚未真正结束。若这时放行，
         // 新的 repo.scan() 会撞上还没解开的锁、tryLock 直接 return，用户点了没反应。
         // 保留 Job 引用、等它彻底完成再允许重扫，就没有这个假死窗口。
         val task = scanTask
         if (task != null && !task.isCompleted) return
-        scanTask = scope.launch { repo.scan() }
+        scanTask = scope.launch { repo.scan(forceFull) }
     }
     fun stopScan() {
         scanTask?.cancel()
@@ -753,6 +753,7 @@ fun AppRoot(
                         onDeleteServer = { id -> scope.launch { repo.deleteServer(id) } },
                         onScan = { startScan() },
                         onStopScan = { stopScan() },
+                        onFullScan = { startScan(forceFull = true) },
                         onScrapeAll = { force -> scope.launch { repo.scrapeAll(force) } },
                         onClearScraped = { scope.launch { repo.clearScraped() } },
                         onExportNfo = { repo.exportNfo() },

@@ -188,6 +188,9 @@
     <string name="settings_auto_scan_desc">每次打开 App 扫一遍媒体库；改服务器配置后请手动重新扫描</string>
     <string name="settings_incremental">增量扫描</string>
     <string name="settings_incremental_desc">记住上次每个目录的内容指纹，库里没加新片时跳过未变的目录，扫描更快、几乎不占网络。关掉后每次都全量遍历。</string>
+    <string name="settings_incremental_deep">深层目录复查</string>
+    <string name="settings_incremental_deep_desc">三层以上未变化的文件夹在 24 小时内不再逐层列目录；新片最晚约 24 小时后出现，点「全量重扫」可立即发现。</string>
+    <string name="settings_scan_full">全量重扫</string>
     <string name="settings_nfo_import">导入本地 NFO</string>
     <string name="settings_nfo_import_desc">扫描时读取影片文件夹里的 movie.nfo、tvshow.nfo 和单集 NFO，直接使用本地信息，不再联网刮削</string>
 

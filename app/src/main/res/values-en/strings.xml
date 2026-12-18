@@ -187,6 +187,9 @@
     <string name="settings_auto_scan_desc">Scans the library every time the app opens; rescan manually after changing server settings</string>
     <string name="settings_incremental">Incremental scan</string>
     <string name="settings_incremental_desc">Remembers a fingerprint per folder and skips unchanged ones when nothing new was added — faster and nearly network-free. Turn off to walk everything each time.</string>
+    <string name="settings_incremental_deep">Deep folder recheck</string>
+    <string name="settings_incremental_deep_desc">Folders nested three or more levels deep are not re-listed for 24 hours when unchanged. New files appear within about 24 hours, or immediately after Full rescan.</string>
+    <string name="settings_scan_full">Full rescan</string>
     <string name="settings_nfo_import">Import local NFO</string>
     <string name="settings_nfo_import_desc">Reads movie.nfo, tvshow.nfo and episode NFO files during scanning and uses the local metadata instead of scraping online</string>
 

@@ -82,7 +82,13 @@ interface ElevenRepository {
 
     // ---- 扫描 / 刮削 ----
 
-    suspend fun scan()
+    /**
+     * 扫描媒体库。
+     *
+     * @param forceFull true = 忽略增量快照整库全量重扫（M4 的显式全量入口：深层 TTL 复查
+     *   可能把新片推迟到 TTL 到期才出现，用户想立刻核对时用这个）
+     */
+    suspend fun scan(forceFull: Boolean = false)
     suspend fun scrapeAll(force: Boolean = false)
     suspend fun scrapeOne(entryId: String)
     suspend fun clearScraped()

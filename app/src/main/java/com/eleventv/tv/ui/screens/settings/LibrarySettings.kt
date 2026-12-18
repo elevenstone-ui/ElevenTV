@@ -53,6 +53,7 @@ fun LibrarySettings(
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onScan: () -> Unit,
     onStopScan: () -> Unit,
+    onFullScan: () -> Unit,
     onScrapeAll: (Boolean) -> Unit,
     onClearScraped: () -> Unit,
     onExportNfo: suspend () -> com.eleventv.tv.data.model.AppText,
@@ -175,11 +176,29 @@ fun LibrarySettings(
                     onToggle = { onUpdateSettings { s -> s.copy(incrementalScan = !s.incrementalScan) } },
                 )
                 ToggleRow(
+                    modifier = focus.bind("toggle_deep_incremental"),
+                    label = stringResource(R.string.settings_incremental_deep),
+                    description = stringResource(R.string.settings_incremental_deep_desc),
+                    checked = settings.incrementalDeepScan,
+                    onToggle = { onUpdateSettings { s -> s.copy(incrementalDeepScan = !s.incrementalDeepScan) } },
+                )
+                ToggleRow(
                     modifier = focus.bind("toggle_nfo_import"),
                     label = stringResource(R.string.settings_nfo_import),
                     description = stringResource(R.string.settings_nfo_import_desc),
                     checked = settings.nfoImportEnabled,
                     onToggle = { onUpdateSettings { s -> s.copy(nfoImportEnabled = !s.nfoImportEnabled) } },
+                )
+                VSpace(D.Md)
+                // M4 显式全量重扫：深层目录 TTL 复查可能把新片推迟到 TTL 到期才出现，
+                // 这里给一个立刻核对所有层的入口；扫描进行中禁用（避免与增量快照并发写）。
+                TvButton(
+                    modifier = focus.bind("action_full_scan"),
+                    onClick = onFullScan,
+                    label = stringResource(R.string.settings_scan_full),
+                    icon = R.drawable.ic_refresh,
+                    variant = TvButtonVariant.Ghost,
+                    enabled = !scanRunning,
                 )
             }
         }

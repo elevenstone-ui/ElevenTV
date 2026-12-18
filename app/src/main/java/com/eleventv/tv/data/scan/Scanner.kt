@@ -25,6 +25,8 @@ import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
 /** 扫描进度 */
@@ -96,7 +98,22 @@ data class ScanResult(
  * 目录访问抽象成 [RemoteStorage]：协议差异（握手、认证、列目录的请求形态）全部留在
  * 各自的实现里，这一层只管「遍历 + 解析 + 归并」。
  */
-class Scanner(private val pool: SmbPool) {
+class Scanner internal constructor(
+    private val pool: SmbPool,
+    /**
+     * 单测注入点（2.2.37）：按服务器提供 [RemoteStorage]，替代真实的 SMB/WebDAV/NFS
+     * 访问，用来在 JVM 上验证 M2 并发上限与 M4 深层 TTL 回放的请求行为。
+     * 生产路径为 null，走下方按协议构造的真实存储。
+     */
+    private val openStorage: ((SmbServer, ScanLimiter) -> RemoteStorage)?,
+    /** 时钟注入（M4 TTL 过期判定用；默认系统时钟） */
+    private val nowMs: () -> Long,
+    /** 深层目录 TTL（M4）；单测可注入短窗口验证过期回落实扫 */
+    private val deepTtlMs: Long,
+) {
+
+    /** 生产入口：真实协议存储 + 系统时钟 */
+    constructor(pool: SmbPool) : this(pool, null, { System.currentTimeMillis() }, DEEP_REPLAY_TTL_MS)
 
     /** 一个文件连同它的解析结果：归并时两个键都要用（见 [groupEntries]） */
     private class Found(val file: MediaFile, val parsed: ParsedName)
@@ -113,6 +130,10 @@ class Scanner(private val pool: SmbPool) {
     private class SnapshotState(
         val enabled: Boolean,
         val prev: ScanSnapshot?,
+        /** M4：是否允许深层 TTL 回放（增量扫描 + 用户开启深层复查 + 快照版本匹配） */
+        val deepEnabled: Boolean = false,
+        /** 本轮扫描统一的「现在」时间（M4：verifiedAt / stableRounds 判定用，避免逐目录漂移） */
+        val now: Long = 0L,
     ) {
         /** 目录遍历并发进行，所有共享集合都必须是线程安全的（P-02） */
         val next: MutableMap<String, ScanSnapshot.DirSnapshot> = ConcurrentHashMap()
@@ -170,7 +191,12 @@ class Scanner(private val pool: SmbPool) {
         val canReplay = settings.incrementalScan && snapshot != null &&
             snapshot.version == ScanSnapshot.VERSION &&
             snapshot.settingsSig == settingsSig
-        val snap = SnapshotState(enabled = canReplay, prev = if (canReplay) snapshot else null)
+        val snap = SnapshotState(
+            enabled = canReplay,
+            prev = if (canReplay) snapshot else null,
+            deepEnabled = canReplay && settings.incrementalDeepScan,
+            now = nowMs(),
+        )
         // 扩展名只认设置里那一条：以前还叠了一个 FilenameParser.isVideoFile，
         // 于是用户新增 `strm` / `vob` 之类的扩展名永远不生效（白名单有两份，改一份没用）
         // 与内置白名单取并集：设置项目前只能看不能改（且旧库里的默认值比内置少
@@ -187,10 +213,34 @@ class Scanner(private val pool: SmbPool) {
         // 超深被跳过的目录单独收集：它不该阻止快照落盘，见 ScanResult.skippedDeepDirs
         val skippedDeepPaths = Collections.synchronizedList(ArrayList<String>())
         val nfoByPath = ConcurrentHashMap<String, String>()
-        var scanned = 0
+        // 2.2.37（M2）：多台服务器/多个根并发遍历，扫描计数全局共享；进度上报按时间节流，
+        // 避免几台服务器同时跑时把 StateFlow 刷成上百次/秒。
+        // 同时最多 SERVER_CONCURRENCY 台服务器在跑；单台内部并发仍由 per-server limiter
+        // 控制（WebDAV 固定 1 路串行，避免压垮 NAS；SMB 3 路；NFS 2 路）。
+        val scannedTotal = AtomicInteger(0)
+        val lastReportedAt = AtomicLong(0L)
+        val lastReportedPath = AtomicReference("")
 
-        for (server in servers.filter { it.enabled }) {
-            val counter = AtomicInteger(0)
+        fun reportProgress(path: String, force: Boolean = false) {
+            val nowMs = System.currentTimeMillis()
+            val last = lastReportedAt.get()
+            if (!force && nowMs - last < PROGRESS_MIN_INTERVAL_MS) return
+            if (!force && !lastReportedAt.compareAndSet(last, nowMs)) return
+            lastReportedAt.set(nowMs)
+            if (path.isNotEmpty()) lastReportedPath.set(path)
+            onProgress(
+                ScanProgress(
+                    scanned = scannedTotal.get(),
+                    found = foundCount.get(),
+                    currentPath = path.ifEmpty { lastReportedPath.get() },
+                    failedDirs = failedDirPaths.size,
+                    skippedDeepDirs = skippedDeepPaths.size,
+                ),
+            )
+        }
+
+        /** 单台服务器的整段遍历：自己的 NFO/文件回调闭包 + 该服务器专用的协议限流器 */
+        suspend fun runServer(server: SmbServer): List<String> {
             val onNfo: ((String, String) -> Unit)? = if (settings.nfoImportEnabled) {
                 { relPath, content ->
                     nfoByPath["${server.id}|${server.share}|$relPath"] = content
@@ -209,7 +259,7 @@ class Scanner(private val pool: SmbPool) {
                 val ext = entry.name.substringAfterLast('.', "").lowercase()
                 if (ext !in allowedExt) return@onFile
 
-                val n = counter.incrementAndGet()
+                val n = scannedTotal.incrementAndGet()
                 val accepted = entry.sizeBytes <= 0 || entry.sizeBytes >= minBytes
 
                 if (accepted) {
@@ -231,17 +281,7 @@ class Scanner(private val pool: SmbPool) {
                     }
                 }
 
-                if (n % 25 == 0) {
-                    onProgress(
-                        ScanProgress(
-                            scanned = scanned + n,
-                            found = foundCount.get(),
-                            currentPath = relPath,
-                            failedDirs = failedDirPaths.size,
-                            skippedDeepDirs = skippedDeepPaths.size,
-                        ),
-                    )
-                }
+                if (n % 25 == 0) reportProgress(relPath)
             }
 
             // 每个服务器按协议限并发。WebDAV 固定 1 路串行（2.2.33 真机对照实测，
@@ -254,6 +294,8 @@ class Scanner(private val pool: SmbPool) {
             // 仍走 AdaptiveLimiter，共享集合全部线程安全，语义与串行一致。
             // SMB 3 路（同一会话多路复用）；NFS 只有一条串行 RPC 连接，并发只会排队，
             // 保持 2 路让解析/落库与网络读叠一点即可。
+            // 2.2.37（M2）：多台服务器并发时各台各有一份 limiter（=每台上限不变），
+            // 因此 WebDAV 每台仍严格 1 路，多 NAS 之间可并行。
             val concurrency = when (server.protocol) {
                 StorageProtocol.WEBDAV -> SCAN_CONCURRENCY_WEBDAV
                 StorageProtocol.NFS -> SCAN_CONCURRENCY_NFS
@@ -264,7 +306,17 @@ class Scanner(private val pool: SmbPool) {
                 StorageProtocol.SMB -> AdaptiveLimiter(SCAN_CONCURRENCY_SMB)
                 StorageProtocol.NFS -> AdaptiveLimiter(SCAN_CONCURRENCY_NFS)
             }
-            val serverFailed = when (server.protocol) {
+            val injected = openStorage
+            if (injected != null) {
+                // 单测注入：按服务器给假存储；这里同样走 .use 关闭
+                return injected.invoke(server, limiter).use { storage ->
+                    walkRoots(
+                        storage, server, onFile, snap, skippedDeepPaths, onNfo,
+                        limiter, reuseNfo, concurrency,
+                    )
+                }
+            }
+            return when (server.protocol) {
                 // SMB：每次 list/read 通过池取用连接（用完归还，不关闭），并发遍历各走各的调用
                 StorageProtocol.SMB -> walkRoots(
                     PooledSmbStorage(pool, server), server, onFile, snap, skippedDeepPaths, onNfo,
@@ -285,11 +337,16 @@ class Scanner(private val pool: SmbPool) {
                     )
                 }
             }
-            failedDirPaths += serverFailed.map { "${server.display} ${if (it.isBlank()) "/" else it}" }
-
-            scanned += counter.get()
-            onProgress(ScanProgress(scanned, foundCount.get(), server.display, failedDirPaths.size, skippedDeepPaths.size))
         }
+
+        // 2.2.37（M2）：多台服务器并发（默认 2 台），总耗时由「各台之和」趋近「最慢的一台 + 次慢」；
+        // 共享集合（raw/seenIds/failed/nfo/snap.next/计数）均已线程安全。
+        runBounded(servers.filter { it.enabled }, SERVER_CONCURRENCY, Dispatchers.IO) { server ->
+            val serverFailed = runServer(server)
+            failedDirPaths += serverFailed.map { "${server.display} ${if (it.isBlank()) "/" else it}" }
+        }
+        // 收尾进度：路径沿用最后见到的那个，数值取全局累计
+        reportProgress("", force = true)
 
         if (failedDirPaths.isNotEmpty()) {
             Log.w(TAG, "有 ${failedDirPaths.size} 个目录读取失败，本次扫描结果可能不完整：$failedDirPaths")
@@ -375,8 +432,10 @@ class Scanner(private val pool: SmbPool) {
         workers: Int = SCAN_CONCURRENCY_SMB,
     ): List<String> {
         val dirKeyPrefix = "${server.id}|${server.share}"
-        val failed = ArrayList<String>()
-        for (root in server.roots) {
+        // 2.2.37（M2）：一台服务器的多个媒体库根并发遍历（默认 2 路），各根 visited 独立，
+        // 共享同一个 per-server limiter（并发总额仍受协议上限约束）；失败清单按根汇总。
+        val failed = Collections.synchronizedList(ArrayList<String>())
+        runBounded(server.roots, ROOT_CONCURRENCY, Dispatchers.IO) { root ->
             // visited 按根独立：两个根存在包含关系时（/Video 与 /Video/Tv），后一个根仍要
             // 按自己的 kindOverride 走一遍，否则类型覆写会丢。防环只针对「单个根内部的目录自引用」。
             val visited: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -396,9 +455,9 @@ class Scanner(private val pool: SmbPool) {
                     onNfo, limiter, reuseNfo,
                 )
             }
-            failed += remaining
+            synchronized(failed) { failed += remaining }
         }
-        return failed
+        return failed.toList()
     }
 
     /**
@@ -526,17 +585,36 @@ class Scanner(private val pool: SmbPool) {
 
         val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
 
-        // 增量模式：指纹命中（本目录直接内容 + 所有直接子目录的 name/mtime 都没变）
-        // 且直接子目录都是叶子（没有更深一层子目录）→ 整棵子树原样回放，一层都不再 list。
-        // 只有叶子层能这样跳：目录 mtime 不向祖父传播，存在孙目录时必须继续向下 list 一层，
+        // 增量模式：指纹命中（本目录直接内容 + 所有直接子目录的 name/mtime 都没变）。
+        // 1) 直接子目录都是叶子 → 整棵子树原样回放，一层都不再 list（原有安全路径）；
+        // 2) 否则若开启 M4 深层复查、当前深度 ≥ 1 且所有非叶子子目录都在 TTL 内完整校验过
+        //    并连续多轮未变 → 整棵回放、不再往下 list（新片最迟 TTL 后/全量重扫时出现）。
+        // 叶子规则来自目录 mtime 不向祖父传播：存在孙目录时必须继续向下 list 一层，
         // 否则往 Season 1 里新加一集时，上层目录指纹不变会整棵回放、永远发现不了新集（B-06）。
-        if (snap != null && snap.enabled) {
-            val prev = snap.prev
-            val prevDir = prev?.dirs?.get(dirKey)
-            if (prev != null && prevDir != null && prevDir.fingerprint == curFp &&
-                subtreeReplayable(prev, dirKeyPrefix, path)) {
+        val prev = if (snap != null && snap.enabled) snap.prev else null
+        val prevDir = prev?.dirs?.get(dirKey)
+        val fpMatched = prev != null && prevDir != null && prevDir.fingerprint == curFp
+        if (snap != null && prev != null && prevDir != null && fpMatched) {
+            if (subtreeReplayable(prev, dirKeyPrefix, path)) {
                 snap.skippedDirs.incrementAndGet()
-                replaySubtree(snap, dirKeyPrefix, path, onFile, storage, onNfo, reuseNfo, limiter)
+                // 叶子安全回放：父层指纹已含每个叶子子目录的 mtime，等价于本轮完整校验；
+                // 刷新 verifiedAt 并累计连续未变轮次（M4），供上层将来做深层 TTL 判定
+                replaySubtree(
+                    snap, dirKeyPrefix, path, onFile, storage, onNfo, reuseNfo, limiter,
+                    verifiedAtNow = snap.now, bumpStable = true,
+                )
+                return emptyList()
+            }
+            // 深层 TTL 回放（M4）：本轮已实际列出当前目录（深度 ≥ DEEP_REPLAY_MIN_DEPTH），
+            // 指纹命中且非叶子子目录都在 TTL 内且稳定多轮 → 整棵回放（保留旧 verifiedAt）
+            if (snap.deepEnabled && deepSubtreeReplayable(
+                    prev, dirKeyPrefix, path, depth, snap.now, deepTtlMs,
+                )) {
+                snap.skippedDirs.incrementAndGet()
+                replaySubtree(
+                    snap, dirKeyPrefix, path, onFile, storage, onNfo, reuseNfo, limiter,
+                    verifiedAtNow = null, bumpStable = true,
+                )
                 return emptyList()
             }
         }
@@ -572,11 +650,34 @@ class Scanner(private val pool: SmbPool) {
         // 新快照在遍历结束后再写：nfoFiles 只记录「读取成功」的 .nfo，失败的下一轮会重试。
         // 并发下 next 是 ConcurrentHashMap，各目录写各自的 dirKey，不冲突。
         if (snap != null) {
+            // M4：连续未变轮次 = 指纹与上一轮一致时 +1（封顶），变化/首次归零
+            val prevStableRounds = prevDir?.stableRounds ?: 0
+            val stableRounds = if (fpMatched) {
+                minOf(ScanSnapshot.MAX_STABLE_ROUNDS, prevStableRounds + 1)
+            } else {
+                0
+            }
+            // M4：整棵子树「最近一次完整校验时间」。叶子目录即本轮；有子目录时取各子目录结果
+            // 的最小值——某个子目录本轮读失败（没写快照）或只做了深层 TTL 回放（保留旧时间），
+            // 都会把值拉回更早的时间，绝不虚报「整棵刚验证过」。
+            val verifiedAt: Long = if (children.isEmpty()) {
+                snap.now
+            } else {
+                var minChild = snap.now
+                for (c in children) {
+                    val childPath = if (path.isBlank()) c.name else "$path/${c.name}"
+                    val childSnap = snap.next[dirKeyPrefix + "|" + childPath]
+                    minChild = minOf(minChild, childSnap?.verifiedAt ?: 0L)
+                }
+                minChild
+            }
             snap.next[dirKey] = ScanSnapshot.DirSnapshot(
                 fingerprint = curFp,
                 files = files.map { ScanSnapshot.SnapFile(it.name, it.sizeBytes, it.modifiedAt) },
                 subDirs = children.map { ScanSnapshot.SnapDir(it.name, it.modifiedAt) },
                 nfoFiles = nfoFiles,
+                verifiedAt = verifiedAt,
+                stableRounds = stableRounds,
             )
         }
         return failed
@@ -658,6 +759,10 @@ class Scanner(private val pool: SmbPool) {
         reuseNfo: Boolean = true,
         /** 并发限流器：回放时补读 NFO 也要限流，否则多目录并发回放会突发 N 路读（审查 P1-16） */
         limiter: ScanLimiter? = null,
+        /** M4：非空 = 本轮已完整校验（叶子安全回放），把回放出的快照 verifiedAt 刷成该时间 */
+        verifiedAtNow: Long? = null,
+        /** M4：累计连续未变轮次（被回放也算这轮未变） */
+        bumpStable: Boolean = false,
     ) {
         val prev = snap.prev ?: return
         val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
@@ -685,7 +790,19 @@ class Scanner(private val pool: SmbPool) {
         }
         // 搬到 next，下一轮也能命中；本轮补读成功的 NFO 一并记上
         val mergedNfo = updatedNfo
-        snap.next[dirKey] = if (mergedNfo != null) snapDir.copy(nfoFiles = mergedNfo) else snapDir
+        val base = if (verifiedAtNow != null || bumpStable) {
+            snapDir.copy(
+                verifiedAt = verifiedAtNow ?: snapDir.verifiedAt,
+                stableRounds = if (bumpStable) {
+                    minOf(ScanSnapshot.MAX_STABLE_ROUNDS, snapDir.stableRounds + 1)
+                } else {
+                    snapDir.stableRounds
+                },
+            )
+        } else {
+            snapDir
+        }
+        snap.next[dirKey] = if (mergedNfo != null) base.copy(nfoFiles = mergedNfo) else base
         for (sd in snapDir.subDirs) {
             replaySubtree(
                 snap,
@@ -696,6 +813,8 @@ class Scanner(private val pool: SmbPool) {
                 onNfo,
                 reuseNfo,
                 limiter,
+                verifiedAtNow,
+                bumpStable,
             )
         }
     }
@@ -933,6 +1052,15 @@ class Scanner(private val pool: SmbPool) {
         /** 失败目录补扫前的恢复等待（2.2.32） */
         private const val RETRY_PASS_DELAY_MS = 800L
 
+        /** 多台服务器同时扫描的上限（2.2.37 / M2）：2 台已覆盖家用多 NAS，又不让低端盒子吃紧 */
+        private const val SERVER_CONCURRENCY = 2
+
+        /** 同一服务器多个媒体库根并发遍历数（M2）；仍共享 per-server limiter */
+        private const val ROOT_CONCURRENCY = 2
+
+        /** 进度上报最小间隔（毫秒）：多服务器并发时避免每秒刷几十次 StateFlow */
+        private const val PROGRESS_MIN_INTERVAL_MS = 120L
+
         private val SKIP_DIRS = setOf(
             "#recycle", "\$recycle.bin", "recycle", "system volume information",
             "lost+found", ".git", "node_modules", "备份", "backup",
@@ -949,6 +1077,53 @@ class Scanner(private val pool: SmbPool) {
 internal fun pathSegments(path: String): Int {
     val trimmed = path.trim('/')
     return if (trimmed.isEmpty()) 0 else trimmed.count { it == '/' } + 1
+}
+
+/** 深层目录 TTL 复查窗口（2.2.37 / M4）：24 小时内的重复扫描可跳过逐层 list */
+internal const val DEEP_REPLAY_TTL_MS = 24 * 60 * 60 * 1000L
+
+/** 深层 TTL 回放要求的「连续未变轮次」（M4）：至少连续两轮指纹一致才允许 TTL 跳过 */
+internal const val DEEP_REPLAY_STABLE_ROUNDS = 2
+
+/** 深层 TTL 回放的最小父目录深度（M4）：根（0）与直接子目录（1）每轮都实扫 */
+internal const val DEEP_REPLAY_MIN_DEPTH = 1
+
+/**
+ * 深层 TTL 回放判定（2.2.37 / M4）。
+ *
+ * 在 [Scanner.walk] 已实际列出当前目录且指纹与上一轮一致后调用：判断能否不再向下 list
+ * 直接整棵回放。与叶子安全回放（[subtreeReplayableInSnapshot]）不同，这里允许子目录
+ * 还有更深层级，用「最近一次完整校验时间 + 连续未变轮次」换取少 list 一层，门槛从严：
+ * - 当前目录 [depth] 必须 >= [minDepth]（默认 1）：根（0）与其直接子目录（1）永远实扫，
+ *   保证每次扫描至少对根下两层实扫，新片最迟在 TTL 到期后的实扫或「全量重扫」时出现；
+ * - 每个直接子目录必须在快照里且 mtime > 0（服务器不给目录 mtime 时不信任 TTL）；
+ * - 叶子子目录由父层指纹里的 mtime 直接证明未变，无需 TTL；
+ * - 非叶子子目录必须 verifiedAt > 0、距 [now] 未超 [ttlMs]（时钟回拨按过期算）、
+ *   stableRounds >= [requiredStableRounds]（连续多轮未变）。
+ */
+internal fun deepSubtreeReplayable(
+    prev: ScanSnapshot,
+    dirKeyPrefix: String,
+    path: String,
+    depth: Int,
+    now: Long,
+    ttlMs: Long,
+    minDepth: Int = DEEP_REPLAY_MIN_DEPTH,
+    requiredStableRounds: Int = DEEP_REPLAY_STABLE_ROUNDS,
+): Boolean {
+    if (depth < minDepth) return false
+    val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
+    val cur = prev.dirs[dirKey] ?: return false
+    for (sd in cur.subDirs) {
+        if (sd.mtime <= 0) return false
+        val childPath = if (path.isBlank()) sd.name else "$path/${sd.name}"
+        val child = prev.dirs[dirKeyPrefix + "|" + childPath] ?: return false
+        if (child.subDirs.isEmpty()) continue   // 叶子：父层指纹已含其 mtime，按叶子安全规则回放
+        if (child.verifiedAt <= 0L || child.verifiedAt > now) return false
+        if (now - child.verifiedAt > ttlMs) return false
+        if (child.stableRounds < requiredStableRounds) return false
+    }
+    return true
 }
 
 /** 条目级归并时剥末尾季号数字尾巴用的正则（P-05-1：避免每次调用重复编译） */
