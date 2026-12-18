@@ -80,6 +80,7 @@ object NfsIoStats {
         if (firstReadCostMs < 0) firstReadCostMs = ms
     }
 
+    @Synchronized
     fun summary(res: android.content.res.Resources): String = when {
         !active -> ""
         bytesRead <= 0 -> {
@@ -149,6 +150,15 @@ class NfsDataSource(
         openedUri = dataSpec.uri
         closed = false
         val f = openHandle(target)
+        if (closed) {
+            // openHandle 期间被并发 close()：这条连接/句柄已无人持有，必须自己收掉
+            runCatching { f.close() }
+            closeClient()
+            throw DataSourceException(
+                NfsException("closed", text = text(TextId.NFS_CLOSED)),
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            )
+        }
         file = f
 
         val length = f.size
@@ -319,7 +329,9 @@ class NfsDataSource(
         closeClient()
         val fresh = openHandle(path)
         if (closed) {
+            // openHandle 已经建立了新 NfsClient（挂在 client 上），只关文件句柄会漏掉整条 TCP 会话
             runCatching { fresh.close() }
+            closeClient()
             throw NfsException("closed", text = text(TextId.NFS_CLOSED))
         }
         file = fresh

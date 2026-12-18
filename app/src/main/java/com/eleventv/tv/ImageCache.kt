@@ -40,6 +40,29 @@ object ImageCache {
     const val MEMORY_PERCENT = 0.20
 
     /**
+     * 列表海报卡请求用的 TMDB 档位（2.2.30 / 性能路线图 S3）。
+     *
+     * 120×180dp 卡片在 2x 屏约 240×360px，w342 足够清晰；比 w500 少约三到五成流量与磁盘占用。
+     */
+    const val CARD_POSTER_SIZE = "w342"
+
+    /** 匹配 TMDB 图片路径中的尺寸段（/t/p/w500/、/t/p/original/ 等），保留反代前缀与文件名 */
+    private val TMDB_SIZE_SEGMENT = Regex("""(/t/p/)(?:w\d+|original)(/)""")
+
+    /**
+     * 供列表海报卡使用：把 TMDB 图片 URL 的尺寸档位收敛到 [CARD_POSTER_SIZE]。
+     *
+     * 只改请求 URL，不动媒体库里存的原始地址（详情大图 / 首页背景仍用原档位，也不要求全库重刮）；
+     * 自建图片反代前缀（`.../t/p/w500/xxx.jpg`）同样生效；豆瓣等非 TMDB 地址原样返回。
+     */
+    fun cardPosterUrl(url: String): String {
+        if (!url.contains("/t/p/")) return url
+        return TMDB_SIZE_SEGMENT.replace(url) { m ->
+            m.groupValues[1] + CARD_POSTER_SIZE + m.groupValues[2]
+        }
+    }
+
+    /**
      * 构建全局 ImageLoader。
      *
      * 与刮削共用同一个 OkHttp 客户端：海报域名和刮削接口走同一套 DoH 解析缓存，

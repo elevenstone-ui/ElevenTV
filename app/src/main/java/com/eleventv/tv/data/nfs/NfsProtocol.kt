@@ -15,6 +15,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -127,7 +128,8 @@ internal class XdrReader(private val data: ByteArray, start: Int = 0) {
     val remaining: Int get() = data.size - pos
 
     private fun need(n: Int) {
-        if (n < 0 || pos + n > data.size) {
+        // 用减法判越界：pos + n 在极端大 n 下会整数溢出成负数，绕过检查
+        if (n < 0 || pos < 0 || pos > data.size || n > data.size - pos) {
             throw NfsException(
                 "truncated XDR reply (need $n at $pos/${data.size})",
                 text = text(TextId.NFS_BAD_REPLY, "truncated at $pos/${data.size}"),
@@ -192,14 +194,23 @@ internal class XdrReader(private val data: ByteArray, start: Int = 0) {
                 text = text(TextId.NFS_BAD_REPLY, "length $n > $maxBytes"),
             )
         }
-        if (copyBytes < 0 || copyBytes > n || dstOffset < 0 || dstOffset + copyBytes > dst.size) {
+        if (copyBytes < 0 || copyBytes > n || dstOffset < 0 || dstOffset > dst.size ||
+            copyBytes > dst.size - dstOffset
+        ) {
             throw NfsException(
                 "XDR opaqueInto out of range: copy=$copyBytes len=$n dst=$dstOffset/${dst.size}",
                 text = text(TextId.NFS_BAD_REPLY, "opaque buffer overflow"),
             )
         }
         val pad = (4 - (n and 3)) and 3
-        need(n + pad)
+        val padded = n.toLong() + pad
+        if (padded > Int.MAX_VALUE) {
+            throw NfsException(
+                "XDR opaque length overflow: $n",
+                text = text(TextId.NFS_BAD_REPLY, "opaque length overflow"),
+            )
+        }
+        need(padded.toInt())
         if (copyBytes > 0) System.arraycopy(data, pos, dst, dstOffset, copyBytes)
         pos += n + pad
         return n
@@ -228,8 +239,10 @@ internal class RpcConnection(
     private val input = BufferedInputStream(socket.getInputStream())
     private val output = BufferedOutputStream(socket.getOutputStream())
     private val xid = AtomicInteger((System.nanoTime() and 0x3FFF_FFFF).toInt().coerceAtLeast(1))
-    private var broken = false
-    private var closed = false
+    // 关闭态用原子量：close() 可能在任意线程（播放器释放、扫描取消）调用，
+    // 不能再和 call() 抢同一把对象锁，否则阻塞在 socket 读上的调用会把 close() 卡到超时
+    private val broken = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
 
     fun call(
         prog: Int,
@@ -241,7 +254,7 @@ internal class RpcConnection(
         opLabel: String = "rpc($prog/$proc)",
     ): XdrReader {
         synchronized(this) {
-            if (closed || broken) {
+            if (closed.get() || broken.get()) {
                 throw NfsException(
                     "NFS connection closed",
                     text = text(TextId.NFS_CLOSED),
@@ -271,6 +284,10 @@ internal class RpcConnection(
                 )
             } catch (e: IOException) {
                 closeQuietly()
+                // 被 close() 主动打断的阻塞读：报「连接已关闭」，不报成网络 IO 错误
+                if (closed.get()) {
+                    throw NfsException("NFS connection closed", e, text = text(TextId.NFS_CLOSED))
+                }
                 throw NfsException(
                     "$opLabel io error: ${e.message ?: e.javaClass.simpleName}",
                     e,
@@ -280,21 +297,23 @@ internal class RpcConnection(
         }
     }
 
-    fun isOpen(): Boolean = !closed && !broken && socket.isConnected && !socket.isClosed
+    fun isOpen(): Boolean =
+        !closed.get() && !broken.get() && socket.isConnected && !socket.isClosed
 
     override fun close() {
-        synchronized(this) {
-            if (closed) return
-            closed = true
-            closeQuietly()
-        }
+        if (!closed.compareAndSet(false, true)) return
+        broken.set(true)
+        // 不抢 call() 的对象锁：先关 socket 立即唤醒阻塞中的 read，再释放流
+        runCatching { socket.close() }
+        runCatching { input.close() }
+        runCatching { output.close() }
     }
 
     private fun closeQuietly() {
-        broken = true
+        broken.set(true)
+        runCatching { socket.close() }
         runCatching { input.close() }
         runCatching { output.close() }
-        runCatching { socket.close() }
     }
 
     companion object {

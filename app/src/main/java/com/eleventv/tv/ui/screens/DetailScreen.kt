@@ -325,7 +325,8 @@ fun DetailScreen(
                                 .padding(top = D.Sm)
                                 .focusOverflowRoom(D.FocusOverflowRoom),
                         ) {
-                            items(seasons) { s ->
+                            // 稳定 key：切换季度/重进详情时季标签复用节点，不再整行重建（2.2.30 / S3）
+                            items(seasons, key = { it }) { s ->
                                 SeasonChip(
                                     label = stringResource(R.string.detail_season_fmt, s),
                                     selected = s == season,

@@ -47,6 +47,7 @@ import com.eleventv.tv.data.scrape.ScrapeFailure
 import com.eleventv.tv.data.scrape.Scraper
 import com.eleventv.tv.data.scrape.text
 import com.eleventv.tv.data.scrape.TmdbSource
+import com.eleventv.tv.data.util.PerfStats
 import com.eleventv.tv.data.util.runBounded
 import com.eleventv.tv.data.util.runCatchingCancellable
 import com.eleventv.tv.data.smb.SmbEntry
@@ -203,6 +204,9 @@ class LocalRepository(
 
     private val scanMutex = Mutex()
     private val scrapeMutex = Mutex()
+
+    /** 刮削中途落盘节流：SAVE_BATCH 条 + SAVE_MIN_INTERVAL_MS 时间窗双阈值（2.2.30 / S1） */
+    private val scrapePacer = ScrapePacer(SAVE_BATCH, SAVE_MIN_INTERVAL_MS)
     private val settingsMutex = Mutex()
     /** EPG 刷新互斥：串行化「读缓存 → 抓取 → 写缓存」，并发刷新不会互相覆盖（审查 P1-7） */
     private val epgMutex = Mutex()
@@ -968,6 +972,9 @@ class LocalRepository(
             // force 刮削的目标本来就全都刮过一遍，于是成功数恒等于总数——断网时界面也报
             // 「成功 200/200」，401/429 的失败原因分支永远进不去。
             val startedAt = System.currentTimeMillis()
+            val perfBefore = PerfStats.snapshot()
+            val perfStartedNs = System.nanoTime()
+            scrapePacer.reset()
 
             // 固定 MAX_SCRAPE_CONCURRENCY 个 worker 领取任务，不再对全部目标预先
             // `map { async {} }` 造几千个协程（审查 2.2.27 P2）。runBounded 在每条
@@ -983,9 +990,10 @@ class LocalRepository(
                     current = n,
                     total = targets.size,
                 )
-                // 批量落盘：整库 JSON 序列化 + fsync 很贵，5 条一次过密。
-                // 结束时还有一次 mergeAndSave 兜底，不会丢最后不足一批的结果。
-                if (n % SAVE_BATCH == 0) mergeAndSave(merged)
+                // 批量落盘：整库 JSON 序列化 + fsync 很贵，按「每 SAVE_BATCH 条 + 至少间隔
+                // SAVE_MIN_INTERVAL_MS」双阈值节流（2.2.30 / S1），避免 2,000 条库重刮时
+                // 上百次全表重写；结束时仍有 mergeAndSave 无条件兜底，不会丢尾部结果。
+                if (scrapePacer.due(n)) mergeAndSave(merged)
             }
 
             mergeAndSave(merged)
@@ -1044,6 +1052,9 @@ class LocalRepository(
                     ),
                 )
             }
+            val elapsedMs = (System.nanoTime() - perfStartedNs) / 1_000_000L
+            PerfStats.recordTask("scrape", elapsedMs)
+            PerfStats.logDelta("scrape targets=${targets.size} elapsedMs=$elapsedMs", perfBefore)
         } catch (e: CancellationException) {
             _scrapeJob.value = JobState(JobStatus.Failed, error = text(TextId.SCRAPE_CANCELLED))
             throw e
@@ -1406,7 +1417,7 @@ class LocalRepository(
     /**
      * 落库。
      *
-     * 必须经 [SaveGate]：`scrapeAll` 有 3 个并发协程、每 5 条调一次 `mergeAndSave`，
+     * 必须经 [SaveGate]：`scrapeAll` 有 3 个并发 worker，按节流节奏调 `mergeAndSave`，
      * 每次都会起一个独立的写盘任务。若它们各自 `write`，后拿到锁的那个未必是更新的快照
      * ——协程 A 取到 30 条的旧快照、B 取到 55 条的新快照，B 先写、A 后写，磁盘上就只剩
      * 30 条。用户看到的现象是「刮了一晚上，重启少一半海报」。
@@ -1860,7 +1871,8 @@ class LocalRepository(
      * 不重载的话界面看到的仍是旧库，直到用户重启应用。
      *
      * init() 重读 6 个 StateFlow，但备份还含两个非 StateFlow 的文件：
-     * - iptv_cache.json：IptvService 每次 loadCache 都读磁盘，恢复后自愈，无需动作；
+     * - iptv_cache.json：IptvService 有进程内整表缓存与解析缓存，恢复后要显式失效，
+     *   否则下一次刷新会继续用恢复前的整表并把恢复回来的内容覆盖掉；
      * - live_probe.json：LiveProbeService 有进程内 memo + 内存 _liveProbe，
      *   不失效的话直播页仍按恢复前那份探测结果跑失效台逻辑。这里显式清掉。
      */
@@ -1868,6 +1880,7 @@ class LocalRepository(
         val result = backupManager.restore(name)
         if (result is com.eleventv.tv.data.store.RestoreResult.Success) {
             init()
+            iptvService.invalidate()
             liveProbeService.invalidate()
             _liveProbe.value = emptyMap()
         }
@@ -1901,7 +1914,13 @@ class LocalRepository(
         /** NFO 导出并发（P-02）：每个文件一次写请求，4 路足够缩短耗时又不至于压垮 NAS */
         const val NFO_EXPORT_CONCURRENCY = 4
         /** 刮削期间批量落盘间隔（条）；结束时另有一次无条件兜底写 */
-        const val SAVE_BATCH = 20
+        const val SAVE_BATCH = 100
+
+        /**
+         * 刮削中途两次落盘之间的最小时间窗：即使条数到了 SAVE_BATCH，距上次落盘不足这个
+         * 间隔也先攒着，避免网络很快（或命中缓存重刮）时退化成高频整表写。
+         */
+        const val SAVE_MIN_INTERVAL_MS = 10_000L
 
         /** 测速读取量：8MB 够摊平首包抖动；太大会让用户干等好几秒 */
         const val SPEED_SAMPLE_BYTES = 8L * 1024 * 1024

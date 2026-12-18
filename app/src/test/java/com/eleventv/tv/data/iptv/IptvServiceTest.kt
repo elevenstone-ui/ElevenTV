@@ -321,4 +321,46 @@ class IptvServiceTest {
         assertTrue(r.channels.isEmpty())
         assertEquals(IptvService.ERR_NETWORK, r.error)
     }
+
+    @Test
+    fun `invalidate drops memo so restored cache is used on next refresh`() = runBlocking {
+        val storeFile = File(System.getProperty("java.io.tmpdir"), "eleventv_iptv_test_inv_${System.nanoTime()}.json")
+        val store = JsonStore(storeFile)
+        val url = "https://x/cn.m3u"
+        val otherM3u = "#EXTM3U\n#EXTINF:-1 ,RESTORED\nhttp://a/restored.m3u8"
+        val seenHeaders = mutableListOf<Map<String, String>>()
+        var code = 200
+        val service = IptvService(store) { _, headers ->
+            seenHeaders += headers
+            when (code) {
+                200 -> Http.ResponseMeta(code = 200, etag = "old", lastModified = "L", body = sampleM3u)
+                else -> Http.ResponseMeta(code = 304, etag = "old", lastModified = "L", body = null)
+            }
+        }
+
+        // 先正常抓一次，让进程内整表缓存有旧条目
+        assertEquals(2, service.refresh(url).channels.size)
+
+        // 模拟备份恢复替磁盘换上一份不同的缓存
+        val serializer = MapSerializer(String.serializer(), IptvService.CacheEntry.serializer())
+        store.write(
+            serializer,
+            mapOf(
+                url to IptvService.CacheEntry(
+                    url = url,
+                    etag = "restored",
+                    lastModified = "L2",
+                    text = otherM3u,
+                    fetchedAt = System.currentTimeMillis(),
+                ),
+            ),
+        )
+
+        code = 304
+        service.invalidate()
+        val restored = service.refresh(url)
+
+        assertEquals("恢复后应发送磁盘上的新 ETag", "restored", seenHeaders.last()["If-None-Match"])
+        assertEquals("RESTORED", restored.channels.single().name)
+    }
 }

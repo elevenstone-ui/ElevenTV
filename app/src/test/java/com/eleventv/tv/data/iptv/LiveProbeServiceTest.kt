@@ -15,6 +15,7 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * [LiveProbeService] 的纯逻辑单测。
@@ -168,5 +169,44 @@ class LiveProbeServiceTest {
 
         assertEquals(250, service.cached().size)
         assertEquals(250, store.read(probeMapSerializer, emptyMap()).size)
+    }
+
+    @Test
+    fun `probing respects concurrency limit and reports every channel`() = runBlocking {
+        val active = AtomicInteger(0)
+        val peak = AtomicInteger(0)
+        val seen = Collections.synchronizedSet(mutableSetOf<String>())
+        val service = LiveProbeService(store, probe = { url ->
+            val now = active.incrementAndGet()
+            peak.accumulateAndGet(now, ::maxOf)
+            delay(15)
+            active.decrementAndGet()
+            url.contains("ok")
+        })
+        val channels = (1..24).map { ch("c$it", "http://x/${if (it % 2 == 0) "ok" else "bad"}$it.m3u8") }
+
+        service.run(channels, concurrency = 3) { id, _ -> seen += id }
+
+        assertEquals(24, seen.size)
+        assertTrue("并发探测数不应超过 concurrency=3，实际峰值 ${peak.get()}", peak.get() <= 3)
+    }
+
+    @Test
+    fun `memo is not updated when persisting to disk fails`() = runBlocking {
+        // 目标路径是一个非空目录 → JsonStore.write 必然失败；此时内存副本不能更新，
+        // 否则界面会看到一份没落盘、下次启动就消失的探测结果。
+        val dir = File.createTempFile("live_probe_baddir", "").apply { delete(); mkdirs() }
+        try {
+            val badTarget = File(dir, "live_probe.json").apply { mkdirs() }
+            File(badTarget, "keep").writeText("x")
+            val badStore = JsonStore(badTarget)
+            val service = LiveProbeService(badStore, probe = { true })
+
+            service.run(listOf(ch("x"))) { _, _ -> }
+
+            assertTrue("写盘失败时不应更新内存副本", service.cached().isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

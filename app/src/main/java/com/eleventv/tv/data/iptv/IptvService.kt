@@ -63,12 +63,12 @@ class IptvService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return networkFallback(cached)
+            return networkFallback(url, cached)
         }
 
         // 304：服务端没变，复用缓存文本
         if (meta.code == 304 && cached != null && cached.text.isNotEmpty()) {
-            val cachedChannels = M3UParser.parseM3U(cached.text)
+            val cachedChannels = parseCached(url, cached.text)
             return IptvResult(
                 channels = cachedChannels,
                 stale = false,
@@ -81,7 +81,7 @@ class IptvService(
         // 2xx：新文本，写缓存。orEmpty 兜底空串，非 2xx 时 body 本就是 null。
         val freshText = meta.body.orEmpty()
         if (meta.code in 200..299) {
-            val parsed = M3UParser.parseM3U(freshText)
+            val parsed = parseCached(url, freshText)
             if (parsed.isNotEmpty()) {
                 saveCache(url, meta.etag, meta.lastModified, freshText)
                 return IptvResult(
@@ -93,7 +93,7 @@ class IptvService(
             // 2xx 但一个频道都解析不出来（典型：源站挂了返回 HTML 错误页 / 空列表 M3U）：
             // 绝不能写缓存——否则上一份好源被垃圾内容覆盖，下次失败回落时也拿不到台；
             // 有旧缓存就回落（stale），没有就报 ERR_EMPTY，让页面显示「拉取失败」而不是空列表。
-            val fallback = cached?.text?.takeIf { it.isNotEmpty() }?.let { M3UParser.parseM3U(it) }.orEmpty()
+            val fallback = cached?.text?.takeIf { it.isNotEmpty() }?.let { parseCached(url, it) }.orEmpty()
             return IptvResult(
                 channels = fallback,
                 stale = fallback.isNotEmpty(),
@@ -108,14 +108,14 @@ class IptvService(
         }
 
         // 拉取失败（网络错 / 5xx）：回落缓存文本（若有），标记 stale，错误统一记为网络失败
-        return networkFallback(cached)
+        return networkFallback(url, cached)
     }
 
     /** 网络失败（含 fetch 抛异常）：有可用缓存文本就回落并标 stale，没有就报网络失败 */
-    private fun networkFallback(cached: CacheEntry?): IptvResult =
+    private fun networkFallback(url: String, cached: CacheEntry?): IptvResult =
         if (cached != null && cached.text.isNotEmpty()) {
             IptvResult(
-                channels = M3UParser.parseM3U(cached.text),
+                channels = parseCached(url, cached.text),
                 stale = true,
                 fetchedAt = cached.fetchedAt,
                 error = ERR_NETWORK,
@@ -166,8 +166,52 @@ class IptvService(
      */
     private val cacheMutex = Mutex()
 
+    /**
+     * 整表缓存的内存副本（进程内只读一次磁盘）。
+     *
+     * 每次 refresh 的「读缓存 → 写缓存」都要用整表；旧实现每次都从磁盘反序列化
+     * 最多 8 份、单份可达 2MB 的 M3U，纯浪费。写盘成功后同步更新副本；备份恢复等
+     * 外部改写磁盘的场景由 [invalidate] 显式失效。
+     */
+    @Volatile
+    private var cacheMemo: Map<String, CacheEntry>? = null
+
     private fun loadCache(): Map<String, CacheEntry> =
-        store.read(MAP_SERIALIZER, emptyMap())
+        cacheMemo ?: store.read(MAP_SERIALIZER, emptyMap()).also { cacheMemo = it }
+
+    /**
+     * 丢弃进程内缓存副本与解析结果。
+     *
+     * 备份恢复会改写 `iptv_cache.json`，必须让下一次 refresh 重新读盘；
+     * 不失效的话会继续用恢复前的整表，并把恢复回来的内容覆盖掉。
+     */
+    fun invalidate() {
+        cacheMemo = null
+        synchronized(parseLock) { parsedCache.clear() }
+    }
+
+    /**
+     * 解析结果缓存：304 / 网络失败回落时直接复用上次解析出的频道列表，避免对同一份
+     * 2MB 原文反复跑 [M3UParser.parseM3U]。按 URL + 原文内容判定命中，原文被新内容替换
+     * 后自然重解析；上限与缓存源数一致，防无限积累。
+     */
+    private val parseLock = Any()
+    private val parsedCache = HashMap<String, ParsedCacheEntry>()
+
+    private data class ParsedCacheEntry(val text: String, val channels: List<LiveChannel>)
+
+    private fun parseCached(url: String, text: String): List<LiveChannel> {
+        synchronized(parseLock) {
+            val hit = parsedCache[url]
+            if (hit != null && hit.text == text) return hit.channels
+        }
+        val channels = M3UParser.parseM3U(text)
+        synchronized(parseLock) {
+            if (parsedCache.size >= MAX_CACHED_SOURCES) parsedCache.clear()
+            parsedCache[url] = ParsedCacheEntry(text, channels)
+        }
+        return channels
+    }
 
     /**
      * 把某个源的原文与校验头写进缓存。
@@ -192,7 +236,9 @@ class IptvService(
                     .forEach { remove(it.key) }
             }
         }
-        store.write(MAP_SERIALIZER, next)
+        if (store.write(MAP_SERIALIZER, next)) {
+            cacheMemo = next
+        }
     }
 
     /** 某个源的缓存条目：原文 + 校验头 + 抓取时间。 */

@@ -17,19 +17,25 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.eleventv.tv.ImageCache
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.CastMember
 import com.eleventv.tv.data.model.MediaKind
@@ -52,6 +58,28 @@ import com.eleventv.tv.ui.labelRes
  * 的推导保持一致（[com.eleventv.tv.ui.design.FocusGeometryTest] 钉着）。
  */
 private const val CARD_FOCUS_SCALE = 1.06f
+
+/**
+ * 列表卡片图片请求（2.2.30 / 性能路线图 S3）。
+ *
+ * 显式按显示槽位锁定解码尺寸（与卡片尺寸一致，不依赖约束推断），并关闭 crossfade：
+ * 电视遥控器快速连按时，大量列表项同时做淡入会产生无谓的 alpha 混合过绘。
+ * 首页 Hero / 详情背景等大图不走这里，仍保留全局 crossfade。
+ */
+@Composable
+private fun rememberCardImageRequest(data: String, width: Dp, height: Dp): ImageRequest {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val pxW = with(density) { width.roundToPx() }
+    val pxH = with(density) { height.roundToPx() }
+    return remember(data, pxW, pxH) {
+        ImageRequest.Builder(context)
+            .data(data)
+            .size(pxW, pxH)
+            .crossfade(false)
+            .build()
+    }
+}
 
 /**
  * 竖版海报卡（120×180dp，2:3）。
@@ -101,7 +129,9 @@ fun PosterCard(
                 val poster = item.images.poster?.url
                 if (!poster.isNullOrBlank()) {
                     AsyncImage(
-                        model = poster,
+                        model = rememberCardImageRequest(
+                            ImageCache.cardPosterUrl(poster), D.PosterW, D.PosterH,
+                        ),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -307,7 +337,7 @@ fun WideCard(
                 val art = item.images.backdrop?.url ?: item.images.poster?.url
                 if (!art.isNullOrBlank()) {
                     AsyncImage(
-                        model = art,
+                        model = rememberCardImageRequest(art, D.WideW, D.WideH),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -404,7 +434,7 @@ fun EpisodePosterCard(
             ) {
                 if (!stillUrl.isNullOrBlank()) {
                     AsyncImage(
-                        model = stillUrl,
+                        model = rememberCardImageRequest(stillUrl, D.EpisodeW, D.EpisodeH),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -540,7 +570,7 @@ fun CastCard(
             val avatar = member.profileUrl
             if (!avatar.isNullOrBlank()) {
                 AsyncImage(
-                    model = avatar,
+                    model = rememberCardImageRequest(avatar, D.CastAvatar, D.CastAvatar),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

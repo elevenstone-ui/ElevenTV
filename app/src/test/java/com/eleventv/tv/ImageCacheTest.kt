@@ -73,4 +73,41 @@ class ImageCacheTest {
         assertEquals("2.0 GB", ImageCache.formatBytes(2L * 1024 * 1024 * 1024))
         assertEquals("0 B", ImageCache.formatBytes(-5))
     }
+
+    @Test
+    fun `列表卡片海报档次收敛到 w342`() {
+        assertEquals(
+            "https://image.tmdb.org/t/p/w342/abc.jpg",
+            ImageCache.cardPosterUrl("https://image.tmdb.org/t/p/w500/abc.jpg"),
+        )
+        assertEquals(
+            "https://image.tmdb.org/t/p/w342/abc.jpg",
+            ImageCache.cardPosterUrl("https://image.tmdb.org/t/p/original/abc.jpg"),
+        )
+        assertEquals(
+            "https://image.tmdb.org/t/p/w342/abc.jpg",
+            ImageCache.cardPosterUrl("https://image.tmdb.org/t/p/w780/abc.jpg"),
+        )
+    }
+
+    @Test
+    fun `cardPosterUrl 兼容自建图片反代前缀`() {
+        assertEquals(
+            "https://img.proxy.example/t/p/w342/abc.jpg",
+            ImageCache.cardPosterUrl("https://img.proxy.example/t/p/w500/abc.jpg"),
+        )
+    }
+
+    @Test
+    fun `cardPosterUrl 不改非 TMDB 地址与空串`() {
+        val douban = "https://img1.doubanio.com/view/photo/s_ratio_poster/public/p123.jpg"
+        assertEquals(douban, ImageCache.cardPosterUrl(douban))
+        assertEquals("", ImageCache.cardPosterUrl(""))
+    }
+
+    @Test
+    fun `cardPosterUrl 不误伤尺寸段后没有斜杠的地址`() {
+        val weird = "https://example.com/t/p/w500x/abc.jpg"
+        assertEquals(weird, ImageCache.cardPosterUrl(weird))
+    }
 }

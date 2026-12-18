@@ -260,10 +260,32 @@ internal object DavHttp {
             )
         }
         val source = body.source()
-        if (source.request(MAX_BODY_BYTES.toLong() + 1L)) {
-            throw IOException("响应体过大，超过 ${MAX_BODY_BYTES / 1024 / 1024}MB")
+        // 有 Content-Length 时按声明大小精确分配一次并分块读满：不再像旧实现那样先让
+        // Okio Buffer 攒满整段再 readByteArray() 复制一次，峰值内存减半。
+        if (declared >= 0) {
+            val out = ByteArray(declared.toInt())
+            var offset = 0
+            while (offset < out.size) {
+                val n = source.read(out, offset, out.size - offset)
+                if (n < 0) break
+                offset += n
+            }
+            return if (offset == out.size) out else out.copyOf(offset)
         }
-        return source.buffer.readByteArray()
+        // 长度未知（chunked）：边读边限长，超过上限立刻中断，不把整个响应攒进 Buffer
+        val out = java.io.ByteArrayOutputStream(32 * 1024)
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = source.read(buf, 0, buf.size)
+            if (n < 0) break
+            total += n
+            if (total > MAX_BODY_BYTES) {
+                throw IOException("响应体过大，超过 ${MAX_BODY_BYTES / 1024 / 1024}MB")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     /**

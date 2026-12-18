@@ -1,5 +1,6 @@
 package com.eleventv.tv.data.store
 
+import com.eleventv.tv.data.util.PerfStats
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import org.junit.Assert.assertEquals
@@ -87,5 +88,49 @@ class JsonStoreTest {
 
         assertFalse("主文件应被删除", file.exists())
         assertFalse("备份也要删，否则会留下再也不会被用到的孤儿副本", File(dir, "track_prefs.json.bak").exists())
+    }
+
+    @Test
+    fun `写失败后不残留临时文件`() {
+        val dir = tmp.newFolder("data-writefail")
+        // 目标路径是非空目录 → 写入/替换必然失败
+        val file = File(dir, "library.json").apply { mkdirs() }
+        File(file, "keep").writeText("x")
+        val store = JsonStore(file)
+
+        assertFalse(store.write(strings, listOf("a")))
+
+        assertFalse("失败的写入不能留下 .tmp 垃圾", File(dir, "library.json.tmp").exists())
+    }
+
+    @Test
+    fun `流式写入的输出与标准 JSON 编码逐字节一致`() {
+        PerfStats.reset()
+        val dir = tmp.newFolder("data-stream")
+        val file = File(dir, "library.json")
+        val values = listOf("a", "中文海报", "line\nbreak", "quote\"", "tab\t")
+        val store = JsonStore(file)
+
+        assertTrue(store.write(strings, values))
+
+        val expected = "[\"a\",\"中文海报\",\"line\\nbreak\",\"quote\\\"\",\"tab\\t\"]"
+        assertEquals("流式编码必须产出与旧实现一致的 UTF-8 JSON", expected, file.readText())
+        assertEquals(1L, PerfStats.count(PerfStats.KEY_WRITE_COUNT))
+        assertEquals(file.length(), PerfStats.count(PerfStats.KEY_WRITE_BYTES))
+        assertEquals(0L, PerfStats.count(PerfStats.KEY_WRITE_FAIL))
+    }
+
+    @Test
+    fun `写失败计入失败计数而不是成功次数`() {
+        PerfStats.reset()
+        val dir = tmp.newFolder("data-fail-count")
+        val file = File(dir, "library.json").apply { mkdirs() }
+        File(file, "keep").writeText("x")
+        val store = JsonStore(file)
+
+        assertFalse(store.write(strings, listOf("a")))
+
+        assertEquals(1L, PerfStats.count(PerfStats.KEY_WRITE_FAIL))
+        assertEquals(0L, PerfStats.count(PerfStats.KEY_WRITE_COUNT))
     }
 }

@@ -80,6 +80,7 @@ object SmbIoStats {
      * 文案走资源键，调用方传 [Resources] 决定语言；纯统计对象本身不持有 Context，
      * 与 [HttpIoStats] 对齐。[lastError] 是异常原文，各语言都不翻译。
      */
+    @Synchronized
     fun summary(res: android.content.res.Resources): String = when {
         !active -> ""
         bytesRead <= 0 -> {

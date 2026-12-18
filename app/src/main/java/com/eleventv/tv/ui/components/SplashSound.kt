@@ -75,8 +75,14 @@ class SplashSound(private val context: Context) {
         // 加载失败必须可见：以前没有 listener，URI 写错时 logcat 里一个字都没有，
         // 只能靠「怎么没声音」猜。
         exo.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                // 1 秒音效播完立即释放解码器与播放线程，不等 Activity.onDestroy
+                if (playbackState == Player.STATE_ENDED) release()
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 Log.w(TAG, "启动音效播放失败：code=${error.errorCode} ${error.message}", error)
+                release()
             }
         })
         val uri = Uri.parse("android.resource://${context.packageName}/${R.raw.splash_audio}")
@@ -90,7 +96,6 @@ class SplashSound(private val context: Context) {
         active = false
         player?.let {
             try {
-                it.stop()
                 it.release()
             } catch (_: Exception) {
             }

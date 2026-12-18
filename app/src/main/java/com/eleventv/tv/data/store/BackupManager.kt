@@ -599,23 +599,16 @@ class BackupManager internal constructor(
     )
 
     private fun parseManifest(text: String): Manifest? {
-        val format = regexInt(text, "\"format\"\\s*:\\s*(\\d+)") ?: return null
-        val created = regexStr(text, "\"created\"\\s*:\\s*\"([^\"]*)\"") ?: return null
+        val format = FORMAT_REGEX.find(text)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val created = CREATED_REGEX.find(text)?.groupValues?.get(1) ?: return null
         // 条目是 {"name":..,"size":..,"sha256":..} 的序列，逐段抓
         val items = mutableListOf<Manifest.Item>()
-        val itemRegex = Regex("\\{\"name\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"size\"\\s*:\\s*(\\d+)\\s*,\\s*\"sha256\"\\s*:\\s*\"([0-9a-f]+)\"\\}")
-        itemRegex.findAll(text).forEach { m ->
+        ITEM_REGEX.findAll(text).forEach { m ->
             items += Manifest.Item(m.groupValues[1], m.groupValues[2].toLong(), m.groupValues[3])
         }
         if (items.isEmpty()) return null
         return Manifest(format, created, items)
     }
-
-    private fun regexInt(text: String, pattern: String): Int? =
-        Regex(pattern).find(text)?.groupValues?.get(1)?.toIntOrNull()
-
-    private fun regexStr(text: String, pattern: String): String? =
-        Regex(pattern).find(text)?.groupValues?.get(1)
 
     private fun hex(bytes: ByteArray): String {
         val out = StringBuilder(bytes.size * 2)
@@ -626,9 +619,31 @@ class BackupManager internal constructor(
         return out.toString()
     }
 
-    private fun escape(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"")
+    /** JSON 字符串转义：除引号/反斜杠外，控制字符也按 JSON 规范转义，避免生成非法 manifest */
+    private fun escape(s: String): String {
+        val out = StringBuilder(s.length + 8)
+        for (c in s) {
+            when (c) {
+                '\\' -> out.append("\\\\")
+                '"' -> out.append("\\\"")
+                '\n' -> out.append("\\n")
+                '\r' -> out.append("\\r")
+                '\t' -> out.append("\\t")
+                '\b' -> out.append("\\b")
+                '\u000C' -> out.append("\\f")
+                else -> if (c < ' ') out.append("\\u%04x".format(c.code)) else out.append(c)
+            }
+        }
+        return out.toString()
+    }
 
     companion object {
+        // manifest 解析在每次 inspect / restore / 启动恢复都会走，正则只编译一次
+        private val FORMAT_REGEX = Regex("\"format\"\\s*:\\s*(\\d+)")
+        private val CREATED_REGEX = Regex("\"created\"\\s*:\\s*\"([^\"]*)\"")
+        private val ITEM_REGEX =
+            Regex("\\{\"name\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"size\"\\s*:\\s*(\\d+)\\s*,\\s*\"sha256\"\\s*:\\s*\"([0-9a-f]+)\"\\}")
+
         /** 受管数据文件——与 LocalRepository 的 store 一一对应，不含 subs/ 字幕目录 */
         private val DATA_FILES = listOf(
             "servers.json",

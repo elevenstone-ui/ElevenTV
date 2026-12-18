@@ -1034,9 +1034,13 @@ class PlayerState(
         armAutoHide()
     }
 
+    private val clearToast = Runnable { toast = null }
+
     private fun showToast(text: String) {
         toast = text
-        handler.postDelayed({ toast = null }, 1600)
+        // 连续弹提示时先撤掉上一条的清空定时，否则新提示会被上一条的回调提前清掉
+        handler.removeCallbacks(clearToast)
+        handler.postDelayed(clearToast, 1600)
     }
 
     // ---------------- 轨道 ----------------

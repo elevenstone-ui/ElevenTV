@@ -1,9 +1,13 @@
 package com.eleventv.tv.data.store
 
 import android.util.Log
+import com.eleventv.tv.data.util.PerfStats
 import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerializationStrategy
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
@@ -163,22 +167,36 @@ class JsonStore(
         }
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
     fun <T> write(serializer: SerializationStrategy<T>, value: T): Boolean = synchronized(lock) {
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, file.name + ".tmp")
+        val startedNs = System.nanoTime()
+        var written = 0L
         val ok = runCatching {
-            val bytes = json.encodeToString(serializer, value).toByteArray(Charsets.UTF_8)
+            // 流式编码（2.2.30 / 性能路线图 S2）：不再 encodeToString() 出整份 String
+            // 再 toByteArray() 复制第二份；直接编码进 .tmp 的缓冲流，写完 flush + fsync。
+            // 输出字节与旧实现完全一致（UTF-8 JSON），由 JsonStoreTest 逐字节钉住。
             FileOutputStream(tmp).use { out ->
-                out.write(bytes)
-                out.flush()
-                out.fd.sync()          // 关键：数据先于 rename 落到块设备
+                val buffered = BufferedOutputStream(out, WRITE_BUFFER_BYTES)
+                json.encodeToStream(serializer, value, buffered)
+                buffered.flush()
+                out.fd.sync()          // 关键：缓冲层先刷出，数据再于 rename 前落到块设备
+                written = tmp.length()
             }
             replace(tmp, file)
         }.getOrElse { e ->
-            Log.w(TAG, "写入 ${file.name} 失败", e)
+            runCatching { Log.w(TAG, "写入 ${file.name} 失败", e) }
             false
         }
-        if (!ok) Log.w(TAG, "写入 ${file.name} 未成功，旧文件保持不变")
+        if (ok) {
+            PerfStats.recordWrite(written, (System.nanoTime() - startedNs) / 1_000_000L)
+        } else {
+            PerfStats.recordWriteFailure()
+            // 失败时清掉半截 .tmp，别在数据目录里留垃圾（旧文件保持不变）
+            runCatching { if (tmp.exists()) tmp.delete() }
+            runCatching { Log.w(TAG, "写入 ${file.name} 未成功，旧文件保持不变") }
+        }
         ok
     }
 
@@ -249,5 +267,8 @@ class JsonStore(
 
         /** 降级替换时保存旧目标的恢复副本后缀 */
         const val RECOVERY_SUFFIX = ".replace-recovery"
+
+        /** 流式写盘的缓冲区大小：32KB 够摊平系统调用，又不至于在大库上占内存 */
+        const val WRITE_BUFFER_BYTES = 32 * 1024
     }
 }

@@ -2,13 +2,9 @@ package com.eleventv.tv.data.iptv
 
 import android.util.Log
 import com.eleventv.tv.data.store.JsonStore
+import com.eleventv.tv.data.util.runBounded
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.joinAll
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import okhttp3.Call
@@ -18,6 +14,7 @@ import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
 /**
@@ -191,7 +188,7 @@ class LiveProbeService(
      *
      * - 缓存新鲜的结果**立即**回调（不重探），让 UI 马上拿到已知的「有/无信号」；
      * - 其余按 [concurrency] 限并发探测，每出一个结果回调一次；
-     * - 探测结果累计后定期落盘（每 [FLUSH_EVERY] 条一次），结束再兜底写一次。
+     * - 探测过程中按时间窗节流落盘，结束再兜底写一次。
      *
      * 本函数**不**保证不重复：同一频道并发进来两条会各探一次。调用方（repo）用
      * 单飞 Job 保证同一时刻只有一批在跑。
@@ -218,27 +215,24 @@ class LiveProbeService(
         }
         if (toProbe.isEmpty()) return
 
-        // 2) 并发探测，结果边出边存
+        // 2) 并发探测，结果边出边存。
+        // 用固定 worker 数消费，而不是给每个频道起一个协程：上千台一次性 launch 会先排队
+        // 上千个协程对象才轮到 Semaphore 限流，纯浪费内存与调度。
         val updated = java.util.concurrent.ConcurrentHashMap<String, ProbeEntry>(cache)
-        val pending = java.util.concurrent.atomic.AtomicInteger(0)
+        val lastFlushAt = AtomicLong(0L)
         try {
-            coroutineScope {
-                val sem = Semaphore(concurrency.coerceAtLeast(1))
-                toProbe.map { channel ->
-                    launch(Dispatchers.IO) {
-                        sem.withPermit {
-                            val alive = probe(channel.url)
-                            updated[channel.id] = ProbeEntry(alive, System.currentTimeMillis())
-                            onResult(channel.id, alive)
-                        }
-                        // 落盘放**许可位之外**：序列化上万条要 O(n)，占着许可位会拖慢探测速率。
-                        // 多个协程同时到这里，JsonStore.write 内部已加锁，不会写坏文件。
-                        // 中途被取消也不至于把已探的全丢。
-                        if (pending.incrementAndGet() % FLUSH_EVERY == 0) {
-                            persist(updated)
-                        }
-                    }
-                }.joinAll()
+            runBounded(toProbe, concurrency.coerceAtLeast(1), Dispatchers.IO) { channel ->
+                val alive = probe(channel.url)
+                updated[channel.id] = ProbeEntry(alive, System.currentTimeMillis())
+                onResult(channel.id, alive)
+                // 按时间窗节流落盘：整表序列化 + fsync 是 O(n) 的重操作，不能每探一条就做，
+                // 也不该按固定条数频繁触发（慢源下可能几秒一次）。落盘在 worker 内执行，
+                // 多个 worker 同时到达时由 [persist] 的锁串行化。
+                val nowMs = System.currentTimeMillis()
+                val last = lastFlushAt.get()
+                if (nowMs - last >= FLUSH_INTERVAL_MS && lastFlushAt.compareAndSet(last, nowMs)) {
+                    persist(updated)
+                }
             }
         } finally {
             // 3) 收尾兜底写：正常结束写一次；被取消（离开直播页 / 切栏目）也写一次，
@@ -248,12 +242,18 @@ class LiveProbeService(
         }
     }
 
-    /** 落盘并同步内存副本；顺手裁掉超长过期项，缓存别随源更新无限膨胀 */
+    /**
+     * 落盘并同步内存副本；顺手裁掉超长过期项，缓存别随源更新无限膨胀。
+     *
+     * 只有 [JsonStore.write] 返回 true（已 fsync + rename 成功）才更新 [memo]：
+     * 写盘失败时保留旧副本，磁盘与内存仍然一致，下次读取不会返回一份没落盘的数据。
+     */
     private fun persist(updated: Map<String, ProbeEntry>) {
         synchronized(persistLock) {
             val pruned = prune(updated, System.currentTimeMillis())
-            memo = pruned
-            store.write(serializer, pruned)
+            if (store.write(serializer, pruned)) {
+                memo = pruned
+            }
         }
     }
 
@@ -274,11 +274,11 @@ class LiveProbeService(
         const val DEFAULT_CONCURRENCY = 8
 
         /**
-         * 每探出多少条落盘一次。
+         * 探测过程中两次落盘之间的最小间隔。
          *
-         * 整张表（可能上万条）每次序列化都要 O(n)，写太勤会明显拖慢探测协程；
-         * 每 100 条一次，即使中途被杀也只丢最近不到 100 条结果。
+         * 整张表（可能上万条）每次序列化都要 O(n) 并 fsync，写太勤会明显拖慢探测；
+         * 结束时 finally 还会兜底写一次，中途被取消最多丢最近 2 秒内的结果。
          */
-        private const val FLUSH_EVERY = 100
+        private const val FLUSH_INTERVAL_MS = 2_000L
     }
 }

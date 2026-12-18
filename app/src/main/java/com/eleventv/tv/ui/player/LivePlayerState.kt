@@ -2,9 +2,6 @@ package com.eleventv.tv.ui.player
 
 import android.content.Context
 import com.eleventv.tv.R
-import android.os.Handler
-import android.os.Looper
-import android.util.Log
 import android.view.KeyEvent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,8 +56,6 @@ class LivePlayerState(
     /** 屏幕外暴露给 SurfaceView 绑定的 ExoPlayer（与 [PlayerState.surfacePlayer] 同款用法） */
     internal val surfacePlayer: ExoPlayer = buildPlayer()
 
-    private val handler = Handler(Looper.getMainLooper())
-
     @Volatile
     private var released = false
 
@@ -113,7 +108,6 @@ class LivePlayerState(
 
     override fun release() {
         released = true
-        handler.removeCallbacksAndMessages(null)
         runCatching { surfacePlayer.release() }
     }
 
@@ -209,12 +203,21 @@ class LivePlayerState(
         }
     }
 
+    override fun onIsPlayingChanged(playing: Boolean) {
+        // 媒体键暂停/恢复直播不一定伴随 onPlaybackStateChanged（READY 态内切换），
+        // 单独跟随该回调才能让界面播放态与 ExoPlayer 同步
+        isPlaying = playing
+    }
+
     override fun onPlayerError(e: PlaybackException) {
-        // 直播链接随时会挂：给明确错误态，而不是黑屏卡死
-        error = when (e.errorCodeName) {
-            "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED" ->
+        // 直播链接随时会挂：给明确错误态，而不是黑屏卡死。
+        // 按错误码整型比对：原先比对的是不存在的常量字符串
+        // "ERROR_CODE_IO_NON_200_HTTP_STATUS_CODE"（Media3 实际名为
+        // ERROR_CODE_IO_BAD_HTTP_STATUS），403/404/500 永远落不到专用提示分支。
+        error = when (e.errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ->
                 context.getString(R.string.live_err_unreachable)
-            "ERROR_CODE_IO_NON_200_HTTP_STATUS_CODE" ->
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
                 context.getString(R.string.live_err_forbidden_fmt, e.errorCode.toString())
             else -> context.getString(R.string.live_err_generic_fmt, e.errorCodeName)
         }

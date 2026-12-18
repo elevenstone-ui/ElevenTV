@@ -129,7 +129,9 @@ class SmbConnection internal constructor(
      */
     val alive: Boolean get() = runCatching { connection.isConnected }.getOrDefault(false)
 
-    private fun diskShare(): DiskShare = shares.getOrPut(server.share) {
+    // ConcurrentHashMap 上的 Kotlin getOrPut 不是原子操作：并发首连会重复 connectShare
+    // 并泄漏一个 DiskShare；computeIfAbsent 才对同一 key 只执行一次
+    private fun diskShare(): DiskShare = shares.computeIfAbsent(server.share) {
         try {
             session.connectShare(server.share) as DiskShare
         } catch (e: Exception) {
