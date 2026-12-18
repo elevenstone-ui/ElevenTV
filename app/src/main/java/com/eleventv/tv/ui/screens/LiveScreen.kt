@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -190,6 +191,11 @@ fun LiveScreen(
     // 台名筛选：打几个字就把上千台收窄到几个（匹配台名 / 分组 / 语言，忽略大小写）。
     var query by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
+    // 每个栏目独立列表滚动状态（2.2.35）：LazyColumn 在三个栏目间是同一调用点，
+    // 若共用一个 state，深滚到 30+ 行再切收藏会沿用旧滚动位置——列表从中段开始显示，
+    // 首行在视口外未参与组合，listFocus 绑不到节点，遥控器按→静默失败。
+    // 按 tab 重建后每次切栏都从顶部开始，锚点首行必定已组合。
+    val listState = remember(tab) { LazyListState() }
     LaunchedEffect(tab) {
         query = ""
         expanded = false
@@ -223,6 +229,18 @@ fun LiveScreen(
     // 用 shownChannels 而不是 filtered：搜索和折叠不该让右栏空掉。
     val previewChannel = remember(shownChannels, focusedChannelId) {
         shownChannels.firstOrNull { it.id == focusedChannelId } ?: shownChannels.firstOrNull()
+    }
+
+    // 列表里可以挂 listFocus 的那一行（2.2.35）：优先当前聚焦且仍在可见列表里的那台，
+    // 否则第一台。旧实现只认「focusedChannelId 或首行」，聚焦项被搜索筛掉时 requester
+    // 直接悬空；统一由 [liveListAnchorId] 决定并由单测守住。
+    val listAnchorId = remember(focusedChannelId, visible) {
+        liveListAnchorId(focusedChannelId, visible.map { it.id })
+    }
+
+    // 筛选词变化会整体换掉列表内容：回到顶部，别让旧深滚动位把结果留在视口外。
+    LaunchedEffect(trimmedQuery) {
+        if (listState.firstVisibleItemIndex != 0) listState.scrollToItem(0)
     }
 
     /** 拉当前栏目：先取消上一次没跑完的，避免切栏目的旧请求覆盖新结果 */
@@ -292,6 +310,30 @@ fun LiveScreen(
         scope.launch { repo.toggleLiveFavorite(channel) }
     }
 
+    /**
+     * 把焦点交给中栏频道列表（2.2.35）。
+     *
+     * 在视口里就直接 requestFocus；锚点行暂时不在组合内（例如展开后它被滚出视口、
+     * 或筛选变化后列表停在旧位置）时，先滚到它再请求——否则 requester 没有节点可绑，
+     * requestFocus 被 runCatching 吞掉，遥控器上就是「按→没反应」。
+     */
+    fun focusChannelList() {
+        val id = listAnchorId ?: return
+        val index = visible.indexOfFirst { it.id == id }
+        if (index < 0) return
+        if (listState.layoutInfo.visibleItemsInfo.any { it.key == id }) {
+            runCatching { listFocus.requestFocus() }
+            return
+        }
+        scope.launch {
+            listState.scrollToItem(index)
+            // 等滚入的项完成组合与布局，FocusRequester 才有节点可聚焦
+            withFrameNanos { }
+            withFrameNanos { }
+            runCatching { listFocus.requestFocus() }
+        }
+    }
+
     Row(
         modifier = modifier
             .fillMaxSize()
@@ -300,9 +342,14 @@ fun LiveScreen(
         // ---- 左栏：分类 ----
         CategoryRail(
             selected = tab,
-            onPick = { tab = it },
+            onPick = { next ->
+                // 换栏时同步清掉上一栏的聚焦频道：否则首帧锚点会指向只在旧栏目存在的 id，
+                // requester 无处可绑；LaunchedEffect(tab) 仍会兜底再清一次
+                if (next != tab) focusedChannelId = null
+                tab = next
+            },
             entryRequester = railFocus,
-            onRight = { runCatching { listFocus.requestFocus() } },
+            onRight = { focusChannelList() },
             modifier = Modifier
                 .fillMaxHeight()
                 .padding(start = D.ScreenPaddingX, top = D.Xl, bottom = D.Xl),
@@ -431,6 +478,7 @@ fun LiveScreen(
                 }
                 else -> {
                     LazyColumn(
+                        state = listState,
                         contentPadding = PaddingValues(
                             // 收藏栏没有表头/搜索框，首行直接贴中栏顶边（与左右两栏顶边对齐）；
                             // 底部也不留 96dp 空白，末项落在中栏底边，和右栏底边同线。
@@ -465,11 +513,8 @@ fun LiveScreen(
                                 isFavorite = channel.id in favoriteIds,
                                 onToggleFavorite = { toggleFavorite(channel) },
                                 onFocused = { focusedChannelId = channel.id },
-                                // 从右栏按左回来时，落在当前焦点那一台（没有就第一台）
-                                requester = listFocus.takeIf {
-                                    channel.id == focusedChannelId ||
-                                        (focusedChannelId == null && channel.id == visible.firstOrNull()?.id)
-                                },
+                                // 从右栏按左回来时，落在锚点那一台（当前聚焦台，没有就第一台）
+                                requester = listFocus.takeIf { channel.id == listAnchorId },
                             )
                         }
                         if (collapsed) {
@@ -495,7 +540,7 @@ fun LiveScreen(
             onPlay = { channel -> onPlayChannel(channel) },
             onToggleFavorite = { channel -> toggleFavorite(channel) },
             playFocus = previewFocus,
-            onLeft = { runCatching { listFocus.requestFocus() } },
+            onLeft = { focusChannelList() },
             modifier = Modifier
                 .width(380.dp)
                 .fillMaxHeight()
@@ -984,4 +1029,16 @@ private fun EpgProgramLine(
             )
         }
     }
+}
+
+/**
+ * 中栏列表的焦点锚点（2.2.35）：优先当前聚焦的频道（且它仍在当前可见列表里），
+ * 否则落在第一台；列表为空返回 null。
+ *
+ * 从顶部菜单/左栏「按→」进入列表、以及从右栏「按←」回列表，都聚焦这一行。
+ * 单独抽成纯函数是为了让「聚焦项被搜索筛掉 / 切栏后残留旧 id」这两个坑有单测守着。
+ */
+internal fun liveListAnchorId(focusedChannelId: String?, visibleIds: List<String>): String? {
+    if (focusedChannelId != null && visibleIds.any { it == focusedChannelId }) return focusedChannelId
+    return visibleIds.firstOrNull()
 }

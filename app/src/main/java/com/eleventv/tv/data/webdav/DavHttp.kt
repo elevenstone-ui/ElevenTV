@@ -82,12 +82,42 @@ internal object DavHttp {
      *
      * 每台服务器有自己的 pin；同一 pin 的重复请求必须复用同一个客户端，否则每次
      * `PROPFIND` 都重新建 `SSLContext`/连接池，扫描目录树时会退回到「每目录重握手」。
+     * 2.2.35（M3）：`getOrPut` 换成 `computeIfAbsent`，并发下同一 pin 只构建一次。
      */
     private val tlsClients = java.util.concurrent.ConcurrentHashMap<String, OkHttpClient>()
 
-    private fun clientFor(tlsFingerprint: String?): OkHttpClient {
-        val pin = tlsFingerprint?.let { SslTrust.normalizeFingerprint(it) } ?: return baseClient
-        return tlsClients.getOrPut(pin) {
+    /**
+     * 请求客户端缓存键（2.2.35 / M3）：归一化后的证书指纹 + 这通请求要用的两个超时。
+     * `pin == null` 表示只信系统 CA（[baseClient]）。
+     */
+    private data class ClientKey(
+        val pin: String?,
+        val connectTimeoutMs: Int,
+        val readTimeoutMs: Int,
+    )
+
+    /**
+     * 按 (指纹, connect/read 超时) 缓存的客户端。
+     *
+     * 2.2.35（M3）：原来 [exchange] / [playbackClient] 每次都 `newBuilder().build()` 一个
+     * 新 `OkHttpClient`。虽然共享连接池与 Dispatcher，但每次仍要复制整套配置、拦截器链
+     * 与超时调度引用；项目里超时组合只有少数几组固定值（扫描 10s/30s、播放 15s/30s 等），
+     * 按值缓存后每组只构建一次。
+     *
+     * 两张表分开：exchange 关闭重定向并带总超时 callTimeout；播放链路跟随同协议重定向、
+     * 不设总超时（长连接流式读），规则不同不能混用同一个实例。
+     */
+    private val exchangeClients =
+        java.util.concurrent.ConcurrentHashMap<ClientKey, OkHttpClient>()
+    private val playbackClients =
+        java.util.concurrent.ConcurrentHashMap<ClientKey, OkHttpClient>()
+
+    private fun normalizedPin(tlsFingerprint: String?): String? =
+        tlsFingerprint?.let { SslTrust.normalizeFingerprint(it) }
+
+    private fun tlsBaseClient(tlsFingerprint: String?): OkHttpClient {
+        val pin = normalizedPin(tlsFingerprint) ?: return baseClient
+        return tlsClients.computeIfAbsent(pin) {
             val tls = SslTrust.tlsConfig(setOf(pin))
             baseClient.newBuilder()
                 .sslSocketFactory(tls.socketFactory, tls.trustManager)
@@ -97,25 +127,62 @@ internal object DavHttp {
     }
 
     /**
+     * [exchange] / [exchangeStream] 用的客户端：关闭自动重定向、带总超时兜底。
+     *
+     * readTimeout 只管「两次读之间的间隙」，不约束整通请求的总时长：NAS 以极慢速度
+     * 吐 PROPFIND 响应时它会一直续命，扫描/播放就挂死在这一步。这里按调用方给的
+     * 超时兜住总时长——正常目录远到不了这个上限，只在「假活」时才触发。
+     *
+     * 2.2.9：从 `connect + read*4` 收到 `connect + read`。原来的 4 倍余量在
+     * WebDavStorage 的 10s/30s 下等于 **130 秒**：一个假活目录就能把整次扫描按住
+     * 两分多钟，`list()` 失败还会再重试一次；用户点「停止扫描」后，被取消的协程
+     * 也要等当前请求自己跑完才退出。40 秒仍然给慢 NAS 留了充分余量
+     * （正常局域网 PROPFIND 是几十到几百毫秒），超出这个量级基本就是假活。
+     */
+    internal fun exchangeClient(
+        tlsFingerprint: String?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+    ): OkHttpClient {
+        val key = ClientKey(normalizedPin(tlsFingerprint), connectTimeoutMs, readTimeoutMs)
+        return exchangeClients.computeIfAbsent(key) {
+            tlsBaseClient(tlsFingerprint).newBuilder()
+                .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .callTimeout(
+                    connectTimeoutMs.toLong() + readTimeoutMs.toLong(),
+                    TimeUnit.MILLISECONDS,
+                )
+                .build()
+        }
+    }
+
+    /** 仅单测观测：两张客户端缓存当前条目数，用于断言同参数复用、不同超时各建一份 */
+    internal fun cachedClientCountForTest(): Int = exchangeClients.size + playbackClients.size
+
+    /**
      * 播放链路用的 OkHttp 客户端（审查 2.2.27 P2）。
      *
      * 用法与 [exchange] 不同：Media3 播放器需要跟随同协议重定向、长连接读流、且超时/连接池
-     * 复用规则与 PROPFIND 不同。这里从 [clientFor] 派生，**只使用该服务器自己的 pin**
+     * 复用规则与 PROPFIND 不同。这里从 [tlsBaseClient] 派生，**只使用该服务器自己的 pin**
      * 配置 TLS——不再把全部 NAS 指纹合并进 `HttpsURLConnection` 进程级默认值。
      * 同一 pin 的连接池仍共享；[baseClient] 关闭跨协议重定向，与 Media3 默认行为一致。
+     * 2.2.35（M3）：按 (pin, connectTimeoutMs, readTimeoutMs) 缓存实例，不再每次请求重建。
      */
     internal fun playbackClient(
         tlsFingerprint: String?,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
     ): OkHttpClient {
-        val base = clientFor(tlsFingerprint)
-        return base.newBuilder()
-            .followRedirects(true)
-            .followSslRedirects(false)
-            .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            .build()
+        val key = ClientKey(normalizedPin(tlsFingerprint), connectTimeoutMs, readTimeoutMs)
+        return playbackClients.computeIfAbsent(key) {
+            tlsBaseClient(tlsFingerprint).newBuilder()
+                .followRedirects(true)
+                .followSslRedirects(false)
+                .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .build()
+        }
     }
 
     /**
@@ -151,26 +218,9 @@ internal object DavHttp {
          */
         tlsFingerprint: String? = null,
     ): DavResponse {
-        // newBuilder() 共享同一个 ConnectionPool / Dispatcher，只覆盖本次超时，
-        // 因此同一目录树里的连续请求能复用已建立的连接。
-        val client = clientFor(tlsFingerprint)
-            .newBuilder()
-            .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            // readTimeout 只管「两次读之间的间隙」，不约束整通请求的总时长：NAS 以极慢速度
-            // 吐 PROPFIND 响应时它会一直续命，扫描/播放就挂死在这一步。这里按调用方给的
-            // 超时兜住总时长——正常目录远到不了这个上限，只在「假活」时才触发。
-            //
-            // 2.2.9：从 `connect + read*4` 收到 `connect + read`。原来的 4 倍余量在
-            // WebDavStorage 的 10s/30s 下等于 **130 秒**：一个假活目录就能把整次扫描按住
-            // 两分多钟，`list()` 失败还会再重试一次；用户点「停止扫描」后，被取消的协程
-            // 也要等当前请求自己跑完才退出。40 秒仍然给慢 NAS 留了充分余量
-            // （正常局域网 PROPFIND 是几十到几百毫秒），超出这个量级基本就是假活。
-            .callTimeout(
-                connectTimeoutMs.toLong() + readTimeoutMs.toLong(),
-                TimeUnit.MILLISECONDS,
-            )
-            .build()
+        // 2.2.35（M3）：按 (pin, 超时) 复用缓存客户端（共享 ConnectionPool / Dispatcher），
+        // 不再每次请求 newBuilder().build()；同一目录树里的连续请求仍复用已建立的连接。
+        val client = exchangeClient(tlsFingerprint, connectTimeoutMs, readTimeoutMs)
 
         val builder = Request.Builder().url(url)
         for ((k, v) in headers) builder.header(k, v)
@@ -181,13 +231,7 @@ internal object DavHttp {
 
         return try {
             executeInterruptible(client, builder.build()).use { resp ->
-                val merged = LinkedHashMap<String, String>(resp.headers.size)
-                for (i in 0 until resp.headers.size) {
-                    val name = resp.headers.name(i).lowercase()
-                    val value = resp.headers.value(i)
-                    // 同名头按规范逗号拼接，与旧实现的 readHeaders 行为一致
-                    merged[name] = merged[name]?.let { "$it, $value" } ?: value
-                }
+                val merged = mergeHeaders(resp)
                 // 响应体读取必须**带边界**：以前是 `resp.body?.bytes()` 先整个读进内存、
                 // 再判 `bytes.size > MAX_BODY_BYTES`——上限检查发生在分配完之后，
                 // 服务器返回 200MB 的 PROPFIND 时低端盒子直接 OOM，
@@ -198,6 +242,127 @@ internal object DavHttp {
         } catch (e: IOException) {
             throw unwrap(e)
         }
+    }
+
+    /**
+     * 流式版本的 [exchange]（2.2.35 / M3）：响应体不先读进 ByteArray，而是以有界
+     * [java.io.InputStream] 交给 [onBody] 边收边解析（PROPFIND 大目录不再整包 + 解析器
+     * 两份占用）。
+     *
+     * 与 [exchange] 保持同一套语义：
+     * - 同样走 `enqueue + latch`，等待阶段被中断（协程取消）立即 `call.cancel()`；
+     * - 响应头同名逗号拼接、头名小写；未显式带 `Accept-Encoding` 时补 `identity`；
+     * - 响应体受 [maxBodyBytes] 约束：`Content-Length` 超限在进回调前就抛错，未知长度
+     *   （chunked）边读边计数，超过上限立刻抛错；线程被中断时下一次 read 抛
+     *   [InterruptedIOException]，[onBody] 退出后流被关闭（未读完的连接不会回池）；
+     * - [onBody] 正常返回或抛异常都会关闭响应；[IOException] 与网络异常一样先经
+     *   [unwrap] 解包再抛出，保证调用方按异常类型分流的文案继续生效。
+     *
+     * 注意：调用方只能在 [onBody] 内消费响应体，回调返回后流与响应均已关闭。
+     */
+    fun <T> exchangeStream(
+        url: String,
+        method: String,
+        body: ByteArray?,
+        headers: Map<String, String>,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        tlsFingerprint: String? = null,
+        maxBodyBytes: Int = MAX_BODY_BYTES,
+        onBody: (code: Int, headers: Map<String, String>, body: java.io.InputStream) -> T,
+    ): T {
+        val client = exchangeClient(tlsFingerprint, connectTimeoutMs, readTimeoutMs)
+        val builder = Request.Builder().url(url)
+        for ((k, v) in headers) builder.header(k, v)
+        if (!headers.keys.any { it.equals("Accept-Encoding", ignoreCase = true) }) {
+            builder.header("Accept-Encoding", "identity")
+        }
+        builder.method(method, body?.toRequestBody(xmlMediaType))
+        return try {
+            executeInterruptible(client, builder.build()).use { resp ->
+                val merged = mergeHeaders(resp)
+                val rawBody = resp.body
+                val declared = rawBody?.contentLength() ?: 0L
+                if (declared > maxBodyBytes) {
+                    throw IOException(
+                        "响应体过大：Content-Length $declared 超过上限 ${maxBodyBytes / 1024 / 1024}MB",
+                    )
+                }
+                val stream: java.io.InputStream = if (rawBody == null) {
+                    java.io.ByteArrayInputStream(ByteArray(0))
+                } else {
+                    BoundedInputStream(rawBody.byteStream(), maxBodyBytes)
+                }
+                stream.use { onBody(resp.code, merged, it) }
+            }
+        } catch (e: IOException) {
+            throw unwrap(e)
+        }
+    }
+
+    /** 响应头归一化：头名统一小写；同名头按规范逗号拼接（与旧实现 readHeaders 一致） */
+    private fun mergeHeaders(resp: Response): Map<String, String> {
+        val merged = LinkedHashMap<String, String>(resp.headers.size)
+        for (i in 0 until resp.headers.size) {
+            val name = resp.headers.name(i).lowercase()
+            val value = resp.headers.value(i)
+            merged[name] = merged[name]?.let { "$it, $value" } ?: value
+        }
+        return merged
+    }
+
+    /**
+     * 流式响应的有界输入流（2.2.35 / M3）。
+     *
+     * 读到的字节总数超过 [maxBytes] 立即抛错；线程被中断（`runInterruptible` 取消协程）
+     * 时在下一次 read 抛 [InterruptedIOException]，让解析尽快退出并关闭连接。
+     */
+    private class BoundedInputStream(
+        private val source: java.io.InputStream,
+        private val maxBytes: Int,
+    ) : java.io.InputStream() {
+        private var total = 0
+
+        private fun counted(n: Int): Int {
+            if (n > 0) {
+                total += n
+                if (total > maxBytes) {
+                    throw IOException("响应体过大，超过 ${maxBytes / 1024 / 1024}MB")
+                }
+            }
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedIOException("WebDAV 请求已取消")
+            }
+            return n
+        }
+
+        override fun read(): Int {
+            val b = source.read()
+            if (b >= 0) counted(1)
+            return b
+        }
+
+        override fun read(b: ByteArray): Int = counted(source.read(b))
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = source.read(b, off, len)
+            if (n > 0) {
+                total += n
+                if (total > maxBytes) {
+                    throw IOException("响应体过大，超过 ${maxBytes / 1024 / 1024}MB")
+                }
+            }
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedIOException("WebDAV 请求已取消")
+            }
+            return n
+        }
+
+        override fun skip(n: Long): Long = source.skip(n)
+
+        override fun available(): Int = source.available()
+
+        override fun close() = source.close()
     }
 
     /**

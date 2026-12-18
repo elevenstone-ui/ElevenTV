@@ -48,8 +48,8 @@ android {
         // A9F 出厂 Android 8.0（API 26）；26 起自适应图标可用
         minSdk = 26
         targetSdk = 36
-        versionCode = 139
-        versionName = "2.2.34-webdav"
+        versionCode = 140
+        versionName = "2.2.35-webdav"
 
         buildConfigField("String", "TMDB_API_KEY", "\"$tmdbApiKey\"")
         buildConfigField("String", "TMDB_READ_TOKEN", "\"$tmdbReadToken\"")
@@ -156,4 +156,8 @@ dependencies {
     // 解析/归并是整库的底座：命名规则一改就可能把一部剧拆成几十条，
     // 而这些分支没法在电视上手动验，只能靠单元测试兜住。
     testImplementation(libs.junit)
+    // 单测替身：JVM 单测里 android.util.Xml.newPullParser 是抛异常的桩；用 kxml2 作为
+    // WebDavStorage 可注入的 XML Pull 解析器跑通流式 PROPFIND 解析闭环。仅测试期依赖，
+    // 不进 APK（离线 Gradle 缓存里已有 2.3.0）。
+    testImplementation("net.sf.kxml:kxml2:2.3.0")
 }

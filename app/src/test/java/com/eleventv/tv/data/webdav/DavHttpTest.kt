@@ -11,6 +11,8 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Test
@@ -205,6 +207,170 @@ class DavHttpTest {
             job.join()
         }
         assertTrue("取消后协程应已结束", job.isCancelled)
+    }
+
+    // ---- 2.2.35 / M3：客户端缓存 + 流式响应 ----
+
+    @Test
+    fun `exchangeStream 流式回调拿到状态码 小写响应头与响应体`() {
+        val port = serve(
+            response = "HTTP/1.1 207 Multi-Status\r\n" +
+                "Content-Type: application/xml\r\n" +
+                "X-Demo: 42\r\n" +
+                "Content-Length: 5\r\n\r\n" +
+                "hello",
+        )
+        var seenCode = -1
+        var seenHeaders: Map<String, String> = emptyMap()
+        val text = DavHttp.exchangeStream(
+            url = "http://127.0.0.1:$port/media/",
+            method = "PROPFIND",
+            body = "<d:propfind/>".toByteArray(),
+            headers = mapOf("Depth" to "1"),
+            connectTimeoutMs = 2_000,
+            readTimeoutMs = 2_000,
+        ) { code, headers, stream ->
+            seenCode = code
+            seenHeaders = headers
+            String(stream.readBytes())
+        }
+
+        assertEquals(207, seenCode)
+        assertEquals("42", seenHeaders["x-demo"])
+        assertTrue("响应头名应统一小写", seenHeaders.containsKey("content-length"))
+        assertEquals("hello", text)
+    }
+
+    @Test
+    fun `exchangeStream Content-Length 超限在回调前就抛错`() {
+        val port = serve(response = "HTTP/1.1 207 Multi-Status\r\nContent-Length: 5\r\n\r\nhello")
+        var called = false
+        val err = runCatching {
+            DavHttp.exchangeStream(
+                url = "http://127.0.0.1:$port/",
+                method = "PROPFIND",
+                body = ByteArray(0),
+                headers = emptyMap(),
+                connectTimeoutMs = 2_000,
+                readTimeoutMs = 2_000,
+                maxBodyBytes = 4,
+            ) { _, _, stream ->
+                called = true
+                stream.readBytes()
+            }
+        }.exceptionOrNull()
+
+        assertFalse("声明长度已超限时不该再进回调", called)
+        assertTrue("应抛 IOException，实际 $err", err is java.io.IOException)
+        assertTrue("报错应说明响应体过大：${err?.message}", err?.message.orEmpty().contains("响应体过大"))
+    }
+
+    @Test
+    fun `exchangeStream chunked 超过上限在读流时抛错`() {
+        val port = serve(
+            response = "HTTP/1.1 207 Multi-Status\r\nTransfer-Encoding: chunked\r\n\r\n" +
+                "a\r\n0123456789\r\n0\r\n\r\n",
+        )
+        val err = runCatching {
+            DavHttp.exchangeStream(
+                url = "http://127.0.0.1:$port/",
+                method = "PROPFIND",
+                body = ByteArray(0),
+                headers = emptyMap(),
+                connectTimeoutMs = 2_000,
+                readTimeoutMs = 2_000,
+                maxBodyBytes = 4,
+            ) { _, _, stream -> String(stream.readBytes()) }
+        }.exceptionOrNull()
+
+        assertTrue("应抛 IOException，实际 $err", err is java.io.IOException)
+        assertTrue("报错应说明响应体过大：${err?.message}", err?.message.orEmpty().contains("响应体过大"))
+    }
+
+    @Test
+    fun `exchangeStream 上限内 chunked 正常读完`() {
+        val port = serve(
+            response = "HTTP/1.1 207 Multi-Status\r\nTransfer-Encoding: chunked\r\n\r\n" +
+                "3\r\n<a/\r\n2\r\nb>\r\n0\r\n\r\n",
+        )
+        val text = DavHttp.exchangeStream(
+            url = "http://127.0.0.1:$port/",
+            method = "PROPFIND",
+            body = ByteArray(0),
+            headers = emptyMap(),
+            connectTimeoutMs = 2_000,
+            readTimeoutMs = 2_000,
+            maxBodyBytes = 16,
+        ) { _, _, stream -> String(stream.readBytes()) }
+
+        assertEquals("<a/b>", text)
+    }
+
+    @Test
+    fun `exchangeStream 等待响应时被中断同样立刻取消`() {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val accepted = java.util.concurrent.CountDownLatch(1)
+        thread(isDaemon = true) {
+            runCatching {
+                server.accept().use {
+                    accepted.countDown()
+                    Thread.sleep(5_000)
+                }
+            }
+            runCatching { server.close() }
+        }
+        var error: Throwable? = null
+        val done = java.util.concurrent.CountDownLatch(1)
+        val worker = thread(isDaemon = true) {
+            try {
+                DavHttp.exchangeStream(
+                    url = "http://127.0.0.1:${server.localPort}/media/",
+                    method = "PROPFIND",
+                    body = ByteArray(0),
+                    headers = emptyMap(),
+                    connectTimeoutMs = 2_000,
+                    readTimeoutMs = 30_000,
+                ) { _, _, stream -> stream.readBytes() }
+            } catch (e: Throwable) {
+                error = e
+            } finally {
+                done.countDown()
+            }
+        }
+        assertTrue("服务端应已建立连接", accepted.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        worker.interrupt()
+        assertTrue(
+            "中断后应立刻返回，而不是等 readTimeout(30s)",
+            done.await(2, java.util.concurrent.TimeUnit.SECONDS),
+        )
+        assertTrue("应抛取消类异常（InterruptedIOException）", error is java.io.InterruptedIOException)
+    }
+
+    @Test
+    fun `请求客户端按指纹与超时缓存复用`() {
+        val pin = "a".repeat(64)
+        val baseBefore = DavHttp.cachedClientCountForTest()
+
+        // 用不会与其它用例冲突的超时值，断言「缓存新增条数」而不是绝对条数
+        val e1 = DavHttp.exchangeClient(null, 1_234, 2_345)
+        val e2 = DavHttp.exchangeClient(null, 1_234, 2_345)
+        assertSame("同 (pin, 超时) 应复用同一 exchange 客户端", e1, e2)
+        assertEquals(baseBefore + 1, DavHttp.cachedClientCountForTest())
+
+        val e3 = DavHttp.exchangeClient(null, 1_234, 2_346)
+        assertNotSame("read 超时不同应各建一份", e1, e3)
+        assertEquals(baseBefore + 2, DavHttp.cachedClientCountForTest())
+
+        val pinned = DavHttp.exchangeClient(pin, 1_234, 2_345)
+        assertNotSame("指纹不同不能共用客户端", e1, pinned)
+        assertSame(pinned, DavHttp.exchangeClient(pin, 1_234, 2_345))
+        assertEquals(baseBefore + 3, DavHttp.cachedClientCountForTest())
+
+        val p1 = DavHttp.playbackClient(pin, 1_234, 2_345)
+        val p2 = DavHttp.playbackClient(pin, 1_234, 2_345)
+        assertSame("同参数 playback 客户端复用", p1, p2)
+        assertNotSame("播放与 exchange 规则不同，不能共用实例", pinned, p1)
+        assertEquals(baseBefore + 4, DavHttp.cachedClientCountForTest())
     }
 
     /** 起一个只应答一次的假 HTTP 服务器，返回端口 */

@@ -186,6 +186,11 @@ class WebDavStorage internal constructor(
      * WebDavStorage，因此退避状态天然按「本次扫描 + 本服务器」隔离（2.2.32）。
      */
     private val gate: DavGate = DavGate(),
+    /**
+     * XML Pull 解析器工厂。默认走系统 `Xml.newPullParser()`；单测（JVM 上
+     * `android.util.Xml` 是抛异常的桩）注入 kxml2 以覆盖流式 PROPFIND 解析闭环。
+     */
+    private val newXmlParser: () -> XmlPullParser = { Xml.newPullParser() },
 ) : RemoteStorage {
 
     constructor(server: SmbServer) : this(server, DavGate())
@@ -400,6 +405,14 @@ class WebDavStorage internal constructor(
 
     // ---------------- HTTP ----------------
 
+    /**
+     * PROPFIND 一次请求：流式接收响应体并直接解析（2.2.35 / M3）。
+     *
+     * 旧实现由 [DavHttp.exchange] 把整份响应读进 `ByteArray` 再喂 `XmlPullParser`，
+     * 大目录（几千集）会产生「整包字节 + 解析器缓冲」两份峰值；现在响应体经
+     * [DavHttp.exchangeStream] 以 16MB 有界 InputStream 交给 [parse] 边收边解析。
+     * 状态码分流、重定向跟随、重试分类与旧实现一致。
+     */
     private fun request(url: String, depth: Int, hop: Int = 0): List<RemoteEntry> {
         // 所有报错文案统一用脱敏后的 URL，避免 query 里的 token 进 logcat / UI
         val safeUrl = url.safeForLog()
@@ -412,8 +425,32 @@ class WebDavStorage internal constructor(
             server.davAuthHeader()?.let { put("Authorization", it) }
         }
 
-        val response = try {
-            DavHttp.exchange(url, "PROPFIND", body, headers, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS, server.tlsFingerprint)
+        val outcome: PropfindOutcome = try {
+            DavHttp.exchangeStream(
+                url = url,
+                method = "PROPFIND",
+                body = body,
+                headers = headers,
+                connectTimeoutMs = CONNECT_TIMEOUT_MS,
+                readTimeoutMs = READ_TIMEOUT_MS,
+                tlsFingerprint = server.tlsFingerprint,
+            ) { code, respHeaders, stream ->
+                // PROPFIND 不是 GET，Java 的自动跳转不会生效；补 `/` 或 http→https 的跳转得自己跟。
+                // 判定顺序与旧实现一致：先看跳转，跟不了再按状态码分流。
+                if (code in REDIRECTS && hop < 2) {
+                    val location = respHeaders["location"]
+                    if (!location.isNullOrBlank()) {
+                        when (val next = DavRedirectPolicy.resolve(url, location)) {
+                            is DavRedirectPolicy.Result.Follow ->
+                                return@exchangeStream PropfindOutcome.Redirect(next.url)
+                            is DavRedirectPolicy.Result.Unsafe -> throw unsafeRedirect(next.target)
+                            DavRedirectPolicy.Result.Ignore -> Unit
+                        }
+                    }
+                }
+                checkPropfindStatus(code, url)
+                PropfindOutcome.Entries(parse(stream, url))
+            }
         } catch (e: DavException) {
             throw e
         } catch (e: javax.net.ssl.SSLHandshakeException) {
@@ -444,7 +481,7 @@ class WebDavStorage internal constructor(
                 text = text(TextId.DAV_DNS, server.host),
             )
         } catch (e: IOException) {
-            // 服务器把连接掐了、或者返回了半截响应。局域网抖动居多，值得重试一次
+            // 服务器把连接掐了、或者返回了半截响应（含流式解析途中断流）。局域网抖动居多，值得重试
             throw DavException(
                 "connection dropped: ${e.message} $safeUrl",
                 e,
@@ -453,22 +490,28 @@ class WebDavStorage internal constructor(
             )
         }
 
-        // PROPFIND 不是 GET，Java 的自动跳转不会生效；补 `/` 或 http→https 的跳转得自己跟
-        if (response.code in REDIRECTS && hop < 2) {
-            val location = response.headers["location"]
-            if (!location.isNullOrBlank()) {
-                when (val next = DavRedirectPolicy.resolve(url, location)) {
-                    is DavRedirectPolicy.Result.Follow -> return request(next.url, depth, hop + 1)
-                    is DavRedirectPolicy.Result.Unsafe -> throw unsafeRedirect(next.target)
-                    DavRedirectPolicy.Result.Ignore -> Unit
-                }
-            }
+        return when (outcome) {
+            is PropfindOutcome.Redirect -> request(outcome.url, depth, hop + 1)
+            is PropfindOutcome.Entries -> outcome.entries
         }
+    }
 
-        // 报错必须带上真实请求的 URL：用户拿这一行直接粘到电脑浏览器里，
-        // 就能把「App 参数错」和「NAS 没开 WebDAV / 端口不对」区分开，
-        // 否则只能在电视上反复试，一次一条猜测。
-        when (response.code) {
+    /** PROPFIND 流式请求的结果：要么跟随重定向，要么已经解析完条目 */
+    private sealed interface PropfindOutcome {
+        data class Redirect(val url: String) : PropfindOutcome
+        data class Entries(val entries: List<RemoteEntry>) : PropfindOutcome
+    }
+
+    /**
+     * PROPFIND 非 2xx 的报错分流（从旧 request() 原样搬出）。
+     *
+     * 报错必须带上真实请求的 URL：用户拿这一行直接粘到电脑浏览器里，
+     * 就能把「App 参数错」和「NAS 没开 WebDAV / 端口不对」区分开，
+     * 否则只能在电视上反复试，一次一条猜测。
+     */
+    private fun checkPropfindStatus(code: Int, url: String) {
+        val safeUrl = url.safeForLog()
+        when (code) {
             in 200..299 -> Unit
             // 303 语义要求改用 GET，不能继续用 PROPFIND 跟随；给明确提示而不是绕圈
             303 -> throw DavException(
@@ -511,24 +554,22 @@ class WebDavStorage internal constructor(
                 text = text(TextId.DAV_423, safeUrl),
             )
             500, 502, 503, 504 -> throw DavException(
-                "PROPFIND ${response.code} $safeUrl",
+                "PROPFIND $code $safeUrl",
                 retryable = true,
-                text = text(TextId.DAV_5XX, response.code, safeUrl),
+                text = text(TextId.DAV_5XX, code, safeUrl),
             )
             else -> {
-                val desc = statusText(response.code)
+                val desc = statusText(code)
                 throw DavException(
-                    "PROPFIND ${response.code} $safeUrl",
+                    "PROPFIND $code $safeUrl",
                     text = if (desc === AppText.None) {
-                        text(TextId.DAV_OTHER_PLAIN, response.code, safeUrl)
+                        text(TextId.DAV_OTHER_PLAIN, code, safeUrl)
                     } else {
-                        text(TextId.DAV_OTHER, response.code, desc, safeUrl)
+                        text(TextId.DAV_OTHER, code, desc, safeUrl)
                     },
                 )
             }
         }
-
-        return parse(java.io.ByteArrayInputStream(response.body), url)
     }
 
     /** 只给报错文案用的粗粒度状态描述，避免用户对着一个裸数字查文档 */
@@ -591,7 +632,7 @@ class WebDavStorage internal constructor(
         // 两种形态都比一次，避免把「目录自己」当成子项 —— 漏判会让 walk 一路递归到深度上限。
         val selfRawPath = runCatching { URI(requestUrl).rawPath.orEmpty().trimEnd('/') }.getOrDefault("")
 
-        val parser = Xml.newPullParser()
+        val parser = newXmlParser()
         // 开命名空间：各家 NAS 的前缀五花八门（`D:`、`d:`、`lp1:`、无前缀），
         // 关掉的话 `parser.name` 会带回前缀，逐个前缀去匹配是不可能的。
         // 打开后拿到的就是本地名（`resourcetype`）。
