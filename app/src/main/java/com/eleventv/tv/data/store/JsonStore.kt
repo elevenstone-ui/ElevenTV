@@ -202,11 +202,30 @@ class JsonStore(
 
         val renamed = runCatching { tmp.renameTo(target) }.getOrDefault(false)
         if (renamed) return true
-        // delete + rename 之间存在极短的「文件不存在」窗口，仅作为兜底
+        // 最后兜底：delete + rename 之间存在「文件不存在」窗口（审查 2.2.27 要求
+        // 确认删除目标后 rename 仍失败时有可靠副本）。先把旧目标复制成恢复副本，
+        // 新文件替换成功才删；替换仍失败就把恢复副本写回目标。
+        val recovery = File(target.parentFile, target.name + RECOVERY_SUFFIX)
         return runCatching {
-            target.delete()
-            tmp.renameTo(target)
-        }.getOrDefault(false)
+            val hadTarget = target.exists()
+            if (hadTarget) {
+                target.copyTo(recovery, overwrite = true)
+                if (!recovery.exists()) return@runCatching false
+            }
+            if (hadTarget && !target.delete()) return@runCatching false
+            if (tmp.renameTo(target)) {
+                recovery.delete()
+                true
+            } else {
+                if (hadTarget) {
+                    runCatching { recovery.copyTo(target, overwrite = true) }
+                }
+                recovery.delete()
+                false
+            }
+        }.getOrDefault(false).also { ok ->
+            if (!ok) runCatching { recovery.delete() }
+        }
     }
 
     /**
@@ -227,5 +246,8 @@ class JsonStore(
         /** `.corrupt` 现场文件保留份数：够定位「连续两次损坏」，又不至于把存储吃满 */
         const val CORRUPT_KEEP = 3
         const val CORRUPT_SUFFIX = ".corrupt"
+
+        /** 降级替换时保存旧目标的恢复副本后缀 */
+        const val RECOVERY_SUFFIX = ".replace-recovery"
     }
 }

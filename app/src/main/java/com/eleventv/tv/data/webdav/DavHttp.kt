@@ -97,6 +97,28 @@ internal object DavHttp {
     }
 
     /**
+     * 播放链路用的 OkHttp 客户端（审查 2.2.27 P2）。
+     *
+     * 用法与 [exchange] 不同：Media3 播放器需要跟随同协议重定向、长连接读流、且超时/连接池
+     * 复用规则与 PROPFIND 不同。这里从 [clientFor] 派生，**只使用该服务器自己的 pin**
+     * 配置 TLS——不再把全部 NAS 指纹合并进 `HttpsURLConnection` 进程级默认值。
+     * 同一 pin 的连接池仍共享；[baseClient] 关闭跨协议重定向，与 Media3 默认行为一致。
+     */
+    internal fun playbackClient(
+        tlsFingerprint: String?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+    ): OkHttpClient {
+        val base = clientFor(tlsFingerprint)
+        return base.newBuilder()
+            .followRedirects(true)
+            .followSslRedirects(false)
+            .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    /**
      * 发一次 WebDAV 请求。
      *
      * ## 可取消（2.2.20）

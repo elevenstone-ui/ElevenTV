@@ -24,7 +24,6 @@ import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import com.eleventv.tv.R
 import com.eleventv.tv.LocaleHelper
@@ -50,6 +49,7 @@ import com.eleventv.tv.data.player.NfsDataSource
 import com.eleventv.tv.data.player.SmbDataSource
 import com.eleventv.tv.data.repo.episodeLabel
 import com.eleventv.tv.data.webdav.SslTrust
+import com.eleventv.tv.data.webdav.WebDavDataSource
 import com.eleventv.tv.data.webdav.davRequestHeaders
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1265,9 +1265,12 @@ class PlayerState(
         srv?.let {
             val factory: DataSource.Factory = when (it.protocol) {
                 StorageProtocol.SMB -> SmbDataSource.Factory(repo.smb, it)
-                // WebDAV 直接用 Media3 的 HTTP 栈：重连、退避、Range 断点续传都由它负责，
-                // 数据源这一层不再有任何自研代码
-                StorageProtocol.WEBDAV -> DefaultHttpDataSource.Factory()
+                // WebDAV 用按服务器证书 pin 构建的 OkHttp 数据源（审查 2.2.27 P2）：
+                // 不再修改 HttpsURLConnection 的进程级默认 SSL 配置，TLS 信任范围只限本服务器；
+                // 重连、退避、Range 断点续传仍由 Media3 Loader + DataSource 契约负责。
+                StorageProtocol.WEBDAV -> WebDavDataSource.Factory(
+                    it.tlsFingerprint.takeIf { fp -> fp.isNotBlank() },
+                )
                     .setDefaultRequestProperties(it.davRequestHeaders())
                     .setUserAgent(HTTP_USER_AGENT)
                     .setConnectTimeoutMs(HTTP_CONNECT_TIMEOUT_MS)

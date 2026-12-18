@@ -3,8 +3,10 @@ package com.eleventv.tv.data.store
 import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.TextId
 import com.eleventv.tv.data.model.text
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -23,26 +25,50 @@ import java.util.zip.ZipOutputStream
  * ## 备份格式
  *
  * 一个 zip，内含：
- * - [MANIFEST]：JSON，记录格式版本、生成时间、每个条目的名字/字节数/SHA-256；
- * - 受管数据文件（见 [DATA_FILES]）的原始字节，逐条目存入。
+ * - 受管数据文件（见 [DATA_FILES]）的原始字节，逐条目存入；
+ * - [MANIFEST]：JSON，记录格式版本、生成时间、每个条目的名字/字节数/SHA-256。
  *
  * 校验走两道：manifest 自身能解析且格式版本兼容；每个条目的 SHA-256 与实测一致。
  * 任何一道失败都整包拒绝，不写入任何数据文件——宁可用户手动换包，也不半套覆盖。
  *
- * ## 恢复的原子性
+ * ## 内存与解压规模上限（2.2.28 / 审查 P2）
  *
- * zip 合法后，先把当前所有数据文件复制成 `.preimport` 副本，再逐个覆盖；
- * 全部成功才删副本，任一步失败就把副本逐个写回。这样即使中途断电，
- * 下次启动至少能从 `.preimport` 捞回导入前的状态。
+ * 导入与预览都**流式**读取：manifest 单独限长，数据条目边解压边算摘要、边写暂存文件，
+ * 不再 `readBytes()` 把整包内容塞进内存。同时给单文件、整包与 manifest 设置明确的
+ * 字节上限（[Limits]），只按**实际解压字节数**判定——不信任 ZIP 头里声明的 size。
+ *
+ * ## 恢复的原子性与崩溃恢复（2.2.28 / 审查 P1）
+ *
+ * 恢复分两阶段：
+ * 1. 解压到 `.restore.tmp` 暂存文件并重新核对大小/SHA-256，此阶段不碰正式文件；
+ * 2. 为每个目标记录原始状态（存在则复制 `.preimport` 快照，不存在也记下
+ *    `originallyExisted=false`），写 [JOURNAL] 恢复日志，再逐个原子替换。
+ *
+ * 任一步失败都回滚：原来存在的用快照**原子写回**，原来不存在的删除本次新建文件，
+ * 不再出现「失败后残留一半新文件」。进程在提交中途被杀时，下次启动
+ * [recoverInterruptedRestore] 会按恢复日志把状态拉回导入前。
  *
  * 本类不依赖 Android Context，只操作传入的目录，便于 JVM 单测用临时目录跑全流程。
  */
-class BackupManager(
+class BackupManager internal constructor(
     /** 数据目录，即 `files/eleventv/` */
     private val dataDir: File,
     /** 备份 zip 的存放目录，即 `getExternalFilesDir("backup")` */
     private val backupDir: File,
+    /** 导入/预览的字节上限；默认值面向 2GB 内存的电视，单测可注入更小的值 */
+    private val limits: Limits,
 ) {
+
+    constructor(dataDir: File, backupDir: File) : this(dataDir, backupDir, Limits())
+
+    /** 仅单测注入：提交某个条目之前返回 true 则模拟写入失败（生产路径恒为 null） */
+    internal var failBeforeReplace: ((String) -> Boolean)? = null
+
+    internal data class Limits(
+        val maxManifestBytes: Int = DEFAULT_MAX_MANIFEST_BYTES,
+        val maxEntryBytes: Long = DEFAULT_MAX_ENTRY_BYTES,
+        val maxTotalBytes: Long = DEFAULT_MAX_TOTAL_BYTES,
+    )
 
     /** 会被备份的数据文件。顺序固定，manifest 与 zip 条目都按此顺序写，便于比对。 */
     val dataFiles: List<String> = DATA_FILES
@@ -62,6 +88,11 @@ class BackupManager(
 
     /**
      * 导出：把当前所有存在的数据文件打包成一个 zip。
+     *
+     * 每个数据文件**只顺序读一次**：写入 zip 条目的同时更新 SHA-256，最后再写 manifest。
+     * 旧实现先 `readBytes()` 整文件算摘要、再读一遍写 zip，既多一次 I/O 又产生与文件
+     * 等大的 `ByteArray`（审查 P3）；ZipFile 按名字取条目，manifest 放最后不影响兼容。
+     *
      * @return 备份文件名；没有任何数据文件时返回 null（不产出空包）
      */
     fun export(stamp: String): ExportResult {
@@ -70,32 +101,39 @@ class BackupManager(
         val present = DATA_FILES.map { File(dataDir, it) }.filter { it.exists() }
         if (present.isEmpty()) return ExportResult.Empty
 
-        val manifest = StringBuilder()
-        manifest.append("{\"format\":").append(FORMAT_VERSION)
-        manifest.append(",\"created\":\"").append(escape(stamp)).append("\"")
-        manifest.append(",\"files\":[")
-        present.forEachIndexed { idx, f ->
-            if (idx > 0) manifest.append(',')
-            val digest = sha256(f.readBytes())
-            manifest.append("{\"name\":\"").append(escape(f.name))
-                .append("\",\"size\":").append(f.length())
-                .append(",\"sha256\":\"").append(digest).append("\"}")
-        }
-        manifest.append("]}")
-
+        val manifestItems = StringBuilder()
         val name = PREFIX + stamp + SUFFIX
         val out = File(backupDir, name)
         val tmp = File(backupDir, "$name.tmp")
         runCatching {
             ZipOutputStream(FileOutputStream(tmp)).use { zip ->
+                present.forEachIndexed { idx, f ->
+                    zip.putNextEntry(ZipEntry(f.name))
+                    val md = MessageDigest.getInstance("SHA-256")
+                    val buf = ByteArray(BUFFER_BYTES)
+                    var size = 0L
+                    f.inputStream().use { input ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            md.update(buf, 0, n)
+                            zip.write(buf, 0, n)
+                            size += n
+                        }
+                    }
+                    zip.closeEntry()
+                    if (idx > 0) manifestItems.append(',')
+                    manifestItems.append("{\"name\":\"").append(escape(f.name))
+                        .append("\",\"size\":").append(size)
+                        .append(",\"sha256\":\"").append(hex(md.digest())).append("\"}")
+                }
+                val manifest = StringBuilder()
+                manifest.append("{\"format\":").append(FORMAT_VERSION)
+                manifest.append(",\"created\":\"").append(escape(stamp)).append("\"")
+                manifest.append(",\"files\":[").append(manifestItems).append("]}")
                 zip.putNextEntry(ZipEntry(MANIFEST))
                 zip.write(manifest.toString().toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
-                present.forEach { f ->
-                    zip.putNextEntry(ZipEntry(f.name))
-                    f.inputStream().use { it.copyTo(zip) }
-                    zip.closeEntry()
-                }
             }
             if (!tmp.renameTo(out)) {
                 out.delete()
@@ -111,40 +149,52 @@ class BackupManager(
     /**
      * 预览 zip 内容：只校验 manifest 与 sha256，不写任何文件。
      * 设置页用它显示「这份备份含几个文件、什么时候生成」，导入前也可先校验。
+     *
+     * 条目流式校验，超过声明大小或全局上限立刻停止读取，不把内容整块读进内存。
      */
     fun inspect(name: String): InspectResult {
         val file = backupPath(name)
         if (!file.exists()) return InspectResult.Bad(text(TextId.BACKUP_NOT_FOUND))
         return runCatching {
             ZipFile(file).use { zip ->
-                val manifestEntry = zip.getEntry(MANIFEST)
-                    ?: return@use InspectResult.Bad(text(TextId.BACKUP_NO_MANIFEST, MANIFEST))
-                val text = zip.getInputStream(manifestEntry).readBytes().toString(Charsets.UTF_8)
-                val parsed = parseManifest(text)
-                    ?: return@use InspectResult.Bad(text(TextId.BACKUP_MANIFEST_CORRUPT))
-                if (parsed.format > FORMAT_VERSION) {
-                    return@use InspectResult.Bad(
-                        text(TextId.BACKUP_FORMAT_NEWER, parsed.format, FORMAT_VERSION),
-                    )
-                }
-                // 条目名在**预览阶段**就先校验一遍（P1-4）：让用户点「恢复」之前就看到
-                // 「这个包不对」，而不是等覆盖到一半才发现。真正的把关仍在 restore()，
-                // 因为安全检查不能依赖调用方先调过 inspect()。
-                validateNames(parsed.files.map { it.name })?.let { return@use InspectResult.Bad(it) }
+                val parsed = readManifest(zip)
+                checkStructure(zip, parsed)?.let { return@use InspectResult.Bad(it) }
                 val problems = mutableListOf<AppText>()
+                var usedTotal = 0L
                 parsed.files.forEach { item ->
                     val e = zip.getEntry(item.name)
                     if (e == null) {
                         problems += text(TextId.BACKUP_MISSING_ITEM, item.name)
                         return@forEach
                     }
+                    val md = MessageDigest.getInstance("SHA-256")
+                    var bytesRead = 0L
+                    var overflow = false
+                    val limit = minOf(item.size, limits.maxEntryBytes, limits.maxTotalBytes - usedTotal)
+                    val buf = ByteArray(BUFFER_BYTES)
                     zip.getInputStream(e).use { input ->
-                        val bytes = input.readBytes()
-                        if (bytes.size.toLong() != item.size) {
-                            problems += text(TextId.BACKUP_SIZE_MISMATCH, item.name)
-                        } else if (sha256(bytes) != item.sha256) {
-                            problems += text(TextId.BACKUP_SHA_MISMATCH, item.name)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            bytesRead += n
+                            if (bytesRead > limit) {
+                                overflow = true
+                                break
+                            }
+                            md.update(buf, 0, n)
                         }
+                    }
+                    when {
+                        // 实际解压字节数超过声明大小（或上限）：立即停手，不把剩余内容读完
+                        overflow -> problems += if (item.size > limit) {
+                            text(TextId.BACKUP_TOO_LARGE)
+                        } else {
+                            text(TextId.BACKUP_SIZE_MISMATCH, item.name)
+                        }
+                        bytesRead != item.size -> problems += text(TextId.BACKUP_SIZE_MISMATCH, item.name)
+                        hex(md.digest()) != item.sha256 ->
+                            problems += text(TextId.BACKUP_SHA_MISMATCH, item.name)
+                        else -> usedTotal += bytesRead
                     }
                 }
                 if (problems.isNotEmpty()) {
@@ -157,8 +207,8 @@ class BackupManager(
     }
 
     /**
-     * 恢复：校验通过后先把当前数据文件备份成 `.preimport`，再逐个覆盖。
-     * 全部成功删副本；任一步失败回滚。
+     * 恢复：校验通过后流式解到暂存文件，再记录原始状态、写恢复日志并逐个原子覆盖。
+     * 全部成功删日志与快照；任一步失败回滚（含删除本次新建的文件）。
      */
     fun restore(name: String): RestoreResult {
         val file = backupPath(name)
@@ -174,63 +224,115 @@ class BackupManager(
         // 见 validateNames 的注释（P1-4：构造 manifest 里的 "../../x" 可越界写）。
         validateNames(inspected.names)?.let { return RestoreResult.Failure(it) }
 
-        val entries: Map<String, ByteArray> = runCatching {
-            ZipFile(file).use { zip ->
-                inspected.names.associateWith { n ->
-                    zip.getEntry(n)?.let { zip.getInputStream(it).readBytes() }
-                        ?: throw BackupFailure(text(TextId.BACKUP_READ_ITEM_FAILED, n))
-                }
-            }
-        }.getOrElse { return RestoreResult.Failure(it.asText(TextId.BACKUP_READ_FAILED)) }
-
         dataDir.mkdirs()
-        // 只备份"将被覆盖"的文件，且用固定的 .preimport 后缀：断电后下次进来还能认出来
-        val targets = inspected.names.map { File(dataDir, it) }
-        val snapshots = mutableListOf<Pair<File, File>>()
-        return runCatching {
-            targets.forEach { target ->
-                if (target.exists()) {
-                    val snap = File(dataDir, target.name + PRE_IMPORT_SUFFIX)
-                    target.copyTo(snap, overwrite = true)
-                    if (!snap.exists()) throw BackupFailure(text(TextId.BACKUP_SNAPSHOT_FAILED, target.name))
-                    snapshots += target to snap
+
+        // ---- 阶段一：流式解压到暂存文件，边解边核对大小与 SHA-256 ----
+        // 此阶段不碰任何正式数据文件；失败只需清掉暂存文件。
+        val staged = ArrayList<Staged>()
+        val manifest: Manifest = runCatching {
+            ZipFile(file).use { zip ->
+                val parsed = readManifest(zip)
+                checkStructure(zip, parsed)?.let { throw BackupFailure(it) }
+                parsed.files.forEach { item ->
+                    val e = zip.getEntry(item.name)
+                        ?: throw BackupFailure(text(TextId.BACKUP_MISSING_ITEM, item.name))
+                    val tmp = File(dataDir, item.name + RESTORE_TMP_SUFFIX)
+                    zip.getInputStream(e).use { input ->
+                        staged += stageEntry(item, input, tmp)
+                    }
                 }
+                parsed
             }
-            // 覆盖：先写 .tmp 再 rename，避免写到一半断电留下截断 JSON
-            entries.forEach { (n, bytes) ->
-                val target = File(dataDir, n)
-                val tmp = File(dataDir, n + ".tmp")
-                FileOutputStream(tmp).use { out ->
-                    out.write(bytes)
-                    out.flush()
-                    out.fd.sync()
-                }
-                if (!tmp.renameTo(target)) {
-                    target.delete()
-                    if (!tmp.renameTo(target)) throw BackupFailure(text(TextId.BACKUP_WRITE_FAILED, n))
-                }
-            }
-            snapshots.forEach { it.second.delete() }
-            RestoreResult.Success(entries.size)
         }.getOrElse { e ->
-            // 回滚：能救回多少救多少，并如实报告
-            val rolled = snapshots.count { (target, snap) ->
-                runCatching { snap.copyTo(target, overwrite = true); snap.delete() }.isSuccess
+            staged.forEach { it.tmp.delete() }
+            return RestoreResult.Failure(e.asText(TextId.BACKUP_READ_FAILED))
+        }
+
+        // ---- 阶段二：快照 → 恢复日志 → 逐个提交 ----
+        val states = ArrayList<TargetState>()
+        var modified = 0
+        try {
+            manifest.files.forEach { item ->
+                val target = File(dataDir, item.name)
+                if (target.exists()) {
+                    val snap = File(dataDir, item.name + PRE_IMPORT_SUFFIX)
+                    if (!copyAtomically(target, snap)) {
+                        throw BackupFailure(text(TextId.BACKUP_SNAPSHOT_FAILED, item.name))
+                    }
+                    states += TargetState(target, snap, originallyExisted = true)
+                } else {
+                    // 原来不存在的目标也必须记下来：失败时要删掉本次新建的文件（审查 P1）
+                    states += TargetState(target, snapshot = null, originallyExisted = false)
+                }
             }
-            RestoreResult.Failure(
+            // 日志落盘之后再动正式文件；进程在提交中途被杀，下次启动可按日志回滚
+            if (!writeJournal(states)) {
+                throw BackupFailure(text(TextId.BACKUP_SNAPSHOT_FAILED, JOURNAL))
+            }
+            staged.forEachIndexed { index, item ->
+                modified = index + 1
+                if (failBeforeReplace?.invoke(item.name) == true || !replaceFile(item.tmp, item.target)) {
+                    throw BackupFailure(text(TextId.BACKUP_WRITE_FAILED, item.name))
+                }
+            }
+            // 提交点：先删恢复日志（此后视为导入成功），再清掉 .preimport 快照
+            File(dataDir, JOURNAL).delete()
+            states.forEach { it.snapshot?.delete() }
+            return RestoreResult.Success(staged.size)
+        } catch (e: Throwable) {
+            // 回滚：已改动的目标恢复原样；原来不存在的删掉；未动过的目标保持原样
+            val rolled = rollback(states, modified) + (manifest.files.size - states.size)
+            if (rolled == manifest.files.size) {
+                File(dataDir, JOURNAL).delete()
+            }
+            staged.forEach { if (it.tmp.exists()) it.tmp.delete() }
+            return RestoreResult.Failure(
                 text(
                     TextId.BACKUP_RESTORE_FAILED_ROLLED,
                     e.asText(TextId.BACKUP_RESTORE_FAILED),
                     rolled,
-                    snapshots.size,
+                    manifest.files.size,
                 ),
             )
         }
     }
 
-    /** 是否存在上次导入失败留下的 `.preimport` 快照 */
+    /**
+     * 上次恢复在提交中途被杀（或回滚本身失败）后的启动恢复：按恢复日志把数据目录
+     * 拉回导入前的状态。返回 true 表示执行了恢复；没有日志 / 恢复失败返回 false
+     * （失败时保留日志与快照，下次启动还能再试）。
+     */
+    fun recoverInterruptedRestore(): Boolean {
+        val journal = File(dataDir, JOURNAL)
+        if (!journal.isFile) return false
+        val entries = parseJournal(journal) ?: return false
+        var allOk = true
+        entries.forEach { (name, existed) ->
+            val target = File(dataDir, name)
+            val snap = File(dataDir, name + PRE_IMPORT_SUFFIX)
+            val ok = if (existed) {
+                snap.isFile && copyAtomically(snap, target)
+            } else {
+                runCatching {
+                    target.delete()
+                    !target.exists()
+                }.getOrDefault(false)
+            }
+            // 残留的暂存文件无论恢复结果如何都不再需要
+            runCatching { File(dataDir, name + RESTORE_TMP_SUFFIX).delete() }
+            if (!ok) allOk = false
+        }
+        if (!allOk) return false
+        entries.forEach { (name, _) -> File(dataDir, name + PRE_IMPORT_SUFFIX).delete() }
+        runCatching { File(dataDir, JOURNAL + TMP_SUFFIX).delete() }
+        journal.delete()
+        return true
+    }
+
+    /** 是否存在上次导入失败留下的 `.preimport` 快照或恢复日志 */
     fun hasPendingRollback(): Boolean =
-        dataDir.listFiles { f -> f?.name?.endsWith(PRE_IMPORT_SUFFIX) == true }?.isNotEmpty() == true
+        File(dataDir, JOURNAL).exists() ||
+            dataDir.listFiles { f -> f?.name?.endsWith(PRE_IMPORT_SUFFIX) == true }?.isNotEmpty() == true
 
     /**
      * 校验 manifest 里的条目名。返回错误文案，`null` = 全部合法。
@@ -271,11 +373,230 @@ class BackupManager(
         return null
     }
 
+    /**
+     * 读 manifest 并做全部声明层面校验：存在、大小上限、可解析、格式版本、受管文件名、
+     * 不重复、单条与整包大小上限。任何一项不过都抛 [BackupFailure]，由调用方转文案。
+     */
+    private fun readManifest(zip: ZipFile): Manifest {
+        val entry = zip.getEntry(MANIFEST)
+            ?: throw BackupFailure(text(TextId.BACKUP_NO_MANIFEST, MANIFEST))
+        val bytes = readAtMost(zip.getInputStream(entry), limits.maxManifestBytes)
+            ?: throw BackupFailure(text(TextId.BACKUP_TOO_LARGE))
+        val parsed = parseManifest(String(bytes, Charsets.UTF_8))
+            ?: throw BackupFailure(text(TextId.BACKUP_MANIFEST_CORRUPT))
+        if (parsed.format > FORMAT_VERSION) {
+            throw BackupFailure(text(TextId.BACKUP_FORMAT_NEWER, parsed.format, FORMAT_VERSION))
+        }
+        val names = parsed.files.map { it.name }
+        validateNames(names)?.let { throw BackupFailure(it) }
+        if (names.toSet().size != names.size) {
+            throw BackupFailure(text(TextId.BACKUP_MANIFEST_CORRUPT))
+        }
+        var total = 0L
+        parsed.files.forEach { item ->
+            if (item.size > limits.maxEntryBytes ||
+                item.size > limits.maxTotalBytes - total
+            ) {
+                throw BackupFailure(text(TextId.BACKUP_TOO_LARGE))
+            }
+            if (item.sha256.length != 64) {
+                throw BackupFailure(text(TextId.BACKUP_MANIFEST_CORRUPT))
+            }
+            total += item.size
+        }
+        return parsed
+    }
+
+    /**
+     * ZIP 结构检查：拒绝重复条目与 manifest 未声明的多余条目。
+     * 缺失条目留给后续逐条检查，以便给出更准确的「缺少 x」文案。
+     */
+    private fun checkStructure(zip: ZipFile, manifest: Manifest): AppText? {
+        val names = zip.entries().asSequence().map { it.name }.toList()
+        if (names.toSet().size != names.size) {
+            return text(TextId.BACKUP_MANIFEST_CORRUPT)
+        }
+        val expected = HashSet<String>(manifest.files.size + 1)
+        expected += MANIFEST
+        manifest.files.forEach { expected += it.name }
+        if (names.any { it !in expected }) {
+            return text(TextId.BACKUP_MANIFEST_CORRUPT)
+        }
+        return null
+    }
+
+    /** 把一个条目流式写到暂存文件并核对大小与 SHA-256；失败清掉自己的暂存文件 */
+    private fun stageEntry(item: Manifest.Item, input: InputStream, tmp: File): Staged {
+        tmp.delete()
+        try {
+            val md = MessageDigest.getInstance("SHA-256")
+            var count = 0L
+            val buf = ByteArray(BUFFER_BYTES)
+            FileOutputStream(tmp).use { out ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    count += n
+                    // 不按 ZIP 声明的大小无限读：实际字节一超过 manifest 声明就停
+                    if (count > item.size) {
+                        throw BackupFailure(text(TextId.BACKUP_SIZE_MISMATCH, item.name))
+                    }
+                    md.update(buf, 0, n)
+                    out.write(buf, 0, n)
+                }
+                out.flush()
+                out.fd.sync()
+            }
+            if (count != item.size) {
+                throw BackupFailure(text(TextId.BACKUP_SIZE_MISMATCH, item.name))
+            }
+            if (hex(md.digest()) != item.sha256) {
+                throw BackupFailure(text(TextId.BACKUP_SHA_MISMATCH, item.name))
+            }
+            return Staged(item.name, tmp, File(dataDir, item.name))
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    /**
+     * 回滚：`states` 里下标 `< modified` 的条目可能已被改动，需要恢复/删除；
+     * 其余条目还没动过，保持原样即可。返回处于「导入前状态」的文件数。
+     */
+    private fun rollback(states: List<TargetState>, modified: Int): Int {
+        var rolled = 0
+        states.forEachIndexed { idx, st ->
+            val ok = when {
+                idx >= modified -> true
+                st.originallyExisted -> {
+                    val snap = st.snapshot
+                    snap != null && copyAtomically(snap, st.target)
+                }
+                else -> runCatching {
+                    st.target.delete()
+                    !st.target.exists()
+                }.getOrDefault(false)
+            }
+            if (ok) {
+                rolled++
+                // 恢复成功后快照使命结束；恢复失败的快照保留，供下次启动重试
+                runCatching { st.snapshot?.delete() }
+            }
+        }
+        return rolled
+    }
+
+    /** 原子复制：先写 `.copy.tmp` 并 fsync，再替换目标；目标不可用时返回 false */
+    private fun copyAtomically(source: File, dest: File): Boolean {
+        val tmp = File(dest.parentFile, dest.name + COPY_TMP_SUFFIX)
+        return try {
+            source.inputStream().use { input ->
+                FileOutputStream(tmp).use { out ->
+                    input.copyTo(out, BUFFER_BYTES)
+                    out.flush()
+                    out.fd.sync()
+                }
+            }
+            replaceFile(tmp, dest)
+        } catch (e: Exception) {
+            false
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
+
+    /** 用 [tmp] 替换 [target]：同分区 rename 优先（原子替换），失败才删目标再重命名 */
+    private fun replaceFile(tmp: File, target: File): Boolean {
+        if (!tmp.isFile) return false
+        if (tmp.renameTo(target)) return true
+        return runCatching {
+            target.delete()
+            tmp.renameTo(target)
+        }.getOrDefault(false)
+    }
+
+    /** 写恢复日志：每行 `文件名\t导入前是否存在(1/0)`，整份临时文件 + fsync + 原子替换 */
+    private fun writeJournal(states: List<TargetState>): Boolean {
+        val journal = File(dataDir, JOURNAL)
+        val tmp = File(dataDir, JOURNAL + TMP_SUFFIX)
+        val content = buildString {
+            append("v=").append(JOURNAL_VERSION).append('\n')
+            states.forEach {
+                append(it.target.name).append('\t')
+                    .append(if (it.originallyExisted) '1' else '0').append('\n')
+            }
+        }
+        return try {
+            FileOutputStream(tmp).use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+                out.flush()
+                out.fd.sync()
+            }
+            replaceFile(tmp, journal)
+        } catch (e: Exception) {
+            false
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
+
+    /** 读恢复日志；格式不符 / 含非法文件名 / 重复条目返回 null（不据此动任何文件） */
+    private fun parseJournal(file: File): List<Pair<String, Boolean>>? {
+        val lines = try {
+            file.readText(Charsets.UTF_8).lines().filter { it.isNotEmpty() }
+        } catch (e: Exception) {
+            return null
+        }
+        if (lines.firstOrNull() != "v=$JOURNAL_VERSION") return null
+        val out = ArrayList<Pair<String, Boolean>>(lines.size - 1)
+        val seen = HashSet<String>()
+        for (line in lines.drop(1)) {
+            val parts = line.split('\t')
+            if (parts.size != 2) return null
+            val name = parts[0]
+            if (name !in DATA_FILES || !seen.add(name)) return null
+            val existed = when (parts[1]) {
+                "1" -> true
+                "0" -> false
+                else -> return null
+            }
+            out += name to existed
+        }
+        if (out.isEmpty()) return null
+        return out
+    }
+
+    /** 最多读 [max] 字节；超过上限返回 null（错误由调用方映射为「超出上限」） */
+    private fun readAtMost(input: InputStream, max: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(BUFFER_BYTES)
+        var total = 0
+        input.use { stream ->
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > max) return null
+                out.write(buf, 0, n)
+            }
+        }
+        return out.toByteArray()
+    }
+
     // ---- 纯函数：manifest 解析（private，单测通过 inspect 间接覆盖） ----
 
     private data class Manifest(val format: Int, val created: String, val files: List<Item>) {
         data class Item(val name: String, val size: Long, val sha256: String)
     }
+
+    private data class Staged(val name: String, val tmp: File, val target: File)
+
+    private data class TargetState(
+        val target: File,
+        val snapshot: File?,
+        val originallyExisted: Boolean,
+    )
 
     private fun parseManifest(text: String): Manifest? {
         val format = regexInt(text, "\"format\"\\s*:\\s*(\\d+)") ?: return null
@@ -296,8 +617,14 @@ class BackupManager(
     private fun regexStr(text: String, pattern: String): String? =
         Regex(pattern).find(text)?.groupValues?.get(1)
 
-    private fun sha256(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    private fun hex(bytes: ByteArray): String {
+        val out = StringBuilder(bytes.size * 2)
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            out.append(HEX[v ushr 4]).append(HEX[v and 0x0F])
+        }
+        return out.toString()
+    }
 
     private fun escape(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"")
 
@@ -320,8 +647,19 @@ class BackupManager(
         private const val PREFIX = "eleventv-backup-"
         private const val SUFFIX = ".zip"
         private const val PRE_IMPORT_SUFFIX = ".preimport"
+        private const val RESTORE_TMP_SUFFIX = ".restore.tmp"
+        private const val COPY_TMP_SUFFIX = ".copy.tmp"
+        private const val JOURNAL = ".restore-journal"
+        private const val JOURNAL_VERSION = 1
+        private const val TMP_SUFFIX = ".tmp"
+        private const val BUFFER_BYTES = 32 * 1024
+        private val HEX = "0123456789abcdef".toCharArray()
     }
 }
+
+private const val DEFAULT_MAX_MANIFEST_BYTES = 256 * 1024
+private const val DEFAULT_MAX_ENTRY_BYTES = 64L * 1024 * 1024
+private const val DEFAULT_MAX_TOTAL_BYTES = 256L * 1024 * 1024
 
 data class BackupFile(val name: String, val size: Long, val stamp: String)
 

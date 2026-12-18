@@ -26,7 +26,6 @@ import com.eleventv.tv.data.model.userText
 import com.eleventv.tv.data.nfo.NfoImporter
 import com.eleventv.tv.data.nfo.NfoWriter
 import com.eleventv.tv.data.nfs.NfsStorage
-import com.eleventv.tv.data.webdav.SslTrust
 import com.eleventv.tv.data.scan.Scanner
 import com.eleventv.tv.data.scan.ScanSnapshot
 import com.eleventv.tv.data.scan.FilenameParser
@@ -48,6 +47,7 @@ import com.eleventv.tv.data.scrape.ScrapeFailure
 import com.eleventv.tv.data.scrape.Scraper
 import com.eleventv.tv.data.scrape.text
 import com.eleventv.tv.data.scrape.TmdbSource
+import com.eleventv.tv.data.util.runBounded
 import com.eleventv.tv.data.util.runCatchingCancellable
 import com.eleventv.tv.data.smb.SmbEntry
 import com.eleventv.tv.data.smb.SmbFile
@@ -70,7 +70,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,8 +77,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
@@ -254,6 +251,9 @@ class LocalRepository(
             // 重新载入（冷启动 / 备份恢复）时先清空上一轮的待重填集合：恢复后的条目可能
             // 已经能用新 Keystore 解开，残留的旧 id 会让 persistServers() 把内存里的
             // 明文密码直接写盘（B-05）。
+            // 上次备份恢复若在提交中途被杀，先把数据目录按恢复日志拉回导入前状态，
+            // 再读取各 store；否则会把半套新数据读进内存（审查 2.2.27 P1）。
+            backupManager.recoverInterruptedRestore()
             passwordNeedsRefill.clear()
             liveFavoritesDirty = false
             // 落盘时加密了 SMB 密码（见 SecretBox）；内存里保持明文，连接时要用。
@@ -268,7 +268,6 @@ class LocalRepository(
                     stored.copy(password = plain)
                 }
             }
-            SslTrust.syncPlaybackPins(_servers.value.map { it.tlsFingerprint })
             _settings.value = settingsStore.read(AppSettings.serializer(), defaultSettings())
             publishLibrary(libraryStore.read(entriesSerializer, emptyList()))
             _playback.value = playbackStore.read(playbackSerializer, emptyList())
@@ -621,7 +620,6 @@ class LocalRepository(
         serversMutex.withLock {
             val list = _servers.value.filterNot { it.id == server.id } + server
             _servers.value = list.sortedBy { it.name }
-            SslTrust.syncPlaybackPins(_servers.value.map { it.tlsFingerprint })
             // 用户重新保存过该服务器（通常就是来重填密码的），原密文可以安全替换
             passwordNeedsRefill -= server.id
             persistServers()
@@ -640,7 +638,6 @@ class LocalRepository(
         serversMutex.withLock {
             passwordNeedsRefill -= id
             _servers.value = _servers.value.filterNot { it.id == id }
-            SslTrust.syncPlaybackPins(_servers.value.map { it.tlsFingerprint })
             persistServers()
         }
 
@@ -932,8 +929,7 @@ class LocalRepository(
             }
             if (marked != _servers.value) {
                 _servers.value = marked
-                SslTrust.syncPlaybackPins(_servers.value.map { it.tlsFingerprint })
-                persistServers()
+                    persistServers()
             }
         }
     }
@@ -973,31 +969,23 @@ class LocalRepository(
             // 「成功 200/200」，401/429 的失败原因分支永远进不去。
             val startedAt = System.currentTimeMillis()
 
-            coroutineScope {
-                val semaphore = Semaphore(MAX_SCRAPE_CONCURRENCY)
-                targets.map { entry ->
-                    async(Dispatchers.IO) {
-                        semaphore.withPermit {
-                            // 取消后别再领新条目：scraper.scrape 里每条都会在最外层重新抛取消，
-                            // 但「已刮过 / 未启用刮削」的条目会直通返回，如果不在这里拦一下，
-                            // 它们仍会被计数、刷新进度，取消看起来要等整库跑完才生效。
-                            ensureActive()
-                            val result = runCatchingCancellable { scraper.scrape(entry) }
-                                .getOrElse { entry }
-                            merged[entry.id] = result
-                            val n = done.incrementAndGet()
-                            _scrapeJob.value = JobState(
-                                status = JobStatus.Running,
-                                message = text(TextId.SCRAPE_PROGRESS, result.displayTitle),
-                                current = n,
-                                total = targets.size,
-                            )
-                            // 批量落盘：整库 JSON 序列化 + fsync 很贵，5 条一次过密。
-                            // 结束时还有一次 mergeAndSave 兜底，不会丢最后不足一批的结果。
-                            if (n % SAVE_BATCH == 0) mergeAndSave(merged)
-                        }
-                    }
-                }.awaitAll()
+            // 固定 MAX_SCRAPE_CONCURRENCY 个 worker 领取任务，不再对全部目标预先
+            // `map { async {} }` 造几千个协程（审查 2.2.27 P2）。runBounded 在每条
+            // 开工前 ensureActive，取消后不再领取新条目。
+            runBounded(targets, MAX_SCRAPE_CONCURRENCY, Dispatchers.IO) { entry ->
+                val result = runCatchingCancellable { scraper.scrape(entry) }
+                    .getOrElse { entry }
+                merged[entry.id] = result
+                val n = done.incrementAndGet()
+                _scrapeJob.value = JobState(
+                    status = JobStatus.Running,
+                    message = text(TextId.SCRAPE_PROGRESS, result.displayTitle),
+                    current = n,
+                    total = targets.size,
+                )
+                // 批量落盘：整库 JSON 序列化 + fsync 很贵，5 条一次过密。
+                // 结束时还有一次 mergeAndSave 兜底，不会丢最后不足一批的结果。
+                if (n % SAVE_BATCH == 0) mergeAndSave(merged)
             }
 
             mergeAndSave(merged)
@@ -1212,64 +1200,45 @@ class LocalRepository(
         val ok = AtomicInteger(0)
         val failed = AtomicInteger(0)
         // 有限并发写出（P-02）：每个文件一次 PUT/写请求，串行时整库导出耗时随文件数线性增长。
-        // 计数用原子变量；单台服务器失败不影响其它文件继续写。
-        coroutineScope {
-            val sem = Semaphore(NFO_EXPORT_CONCURRENCY)
-            for ((serverId, files) in writes) {
-                val server = serversById[serverId]
-                if (server == null) {
-                    failed.addAndGet(files.size)
-                    Log.w(TAG, "NFO 导出找不到服务器：$serverId")
-                    continue
+        // 用固定 NFO_EXPORT_CONCURRENCY 个 worker（审查 2.2.27 P2），不再对每组文件
+        // 批量预创建协程；计数用原子变量，单台服务器失败不影响其它文件继续写。
+        for ((serverId, files) in writes) {
+            val server = serversById[serverId]
+            if (server == null) {
+                failed.addAndGet(files.size)
+                Log.w(TAG, "NFO 导出找不到服务器：$serverId")
+                continue
+            }
+            val entries = files.toList()
+            when (server.protocol) {
+                StorageProtocol.SMB -> runBounded(entries, NFO_EXPORT_CONCURRENCY) { (path, bytes) ->
+                    runCatching {
+                        pool.with(server) { conn -> SmbStorage(conn).write(path, bytes) }
+                    }.onSuccess {
+                        ok.incrementAndGet()
+                    }.onFailure { e ->
+                        failed.incrementAndGet()
+                        Log.w(TAG, "NFO 写入失败：${server.display} $path：${e.message}")
+                    }
                 }
-                when (server.protocol) {
-                    StorageProtocol.SMB -> coroutineScope {
-                        files.map { (path, bytes) ->
-                            async {
-                                sem.withPermit {
-                                    runCatching {
-                                        pool.with(server) { conn -> SmbStorage(conn).write(path, bytes) }
-                                    }.onSuccess {
-                                        ok.incrementAndGet()
-                                    }.onFailure { e ->
-                                        failed.incrementAndGet()
-                                        Log.w(TAG, "NFO 写入失败：${server.display} $path：${e.message}")
-                                    }
-                                }
+                StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
+                    runBounded(entries, NFO_EXPORT_CONCURRENCY) { (path, bytes) ->
+                        runCatching { dav.write(path, bytes) }
+                            .onSuccess { ok.incrementAndGet() }
+                            .onFailure { e ->
+                                failed.incrementAndGet()
+                                Log.w(TAG, "NFO 写入失败：${server.display} $path：${e.message}")
                             }
-                        }.awaitAll()
                     }
-                    StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
-                        coroutineScope {
-                            files.map { (path, bytes) ->
-                                async {
-                                    sem.withPermit {
-                                        runCatching { dav.write(path, bytes) }
-                                            .onSuccess { ok.incrementAndGet() }
-                                            .onFailure { e ->
-                                                failed.incrementAndGet()
-                                                Log.w(TAG, "NFO 写入失败：${server.display} $path：${e.message}")
-                                            }
-                                    }
-                                }
-                            }.awaitAll()
-                        }
-                    }
-                    StorageProtocol.NFS -> NfsStorage(server).use { nfs ->
-                        coroutineScope {
-                            files.map { (path, bytes) ->
-                                async {
-                                    sem.withPermit {
-                                        runCatching { nfs.write(path, bytes) }
-                                            .onSuccess { ok.incrementAndGet() }
-                                            .onFailure { e ->
-                                                failed.incrementAndGet()
-                                                Log.w(TAG, "NFO 写入失败：${server.display} $path：${e.message}")
-                                            }
-                                    }
-                                }
-                            }.awaitAll()
-                        }
+                }
+                StorageProtocol.NFS -> NfsStorage(server).use { nfs ->
+                    runBounded(entries, NFO_EXPORT_CONCURRENCY) { (path, bytes) ->
+                        runCatching { nfs.write(path, bytes) }
+                            .onSuccess { ok.incrementAndGet() }
+                            .onFailure { e ->
+                                failed.incrementAndGet()
+                                Log.w(TAG, "NFO 写入失败：${server.display} $path：${e.message}")
+                            }
                     }
                 }
             }

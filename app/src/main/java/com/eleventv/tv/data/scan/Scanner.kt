@@ -13,12 +13,10 @@ import com.eleventv.tv.data.smb.SmbStorage
 import com.eleventv.tv.data.scrape.TmdbSource
 import com.eleventv.tv.data.storage.RemoteEntry
 import com.eleventv.tv.data.storage.RemoteStorage
+import com.eleventv.tv.data.util.runBounded
 import com.eleventv.tv.data.webdav.WebDavStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Semaphore
@@ -250,31 +248,30 @@ class Scanner(private val pool: SmbPool) {
             // 每个服务器按协议限并发：WebDAV 可以放宽到 5 路（纯 HTTP，NAS 压力小），
             // SMB 保守 3 路（同一会话多路复用）；NFS 只有一条串行 RPC 连接，并发只会排队，
             // 保持 2 路让解析/落库与网络读叠一点即可。语义与串行完全一致：所有共享集合线程安全。
-            val semaphore = Semaphore(
-                when (server.protocol) {
-                    StorageProtocol.WEBDAV -> SCAN_CONCURRENCY_WEBDAV
-                    StorageProtocol.NFS -> SCAN_CONCURRENCY_NFS
-                    StorageProtocol.SMB -> SCAN_CONCURRENCY_SMB
-                },
-            )
+            val concurrency = when (server.protocol) {
+                StorageProtocol.WEBDAV -> SCAN_CONCURRENCY_WEBDAV
+                StorageProtocol.NFS -> SCAN_CONCURRENCY_NFS
+                StorageProtocol.SMB -> SCAN_CONCURRENCY_SMB
+            }
+            val semaphore = Semaphore(concurrency)
             val serverFailed = when (server.protocol) {
                 // SMB：每次 list/read 通过池取用连接（用完归还，不关闭），并发遍历各走各的调用
                 StorageProtocol.SMB -> walkRoots(
                     PooledSmbStorage(pool, server), server, onFile, snap, skippedDeepPaths, onNfo,
-                    semaphore, reuseNfo,
+                    semaphore, reuseNfo, concurrency,
                 )
                 // WebDAV：一次性客户端，用完即弃——它没有需要复用的长连接
                 StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
                     walkRoots(
                         dav, server, onFile, snap, skippedDeepPaths, onNfo,
-                        semaphore, reuseNfo,
+                        semaphore, reuseNfo, concurrency,
                     )
                 }
                 // NFS：一次扫描一条会话，结束时 UMNT
                 StorageProtocol.NFS -> NfsStorage(server).use { nfs ->
                     walkRoots(
                         nfs, server, onFile, snap, skippedDeepPaths, onNfo,
-                        semaphore, reuseNfo,
+                        semaphore, reuseNfo, concurrency,
                     )
                 }
             }
@@ -364,6 +361,8 @@ class Scanner(private val pool: SmbPool) {
         /** 并发限流器（同一服务器的所有目录共享） */
         semaphore: Semaphore? = null,
         reuseNfo: Boolean = true,
+        /** 每层子目录并发遍历的 worker 数（同时受 [semaphore] 限流） */
+        workers: Int = SCAN_CONCURRENCY_SMB,
     ): List<String> {
         val dirKeyPrefix = "${server.id}|${server.share}"
         val failed = ArrayList<String>()
@@ -376,7 +375,7 @@ class Scanner(private val pool: SmbPool) {
             }
             failed += walk(
                 storage, root.path, 0, visited, rootOnFile, snap, dirKeyPrefix, skippedDeep, onNfo,
-                semaphore, reuseNfo,
+                semaphore, reuseNfo, workers,
             )
         }
         return failed
@@ -399,6 +398,8 @@ class Scanner(private val pool: SmbPool) {
         onNfo: ((String, String) -> Unit)? = null,
         semaphore: Semaphore? = null,
         reuseNfo: Boolean = true,
+        /** 子目录并行遍历的 worker 数（由 scan 按协议传入） */
+        workers: Int = SCAN_CONCURRENCY_SMB,
     ): List<String> {
         if (depth > MAX_DEPTH) {
             // 超深目录必须让用户知道：返回空清单会让「零结果保护」和「失败目录增量合并」
@@ -488,17 +489,16 @@ class Scanner(private val pool: SmbPool) {
         }
 
         if (children.isNotEmpty()) {
-            // 子目录并行遍历，限流由共享的 semaphore 控制（P-02）；返回后合并失败清单。
-            coroutineScope {
-                children.map { item ->
-                    async {
-                        val child = if (path.isBlank()) item.name else "$path/${item.name}"
-                        walk(
-                            storage, child, depth + 1, visited, onFile, snap, dirKeyPrefix,
-                            skippedDeep, onNfo, semaphore, reuseNfo,
-                        )
-                    }
-                }.awaitAll().forEach { failed += it }
+            // 子目录用固定数量 worker 并行遍历（审查 2.2.27 P2），避免宽目录按子目录数
+            // 一次性创建协程；实际 I/O 仍由共享的 semaphore 限流（P-02）。
+            // 失败清单由各 worker 汇总，必须加锁——之前是在 awaitAll 后由父协程串行合并。
+            runBounded(children.toList(), workers) { item ->
+                val child = if (path.isBlank()) item.name else "$path/${item.name}"
+                val sub = walk(
+                    storage, child, depth + 1, visited, onFile, snap, dirKeyPrefix,
+                    skippedDeep, onNfo, semaphore, reuseNfo, workers,
+                )
+                synchronized(failed) { failed += sub }
             }
         }
 

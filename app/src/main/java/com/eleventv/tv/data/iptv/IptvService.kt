@@ -1,6 +1,8 @@
 package com.eleventv.tv.data.iptv
 
 import com.eleventv.tv.data.scrape.Http
+import com.eleventv.tv.data.store.JsonStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -8,7 +10,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
-import com.eleventv.tv.data.store.JsonStore
 
 /**
  * 直播源抓取与缓存。
@@ -35,10 +36,18 @@ class IptvService(
      *
      * 带缓存校验头发起请求：命中 304 走缓存文本；2xx 用新文本并写缓存；其它（网络失败 /
      * 5xx）回落到缓存文本。任何一条路径都保证返回一份尽量可用的频道列表。
+     *
+     * 同一 URL 的整个「读缓存 → 网络请求 → 写缓存」按源串行化：旧实现只在 `saveCache()`
+     * 内部加锁，两个并发刷新可能 B 先写新列表、较慢的 A 再把旧列表覆盖回去
+     * （审查 2.2.27 P2）。不同 URL 仍可并行，最终整表写入由 [cacheMutex] 保护。
      */
     suspend fun refresh(url: String): IptvResult = withContext(Dispatchers.IO) {
         if (url.isBlank()) return@withContext IptvResult(channels = emptyList(), error = ERR_BAD_URL)
+        withSourceLock(url) { refreshLocked(url) }
+    }
 
+    /** 已持有该源锁的刷新主体 */
+    private suspend fun refreshLocked(url: String): IptvResult {
         val cache = loadCache()
         val cached = cache[url]
 
@@ -47,12 +56,20 @@ class IptvService(
             cached?.lastModified?.takeIf { it.isNotEmpty() }?.let { put("If-Modified-Since", it) }
         }
 
-        val meta = fetch(url, headers)
+        // fetch 的异常契约：非取消异常一律按「网络失败」处理，有缓存就回落，
+        // 不让注入实现（或未来替换的 HTTP 层）把原始异常抛给 UI 层。
+        val meta = try {
+            fetch(url, headers)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return networkFallback(cached)
+        }
 
         // 304：服务端没变，复用缓存文本
         if (meta.code == 304 && cached != null && cached.text.isNotEmpty()) {
             val cachedChannels = M3UParser.parseM3U(cached.text)
-            return@withContext IptvResult(
+            return IptvResult(
                 channels = cachedChannels,
                 stale = false,
                 fetchedAt = cached.fetchedAt,
@@ -67,7 +84,7 @@ class IptvService(
             val parsed = M3UParser.parseM3U(freshText)
             if (parsed.isNotEmpty()) {
                 saveCache(url, meta.etag, meta.lastModified, freshText)
-                return@withContext IptvResult(
+                return IptvResult(
                     channels = parsed,
                     stale = false,
                     fetchedAt = System.currentTimeMillis(),
@@ -77,7 +94,7 @@ class IptvService(
             // 绝不能写缓存——否则上一份好源被垃圾内容覆盖，下次失败回落时也拿不到台；
             // 有旧缓存就回落（stale），没有就报 ERR_EMPTY，让页面显示「拉取失败」而不是空列表。
             val fallback = cached?.text?.takeIf { it.isNotEmpty() }?.let { M3UParser.parseM3U(it) }.orEmpty()
-            return@withContext IptvResult(
+            return IptvResult(
                 channels = fallback,
                 stale = fallback.isNotEmpty(),
                 fetchedAt = if (fallback.isNotEmpty()) cached?.fetchedAt ?: 0L else 0L,
@@ -87,24 +104,55 @@ class IptvService(
 
         // 304 但本地没有可复用文本（首次请求就带上校验头之类的边缘场景）：没有数据可展示
         if (meta.code == 304) {
-            return@withContext IptvResult(channels = emptyList(), stale = false, error = ERR_EMPTY)
+            return IptvResult(channels = emptyList(), stale = false, error = ERR_EMPTY)
         }
 
         // 拉取失败（网络错 / 5xx）：回落缓存文本（若有），标记 stale，错误统一记为网络失败
+        return networkFallback(cached)
+    }
+
+    /** 网络失败（含 fetch 抛异常）：有可用缓存文本就回落并标 stale，没有就报网络失败 */
+    private fun networkFallback(cached: CacheEntry?): IptvResult =
         if (cached != null && cached.text.isNotEmpty()) {
-            return@withContext IptvResult(
+            IptvResult(
                 channels = M3UParser.parseM3U(cached.text),
                 stale = true,
                 fetchedAt = cached.fetchedAt,
                 error = ERR_NETWORK,
             )
+        } else {
+            IptvResult(
+                channels = emptyList(),
+                stale = false,
+                fetchedAt = 0L,
+                error = ERR_NETWORK,
+            )
         }
 
-        return@withContext IptvResult(
-            channels = emptyList(),
-            stale = false,
-            error = ERR_NETWORK,
-        )
+    /**
+     * 按 URL 的刷新锁（引用计数）：同一源的「读缓存 → 拉取 → 写缓存」必须串行，
+     * 不同源并行。引用计数归零即移出锁表，避免用户反复增删源时锁对象无限积累。
+     */
+    private class SourceLock {
+        val mutex = Mutex()
+        var waiters = 0
+    }
+
+    private val lockGuard = Any()
+    private val sourceLocks = HashMap<String, SourceLock>()
+
+    private suspend fun <T> withSourceLock(url: String, block: suspend () -> T): T {
+        val lock = synchronized(lockGuard) {
+            sourceLocks.getOrPut(url) { SourceLock() }.also { it.waiters++ }
+        }
+        try {
+            return lock.mutex.withLock { block() }
+        } finally {
+            synchronized(lockGuard) {
+                lock.waiters--
+                if (lock.waiters <= 0) sourceLocks.remove(url, lock)
+            }
+        }
     }
 
     /**

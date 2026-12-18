@@ -2,15 +2,19 @@ package com.eleventv.tv.data.iptv
 
 import com.eleventv.tv.data.scrape.Http
 import com.eleventv.tv.data.store.JsonStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -249,5 +253,72 @@ class IptvServiceTest {
         }.refresh("https://x/cn.m3u")
         assertTrue(r.channels.isEmpty())
         assertEquals(IptvService.ERR_EMPTY, r.error)
+    }
+
+    @Test
+    fun `same source concurrent refresh is serialized and newer result wins`() = runBlocking {
+        // 旧实现只在 saveCache 里加锁：请求 A 慢、请求 B 快时，A 后完成会把
+        // B 的新列表 / 新 ETag 覆盖回旧值（审查 2.2.27 P2）。这里钉住同源串行。
+        val storeFile = File(System.getProperty("java.io.tmpdir"), "eleventv_iptv_test_race_${System.nanoTime()}.json")
+        val store = JsonStore(storeFile)
+        val oldM3u = "#EXTM3U\n#EXTINF:-1 ,OLD\nhttp://a/old.m3u8"
+        val newM3u = "#EXTM3U\n#EXTINF:-1 ,NEW\nhttp://a/new.m3u8"
+        val firstStarted = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondStarted = CompletableDeferred<Unit>()
+        val calls = AtomicInteger(0)
+        val service = IptvService(store) { _, _ ->
+            when (calls.incrementAndGet()) {
+                1 -> {
+                    firstStarted.complete(Unit)
+                    releaseFirst.await()
+                    Http.ResponseMeta(code = 200, etag = "old-etag", lastModified = "L", body = oldM3u)
+                }
+                else -> {
+                    secondStarted.complete(Unit)
+                    Http.ResponseMeta(code = 200, etag = "new-etag", lastModified = "L2", body = newM3u)
+                }
+            }
+        }
+        val url = "https://x/same.m3u"
+        val first = async { service.refresh(url) }
+        firstStarted.await()
+        val second = async { service.refresh(url) }
+        delay(150)
+        assertFalse("同一源的第二次刷新必须等第一次结束再发请求", secondStarted.isCompleted)
+
+        releaseFirst.complete(Unit)
+        val r1 = first.await()
+        val r2 = second.await()
+        assertEquals("OLD", r1.channels.single().name)
+        assertEquals("NEW", r2.channels.single().name)
+
+        val serializer = MapSerializer(String.serializer(), IptvService.CacheEntry.serializer())
+        val cached = store.read(serializer, emptyMap())[url]
+        assertEquals("最终缓存必须是后一次的新列表", newM3u, cached?.text)
+        assertEquals("new-etag", cached?.etag)
+    }
+
+    @Test
+    fun `fetch throwing exception falls back to cache`() = runBlocking {
+        val storeFile = File(System.getProperty("java.io.tmpdir"), "eleventv_iptv_test_throw_${System.nanoTime()}.json")
+        val store = JsonStore(storeFile)
+        val url = "https://x/cn.m3u"
+        IptvService(store) { _, _ ->
+            Http.ResponseMeta(code = 200, etag = "good", lastModified = "L", body = sampleM3u)
+        }.refresh(url)
+
+        val r = IptvService(store) { _, _ -> throw IllegalStateException("boom") }.refresh(url)
+        assertEquals(2, r.channels.size)
+        assertEquals(true, r.stale)
+        assertEquals(IptvService.ERR_NETWORK, r.error)
+    }
+
+    @Test
+    fun `fetch throwing exception without cache reports network error`() = runBlocking {
+        val store = JsonStore(File(System.getProperty("java.io.tmpdir"), "eleventv_iptv_test_throw2_${System.nanoTime()}.json"))
+        val r = IptvService(store) { _, _ -> throw java.io.IOException("offline") }.refresh("https://x/cn.m3u")
+        assertTrue(r.channels.isEmpty())
+        assertEquals(IptvService.ERR_NETWORK, r.error)
     }
 }

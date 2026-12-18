@@ -1,5 +1,6 @@
 package com.eleventv.tv.data.webdav
 
+import java.lang.reflect.Proxy
 import java.math.BigInteger
 import java.security.Principal
 import java.security.PublicKey
@@ -9,6 +10,7 @@ import java.security.cert.CertificateExpiredException
 import java.security.cert.X509Certificate
 import java.util.Date
 import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLSession
 import javax.net.ssl.X509TrustManager
 import javax.security.auth.x500.X500Principal
 import org.junit.Assert.assertEquals
@@ -134,6 +136,31 @@ class SslTrustTest {
         } catch (e: CertificateException) {
             assertEquals("untrusted", e.message)
         }
+    }
+
+    @Test
+    fun `每台服务器只信任自己配置的 pin（主机名不匹配时也只看本配置）`() {
+        val session = Proxy.newProxyInstance(
+            SSLSession::class.java.classLoader,
+            arrayOf(SSLSession::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "getPeerCertificates" -> arrayOf<X509Certificate>(cert)
+                "getPeerCertificateChain" -> throw javax.net.ssl.SSLPeerUnverifiedException("use peerCertificates")
+                "getCipherSuite" -> "TLS_AES_128_GCM_SHA256"
+                "getProtocol" -> "TLSv1.3"
+                else -> null
+            }
+        } as SSLSession
+
+        // 这台服务器的配置只含 certFp：自签证书主机名不匹配也放行（自签 NAS 的常态）
+        assertTrue(SslTrust.tlsConfig(setOf(certFp)).hostnameVerifier.verify("10.0.0.2", session))
+        // 另一台服务器配置的是别的指纹：同一张证书必须被拒绝，信任集合不跨服务器合并
+        assertFalse(
+            SslTrust.tlsConfig(setOf("0".repeat(64))).hostnameVerifier.verify("10.0.0.2", session),
+        )
+        // 未配置 pin 时只接受系统校验通过的主机名
+        assertFalse(SslTrust.tlsConfig(emptySet()).hostnameVerifier.verify("10.0.0.2", session))
     }
 
     // ---------------- 异常识别 ----------------

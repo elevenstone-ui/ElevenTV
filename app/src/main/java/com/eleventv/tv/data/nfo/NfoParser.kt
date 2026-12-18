@@ -3,7 +3,9 @@ package com.eleventv.tv.data.nfo
 import com.eleventv.tv.data.model.CastMember
 import org.w3c.dom.Element
 import org.w3c.dom.Node
+import org.xml.sax.InputSource
 import java.io.ByteArrayInputStream
+import java.io.StringReader
 import java.util.Locale
 import javax.xml.parsers.DocumentBuilderFactory
 
@@ -61,24 +63,35 @@ object NfoParser {
      * 扫描时一次要读几百个 NFO，这笔开销会明显拖慢导入。
      * `DocumentBuilder` 本身不是线程安全的，所以每个线程各持一份、每次新建 builder。
      */
-    private val factory: ThreadLocal<DocumentBuilderFactory> = ThreadLocal.withInitial {
-        DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = false
-            // 禁止 DTD / 外部实体，避免恶意 NFO 触发 XXE
-            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
-            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
-            runCatching { isXIncludeAware = false }
-            runCatching { isExpandEntityReferences = false }
-        }
+    private val factory: ThreadLocal<DocumentBuilderFactory?> = ThreadLocal.withInitial {
+        runCatching {
+            DocumentBuilderFactory.newInstance().also { f ->
+                f.isNamespaceAware = false
+                // 关键安全配置采用失败关闭（审查 2.2.27）：禁用 DTD 与外部实体的任一
+                // 设置失败就返回 null，parse 按无法识别处理——宁可这条 NFO 不导入，
+                // 也不在未确认防护生效的情况下继续解析。
+                f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                f.setFeature("http://xml.org/sax/features/external-general-entities", false)
+                f.setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+                // 以下为纵深防御：XInclude / 实体展开 / JAXP 1.5 外部访问限制。
+                // 个别 Android 版本的工厂不支持对应属性；核心 DTD 禁止已经生效，
+                // 这里设置失败不影响安全基线。
+                runCatching { f.isXIncludeAware = false }
+                runCatching { f.isExpandEntityReferences = false }
+                runCatching { f.setAttribute("http://javax.xml.XMLConstants/property/accessExternalDTD", "") }
+                runCatching { f.setAttribute("http://javax.xml.XMLConstants/property/accessExternalSchema", "") }
+            }
+        }.getOrNull()
     }
 
     fun parse(xml: String): ParsedNfo {
         val text = xml.trim().removePrefix("\uFEFF")
         if (text.isEmpty()) return ParsedNfo.Unknown
+        val builder = factory.get()?.newDocumentBuilder() ?: return ParsedNfo.Unknown
+        // 即使平台解析器绕过了 DTD 开关，也不允许它去读取外部实体
+        builder.setEntityResolver { _, _ -> InputSource(StringReader("")) }
         val doc = runCatching {
-            factory.get().newDocumentBuilder()
-                .parse(ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)))
+            builder.parse(ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)))
         }.getOrNull() ?: return ParsedNfo.Unknown
         val root = doc.documentElement ?: return ParsedNfo.Unknown
         return when (root.tagName.lowercase(Locale.ROOT)) {

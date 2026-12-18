@@ -782,6 +782,7 @@
     <string name="backup_size_mismatch_fmt">%1$s 大小不符</string>
     <string name="backup_sha_mismatch_fmt">%1$s 校驗碼不符（檔案可能損毀）</string>
     <string name="backup_read_failed">備份讀取失敗</string>
+    <string name="backup_too_large">備份內容超出大小上限，已拒絕</string>
     <string name="backup_verify_failed">備份校驗失敗</string>
     <string name="backup_read_item_failed_fmt">讀取 %1$s 失敗</string>
     <string name="backup_snapshot_failed_fmt">備份 %1$s 失敗</string>

@@ -32,7 +32,10 @@ import javax.net.ssl.X509TrustManager
  * 2. 用户确认后，把规范化后的 64 位十六进制指纹保存到 `SmbServer.tlsFingerprint`；
  * 3. 之后的扫描 / 播放只放行「系统信任校验通过」或「叶子证书指纹与 pin 完全一致」
  *    两种情况；证书换了一张（指纹变了）或 pin 没填时，照常走系统校验并失败；
- * 4. 重定向仍由 [DavRedirectPolicy] 限制为同主机、不降级，pin 不会跨主机生效。
+ * 4. 重定向仍由 [DavRedirectPolicy] 限制为同主机、不降级，pin 不会跨主机生效；
+ * 5. 每个 [TlsConfig] 只接受调用方传入的**单个服务器** pin，WebDAV 扫描与播放都按
+ *    服务器各自构建客户端，不再把所有 NAS 的指纹合并进进程级 `HttpsURLConnection`
+ *    默认值（审查 2.2.27 P2：避免多主机共用信任集合、影响其它 HTTPS 代码路径）。
  *
  * ## 为什么不用 OkHttp 的 CertificatePinner
  *
@@ -47,17 +50,13 @@ object SslTrust {
     private const val HEX = "0123456789abcdef"
 
     /**
-     * 平台默认的 `SSLSocketFactory` / `HostnameVerifier`。
+     * 平台默认的 `HostnameVerifier`。
      *
-     * **必须在任何 `setDefault*` 之前取**：`object` 首次访问时按声明顺序初始化这些
-     * 属性；之后 [syncPlaybackPins] 才会覆盖全局默认值，回退时靠这里保存的原件恢复。
+     * 每个 [TlsConfig] 的主机名校验器先交给它，再在 pin 命中时放行自签证书。
+     * 2.2.28 起不再修改 `HttpsURLConnection` 的进程级默认 SSL 配置（播放链路改用
+     * 按服务器 pin 构建的 OkHttp 客户端），所以这里只读平台默认值。
      */
-    private val platformSocketFactory: SSLSocketFactory = HttpsURLConnection.getDefaultSSLSocketFactory()
     private val platformHostnameVerifier: HostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
-
-    /** 当前已安装到 `HttpsURLConnection` 全局默认值的 pin 集合；null = 还没同步过 */
-    @Volatile
-    private var playbackPins: Set<String>? = null
 
     /**
      * 规范化用户输入 / 旧数据里的 SHA-256 指纹。
@@ -238,36 +237,6 @@ object SslTrust {
             trustManager = tm,
             hostnameVerifier = pinnedHostnameVerifier(pins),
         )
-    }
-
-    /**
-     * 同步播放链路（Media3 的 `DefaultHttpDataSource` 走 `HttpsURLConnection`）的全局
-     * 信任配置。
-     *
-     * Media3 的数据源没有注入自定义 `SSLSocketFactory` 的公开入口，只能通过
-     * `HttpsURLConnection` 的进程级默认值让已 pin 的 NAS 证书在播放时也通过校验。
-     * 没有 pin 时把平台原始默认值还原，不改变任何普通 HTTPS 站点的行为。
-     *
-     * 调用点在服务器列表每次加载 / 增删 / 改 pin 之后（`LocalRepository`）。
-     */
-    @Synchronized
-    fun syncPlaybackPins(fingerprints: Collection<String>) {
-        val pins = fingerprints.mapNotNull { normalizeFingerprint(it) }.toSet()
-        val previous = playbackPins
-        if (previous == pins) return
-        if (pins.isEmpty()) {
-            // 首次就没有 pin：一个全局默认值都不要碰
-            if (previous != null) {
-                HttpsURLConnection.setDefaultSSLSocketFactory(platformSocketFactory)
-                HttpsURLConnection.setDefaultHostnameVerifier(platformHostnameVerifier)
-            }
-            playbackPins = pins
-            return
-        }
-        val config = tlsConfig(pins)
-        HttpsURLConnection.setDefaultSSLSocketFactory(config.socketFactory)
-        HttpsURLConnection.setDefaultHostnameVerifier(config.hostnameVerifier)
-        playbackPins = pins
     }
 
     private fun pinnedHostnameVerifier(pins: Set<String>): HostnameVerifier = HostnameVerifier { hostname, session ->

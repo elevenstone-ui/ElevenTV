@@ -225,6 +225,198 @@ class BackupManagerTest {
         assertFalse(File(data, "other.json").exists())
     }
 
+    // ---- 恢复失败回滚 / 资源上限 / 崩溃恢复（2.2.28 审查 P1/P2）----
+
+    @Test
+    fun `恢复中途失败时回滚原有文件并删除本次新建文件`() {
+        val backupDir = tmp.newFolder("backup-rollback-${System.nanoTime()}")
+        val source = tmp.newFolder("data-source-${System.nanoTime()}")
+        seed(source, "servers.json", "NEW_SERVERS")
+        seed(source, "settings.json", "NEW_SETTINGS")
+        seed(source, "library.json", "NEW_LIBRARY")
+        val name = (BackupManager(source, backupDir).export("20261218-010101") as ExportResult.Success).name
+
+        val target = tmp.newFolder("data-target-${System.nanoTime()}")
+        seed(target, "servers.json", "OLD_SERVERS")
+        seed(target, "library.json", "OLD_LIBRARY")
+
+        val bm = BackupManager(target, backupDir)
+        // 按 DATA_FILES 顺序提交：servers → settings → library；让最后一步失败
+        bm.failBeforeReplace = { it == "library.json" }
+        val result = bm.restore(name)
+
+        assertTrue("应报告失败", result is RestoreResult.Failure)
+        assertTrue(
+            "失败文案应带已回滚计数",
+            TextId.BACKUP_RESTORE_FAILED_ROLLED in (result as RestoreResult.Failure).reason.ids(),
+        )
+        assertEquals("已覆盖的旧文件必须回滚", "OLD_SERVERS", File(target, "servers.json").readText())
+        assertEquals("未覆盖到的目标保持原样", "OLD_LIBRARY", File(target, "library.json").readText())
+        assertFalse("本次新建的文件必须删除", File(target, "settings.json").exists())
+        assertFalse("快照与恢复日志应清掉", bm.hasPendingRollback())
+        assertFalse(File(target, "settings.json.restore.tmp").exists())
+        assertFalse(File(target, "library.json.restore.tmp").exists())
+        assertFalse(File(target, "servers.json.preimport").exists())
+    }
+
+    @Test
+    fun `恢复日志存在时启动恢复把数据拉回导入前状态`() {
+        val backupDir = tmp.newFolder("backup-journal-${System.nanoTime()}")
+        val data = tmp.newFolder("data-journal-${System.nanoTime()}")
+        seed(data, "servers.json", "NEW_SERVERS")
+        seed(data, "settings.json", "NEW_SETTINGS")
+        seed(data, "servers.json.preimport", "OLD_SERVERS")
+        File(data, ".restore-journal").writeText("v=1\nservers.json\t1\nsettings.json\t0\n")
+
+        val bm = BackupManager(data, backupDir)
+        assertTrue(bm.hasPendingRollback())
+        assertTrue("应按日志完成回滚", bm.recoverInterruptedRestore())
+
+        assertEquals("原存在的文件回到导入前", "OLD_SERVERS", File(data, "servers.json").readText())
+        assertFalse("原不存在的文件被删掉", File(data, "settings.json").exists())
+        assertFalse("日志应清掉", File(data, ".restore-journal").exists())
+        assertFalse("快照应清掉", File(data, "servers.json.preimport").exists())
+        assertFalse(bm.hasPendingRollback())
+    }
+
+    @Test
+    fun `非法恢复日志不触碰任何数据文件`() {
+        val (bm, data) = manager()
+        seed(data, "library.json", "KEEP")
+        File(data, ".restore-journal").writeText("garbage\n../evil.json\t0\n")
+        assertFalse(bm.recoverInterruptedRestore())
+        assertEquals("KEEP", File(data, "library.json").readText())
+        assertTrue("非法日志不应被当成有效恢复", File(data, ".restore-journal").exists())
+    }
+
+    @Test
+    fun `manifest 超过上限被拒绝`() {
+        val backupDir = tmp.newFolder("backup-manifest-limit-${System.nanoTime()}")
+        val source = tmp.newFolder("data-source-${System.nanoTime()}")
+        seed(source, "settings.json", "{}")
+        val name = (BackupManager(source, backupDir).export("20261218-020202") as ExportResult.Success).name
+
+        val data = tmp.newFolder("data-limit-${System.nanoTime()}")
+        val bm = BackupManager(data, backupDir, BackupManager.Limits(maxManifestBytes = 16))
+        val inspected = bm.inspect(name)
+        assertTrue(inspected is InspectResult.Bad)
+        assertTrue(
+            TextId.BACKUP_TOO_LARGE in (inspected as InspectResult.Bad).reason.ids(),
+        )
+        assertTrue("超限包不能恢复", bm.restore(name) is RestoreResult.Failure)
+    }
+
+    @Test
+    fun `单文件与整包超过解压上限被拒绝`() {
+        val backupDir = tmp.newFolder("backup-size-limit-${System.nanoTime()}")
+        val source = tmp.newFolder("data-source-${System.nanoTime()}")
+        seed(source, "servers.json", "123456")
+        seed(source, "settings.json", "123456")
+        val name = (BackupManager(source, backupDir).export("20261218-030303") as ExportResult.Success).name
+
+        val data = tmp.newFolder("data-limit-${System.nanoTime()}")
+        // 单文件上限 5 字节：两个 6 字节文件都应被拒
+        val perEntry = BackupManager(data, backupDir, BackupManager.Limits(maxEntryBytes = 5))
+        val r1 = perEntry.inspect(name)
+        assertTrue(r1 is InspectResult.Bad)
+        assertTrue(TextId.BACKUP_TOO_LARGE in (r1 as InspectResult.Bad).reason.ids())
+
+        // 单文件上限够，但整包上限 10 < 12
+        val perTotal = BackupManager(
+            data, backupDir,
+            BackupManager.Limits(maxEntryBytes = 100, maxTotalBytes = 10),
+        )
+        val r2 = perTotal.inspect(name)
+        assertTrue(r2 is InspectResult.Bad)
+        assertTrue(TextId.BACKUP_TOO_LARGE in (r2 as InspectResult.Bad).reason.ids())
+    }
+
+    @Test
+    fun `实际解压字节超过 manifest 声明大小被拒绝`() {
+        val data = tmp.newFolder("data-bomb-${System.nanoTime()}")
+        seed(data, "library.json", "KEEP")
+        val backupDir = tmp.newFolder("backup-bomb-${System.nanoTime()}")
+        val payload = "abcdefgh"
+        val declared = "abcd"
+        val zip = File(backupDir, "eleventv-backup-bomb.zip")
+        ZipOutputStream(zip.outputStream()).use { z ->
+            z.putNextEntry(ZipEntry("manifest.json"))
+            z.write(
+                ("{\"format\":1,\"created\":\"20261218-000000\",\"files\":[" +
+                    "{\"name\":\"settings.json\",\"size\":${declared.length}," +
+                    "\"sha256\":\"${sha256(declared)}\"}]}").toByteArray(),
+            )
+            z.closeEntry()
+            z.putNextEntry(ZipEntry("settings.json"))
+            z.write(payload.toByteArray())
+            z.closeEntry()
+        }
+        val bm = BackupManager(data, backupDir)
+        val inspected = bm.inspect("eleventv-backup-bomb.zip")
+        assertTrue(inspected is InspectResult.Bad)
+        assertTrue(
+            "应按实际字节判大小不符",
+            TextId.BACKUP_SIZE_MISMATCH in (inspected as InspectResult.Bad).reason.ids(),
+        )
+        assertTrue(bm.restore("eleventv-backup-bomb.zip") is RestoreResult.Failure)
+        assertEquals("KEEP", File(data, "library.json").readText())
+        assertFalse("拒绝后不留下新文件", File(data, "settings.json").exists())
+    }
+
+    @Test
+    fun `manifest 条目重复或 ZIP 含多余条目被拒绝`() {
+        val (bm, data) = manager()
+        seed(data, "library.json", "KEEP")
+        val backupDir = bm.backupPath("placeholder").parentFile
+        val payload = "[]"
+        // manifest 声明重复条目：同一受管文件出现两次
+        val dup = File(backupDir, "eleventv-backup-dup.zip")
+        ZipOutputStream(dup.outputStream()).use { z ->
+            z.putNextEntry(ZipEntry("manifest.json"))
+            z.write(
+                ("{\"format\":1,\"created\":\"20261218-000000\",\"files\":[" +
+                    "{\"name\":\"settings.json\",\"size\":2,\"sha256\":\"${sha256(payload)}\"}," +
+                    "{\"name\":\"settings.json\",\"size\":2,\"sha256\":\"${sha256(payload)}\"}]}").toByteArray(),
+            )
+            z.closeEntry()
+            z.putNextEntry(ZipEntry("settings.json"))
+            z.write(payload.toByteArray())
+            z.closeEntry()
+        }
+        val r1 = bm.inspect("eleventv-backup-dup.zip")
+        assertTrue(r1 is InspectResult.Bad)
+        assertTrue(TextId.BACKUP_MANIFEST_CORRUPT in (r1 as InspectResult.Bad).reason.ids())
+
+        // 多余条目：manifest 之外还多塞了一个文件
+        val extra = File(backupDir, "eleventv-backup-extra-entry.zip")
+        ZipOutputStream(extra.outputStream()).use { z ->
+            z.putNextEntry(ZipEntry("manifest.json"))
+            z.write(
+                ("{\"format\":1,\"created\":\"20261218-000000\",\"files\":[" +
+                    "{\"name\":\"settings.json\",\"size\":2,\"sha256\":\"${sha256(payload)}\"}]}").toByteArray(),
+            )
+            z.closeEntry()
+            z.putNextEntry(ZipEntry("settings.json")); z.write(payload.toByteArray()); z.closeEntry()
+            z.putNextEntry(ZipEntry("stray.bin")); z.write(byteArrayOf(1)); z.closeEntry()
+        }
+        val r2 = bm.inspect("eleventv-backup-extra-entry.zip")
+        assertTrue(r2 is InspectResult.Bad)
+        assertTrue(TextId.BACKUP_MANIFEST_CORRUPT in (r2 as InspectResult.Bad).reason.ids())
+    }
+
+    @Test
+    fun `导出只读一遍且大文件恢复逐字节一致`() {
+        val (bm, data) = manager()
+        val bytes = ByteArray(1 shl 20) { (it * 31 + 7).toByte() }
+        File(data, "library.json").writeBytes(bytes)
+        val name = (bm.export("20261218-040404") as ExportResult.Success).name
+
+        File(data, "library.json").delete()
+        val restored = bm.restore(name)
+        assertTrue(restored is RestoreResult.Success)
+        assertTrue(bytes.contentEquals(File(data, "library.json").readBytes()))
+    }
+
     private fun sha256(text: String): String =
         java.security.MessageDigest.getInstance("SHA-256")
             .digest(text.toByteArray())

@@ -115,6 +115,7 @@ fun TextId.resRef(): ResRef = when (this) {
     TextId.BACKUP_SIZE_MISMATCH -> ResRef.Str(R.string.backup_size_mismatch_fmt)
     TextId.BACKUP_SHA_MISMATCH -> ResRef.Str(R.string.backup_sha_mismatch_fmt)
     TextId.BACKUP_READ_FAILED -> ResRef.Str(R.string.backup_read_failed)
+    TextId.BACKUP_TOO_LARGE -> ResRef.Str(R.string.backup_too_large)
     TextId.BACKUP_VERIFY_FAILED -> ResRef.Str(R.string.backup_verify_failed)
     TextId.BACKUP_READ_ITEM_FAILED -> ResRef.Str(R.string.backup_read_item_failed_fmt)
     TextId.BACKUP_SNAPSHOT_FAILED -> ResRef.Str(R.string.backup_snapshot_failed_fmt)

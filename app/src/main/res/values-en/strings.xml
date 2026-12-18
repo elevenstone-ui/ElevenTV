@@ -788,6 +788,7 @@
     <string name="backup_size_mismatch_fmt">%1$s size mismatch</string>
     <string name="backup_sha_mismatch_fmt">%1$s checksum mismatch (file may be corrupted)</string>
     <string name="backup_read_failed">Could not read the backup</string>
+    <string name="backup_too_large">Backup exceeds the size limit and was rejected</string>
     <string name="backup_verify_failed">Backup verification failed</string>
     <string name="backup_read_item_failed_fmt">Could not read %1$s</string>
     <string name="backup_snapshot_failed_fmt">Could not snapshot %1$s</string>

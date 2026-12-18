@@ -130,4 +130,39 @@ class NfoParserTest {
         // 不能解析出实体内容；整体按无法识别处理
         assertEquals(ParsedNfo.Unknown, NfoParser.parse(xxe))
     }
+
+    @Test
+    fun `拒绝递归实体膨胀与外部参数实体`() {
+        val laughs = """
+            <?xml version="1.0"?>
+            <!DOCTYPE movie [
+              <!ENTITY a "ha">
+              <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">
+              <!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">
+            ]>
+            <movie><title>&c;</title></movie>
+        """.trimIndent()
+        assertEquals(ParsedNfo.Unknown, NfoParser.parse(laughs))
+
+        val externalDtd = """
+            <?xml version="1.0"?>
+            <!DOCTYPE movie SYSTEM "file:///etc/passwd">
+            <movie><title>坏文档</title></movie>
+        """.trimIndent()
+        assertEquals(ParsedNfo.Unknown, NfoParser.parse(externalDtd))
+    }
+
+    @Test
+    fun `XInclude 不会读取外部文件内容`() {
+        val xinclude = """
+            <movie xmlns:xi="http://www.w3.org/2001/XInclude">
+              <title><xi:include href="file:///etc/passwd" parse="text"/></title>
+            </movie>
+        """.trimIndent()
+        val parsed = NfoParser.parse(xinclude)
+        if (parsed is ParsedNfo.Movie) {
+            val title = parsed.meta.title.orEmpty()
+            assertTrue("不能读出外部文件内容：$title", !title.contains("root:"))
+        }
+    }
 }
