@@ -17,10 +17,9 @@ import com.eleventv.tv.data.util.runBounded
 import com.eleventv.tv.data.webdav.WebDavStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.util.Collections
@@ -245,33 +244,45 @@ class Scanner(private val pool: SmbPool) {
                 }
             }
 
-            // 每个服务器按协议限并发：WebDAV 可以放宽到 5 路（纯 HTTP，NAS 压力小），
-            // SMB 保守 3 路（同一会话多路复用）；NFS 只有一条串行 RPC 连接，并发只会排队，
-            // 保持 2 路让解析/落库与网络读叠一点即可。语义与串行完全一致：所有共享集合线程安全。
+            // 每个服务器按协议限并发：WebDAV 上限 3、起始 2 路（真机实测：5 路并发 PROPFIND
+            // 约 20 秒内把 NAS 的 TLS/Apache worker 打满，之后 10–40 秒整台不可达；
+            // 3 路以内可稳定扫描，仍保留失败降档与自适应恢复）。
+            // SMB 3 路（同一会话多路复用）；NFS 只有一条串行 RPC 连接，并发只会排队，
+            // 保持 2 路让解析/落库与网络读叠一点即可。
+            // 2.2.32：固定 Semaphore 换成 AdaptiveLimiter，失败降档、连续成功再恢复；
+            // 共享集合仍全部线程安全，语义与串行一致。
             val concurrency = when (server.protocol) {
                 StorageProtocol.WEBDAV -> SCAN_CONCURRENCY_WEBDAV
                 StorageProtocol.NFS -> SCAN_CONCURRENCY_NFS
                 StorageProtocol.SMB -> SCAN_CONCURRENCY_SMB
             }
-            val semaphore = Semaphore(concurrency)
+            val limiter: ScanLimiter = when (server.protocol) {
+                StorageProtocol.WEBDAV -> AdaptiveLimiter(
+                    maxPermits = SCAN_CONCURRENCY_WEBDAV,
+                    initialPermits = SCAN_CONCURRENCY_WEBDAV_INITIAL,
+                    minPermits = 1,
+                )
+                StorageProtocol.SMB -> AdaptiveLimiter(SCAN_CONCURRENCY_SMB)
+                StorageProtocol.NFS -> AdaptiveLimiter(SCAN_CONCURRENCY_NFS)
+            }
             val serverFailed = when (server.protocol) {
                 // SMB：每次 list/read 通过池取用连接（用完归还，不关闭），并发遍历各走各的调用
                 StorageProtocol.SMB -> walkRoots(
                     PooledSmbStorage(pool, server), server, onFile, snap, skippedDeepPaths, onNfo,
-                    semaphore, reuseNfo, concurrency,
+                    limiter, reuseNfo, concurrency,
                 )
                 // WebDAV：一次性客户端，用完即弃——它没有需要复用的长连接
                 StorageProtocol.WEBDAV -> WebDavStorage(server).use { dav ->
                     walkRoots(
                         dav, server, onFile, snap, skippedDeepPaths, onNfo,
-                        semaphore, reuseNfo, concurrency,
+                        limiter, reuseNfo, concurrency,
                     )
                 }
                 // NFS：一次扫描一条会话，结束时 UMNT
                 StorageProtocol.NFS -> NfsStorage(server).use { nfs ->
                     walkRoots(
                         nfs, server, onFile, snap, skippedDeepPaths, onNfo,
-                        semaphore, reuseNfo, concurrency,
+                        limiter, reuseNfo, concurrency,
                     )
                 }
             }
@@ -359,9 +370,9 @@ class Scanner(private val pool: SmbPool) {
         /** NFO 收集回调（相对路径, 文本）；null 表示未开启 NFO 导入 */
         onNfo: ((String, String) -> Unit)? = null,
         /** 并发限流器（同一服务器的所有目录共享） */
-        semaphore: Semaphore? = null,
+        limiter: ScanLimiter? = null,
         reuseNfo: Boolean = true,
-        /** 每层子目录并发遍历的 worker 数（同时受 [semaphore] 限流） */
+        /** 每层子目录并发遍历的 worker 数（同时受 [limiter] 限流） */
         workers: Int = SCAN_CONCURRENCY_SMB,
     ): List<String> {
         val dirKeyPrefix = "${server.id}|${server.share}"
@@ -373,12 +384,66 @@ class Scanner(private val pool: SmbPool) {
             val rootOnFile: (RemoteEntry, String) -> Unit = { entry, relPath ->
                 onFile(entry, relPath, root.kind)
             }
-            failed += walk(
+            val firstFailed = walk(
                 storage, root.path, 0, visited, rootOnFile, snap, dirKeyPrefix, skippedDeep, onNfo,
-                semaphore, reuseNfo, workers,
+                limiter, reuseNfo, workers,
             )
+            // 2.2.32：首轮失败的目录等一小段恢复时间后串行补扫一次，仍失败才上报
+            val remaining = if (firstFailed.isEmpty()) {
+                firstFailed
+            } else {
+                retryFailedDirs(
+                    storage, root.path, firstFailed, rootOnFile, snap, dirKeyPrefix, skippedDeep,
+                    onNfo, limiter, reuseNfo,
+                )
+            }
+            failed += remaining
         }
         return failed
+    }
+
+    /**
+     * 失败目录的二次遍历（2.2.32）。
+     *
+     * 瞬时故障（NAS 过载、TLS/连接抖动、Wi-Fi 瞬断）常导致首轮一小批目录失败；立刻计入失败
+     * 会让界面报「N 个目录读取失败、结果可能不完整」，并触发增量合并保留旧条目。等一小段
+     * 恢复时间后，对失败目录按原深度补扫一次（单 worker 串行，配合 WebDAV 的退避闸门），
+     * 仍失败的才留在最终结果里。
+     *
+     * 必须用独立的 visited 集合：首轮失败路径已被记进原 visited，复用会让 walk 误判成
+     * 「重复目录」直接返回空清单，把失败当成功。
+     */
+    private suspend fun retryFailedDirs(
+        storage: RemoteStorage,
+        rootPath: String,
+        failedPaths: List<String>,
+        onFile: (RemoteEntry, String) -> Unit,
+        snap: SnapshotState?,
+        dirKeyPrefix: String,
+        skippedDeep: MutableList<String>,
+        onNfo: ((String, String) -> Unit)?,
+        limiter: ScanLimiter?,
+        reuseNfo: Boolean,
+    ): List<String> {
+        val pending = failedPaths.distinct()
+        if (pending.isEmpty()) return emptyList()
+        // delay 可被协程取消即时打断，「停止扫描」不必等这段恢复时间
+        delay(RETRY_PASS_DELAY_MS)
+        val visited: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        val stillFailed = ArrayList<String>()
+        val rootDepth = pathSegments(rootPath)
+        for (path in pending) {
+            coroutineContext.ensureActive()
+            // 还原首轮 walk 里该路径的深度：depth = 相对根的子段数，避免补扫时把
+            // 「根本身带前缀」或「深层失败目录」算错层级（过深会被误当 MAX_DEPTH 跳过）
+            val depth = (pathSegments(path) - rootDepth).coerceAtLeast(0)
+            stillFailed += walk(
+                storage, path, depth, visited, onFile, snap, dirKeyPrefix, skippedDeep, onNfo,
+                limiter, reuseNfo,
+                workers = 1,
+            )
+        }
+        return stillFailed
     }
 
     /**
@@ -396,7 +461,7 @@ class Scanner(private val pool: SmbPool) {
         dirKeyPrefix: String = "",
         skippedDeep: MutableList<String> = ArrayList(),
         onNfo: ((String, String) -> Unit)? = null,
-        semaphore: Semaphore? = null,
+        limiter: ScanLimiter? = null,
         reuseNfo: Boolean = true,
         /** 子目录并行遍历的 worker 数（由 scan 按协议传入） */
         workers: Int = SCAN_CONCURRENCY_SMB,
@@ -425,16 +490,19 @@ class Scanner(private val pool: SmbPool) {
         // runInterruptible：协程取消时打断阻塞中的 WebDAV 请求（DavHttp 靠线程中断
         // cancel 底层 call），「停止扫描」不必再等最坏 connect+read 的 40 秒
         val items = try {
-            if (semaphore == null) {
+            val listed = if (limiter == null) {
                 runInterruptible { storage.list(path) }
             } else {
-                semaphore.withPermit { runInterruptible { storage.list(path) } }
+                limiter.withPermit { runInterruptible { storage.list(path) } }
             }
+            limiter?.onSuccess()
+            listed
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // 取消与异常同时发生：以取消为准，别把被打断的目录记成「读取失败」
             coroutineContext.ensureActive()
+            limiter?.onFailure()
             Log.w(TAG, "跳过目录 $path：${e.message}")
             return listOf(path)
         }
@@ -469,7 +537,7 @@ class Scanner(private val pool: SmbPool) {
             if (prev != null && prevDir != null && prevDir.fingerprint == curFp &&
                 subtreeReplayable(prev, dirKeyPrefix, path)) {
                 snap.skippedDirs.incrementAndGet()
-                replaySubtree(snap, dirKeyPrefix, path, onFile, storage, onNfo, reuseNfo, semaphore)
+                replaySubtree(snap, dirKeyPrefix, path, onFile, storage, onNfo, reuseNfo, limiter)
                 return emptyList()
             }
         }
@@ -483,20 +551,20 @@ class Scanner(private val pool: SmbPool) {
             val child = if (path.isBlank()) item.name else "$path/${item.name}"
             onFile(item, child)
             if (onNfo != null && item.name.endsWith(".nfo", ignoreCase = true) &&
-                readNfo(storage, item, child, onNfo, semaphore)) {
+                readNfo(storage, item, child, onNfo, limiter)) {
                 nfoFiles += ScanSnapshot.SnapFile(item.name, item.sizeBytes, item.modifiedAt)
             }
         }
 
         if (children.isNotEmpty()) {
             // 子目录用固定数量 worker 并行遍历（审查 2.2.27 P2），避免宽目录按子目录数
-            // 一次性创建协程；实际 I/O 仍由共享的 semaphore 限流（P-02）。
+            // 一次性创建协程；实际 I/O 仍由共享的 limiter 限流（P-02）。
             // 失败清单由各 worker 汇总，必须加锁——之前是在 awaitAll 后由父协程串行合并。
             runBounded(children.toList(), workers) { item ->
                 val child = if (path.isBlank()) item.name else "$path/${item.name}"
                 val sub = walk(
                     storage, child, depth + 1, visited, onFile, snap, dirKeyPrefix,
-                    skippedDeep, onNfo, semaphore, reuseNfo, workers,
+                    skippedDeep, onNfo, limiter, reuseNfo, workers,
                 )
                 synchronized(failed) { failed += sub }
             }
@@ -521,7 +589,7 @@ class Scanner(private val pool: SmbPool) {
         item: RemoteEntry,
         relPath: String,
         onNfo: ((String, String) -> Unit)?,
-        semaphore: Semaphore? = null,
+        limiter: ScanLimiter? = null,
     ): Boolean {
         if (onNfo == null) return false
         if (!item.name.endsWith(".nfo", ignoreCase = true)) return false
@@ -530,15 +598,18 @@ class Scanner(private val pool: SmbPool) {
             return false
         }
         val bytes = try {
-            if (semaphore == null) {
+            val read = if (limiter == null) {
                 runInterruptible { storage.read(relPath) }
             } else {
-                semaphore.withPermit { runInterruptible { storage.read(relPath) } }
+                limiter.withPermit { runInterruptible { storage.read(relPath) } }
             }
+            limiter?.onSuccess()
+            read
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             coroutineContext.ensureActive()
+            limiter?.onFailure()
             Log.w(TAG, "读取 NFO 失败 $relPath：${e.message}")
             return false
         }
@@ -587,7 +658,7 @@ class Scanner(private val pool: SmbPool) {
         onNfo: ((String, String) -> Unit)? = null,
         reuseNfo: Boolean = true,
         /** 并发限流器：回放时补读 NFO 也要限流，否则多目录并发回放会突发 N 路读（审查 P1-16） */
-        semaphore: Semaphore? = null,
+        limiter: ScanLimiter? = null,
     ) {
         val prev = snap.prev ?: return
         val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
@@ -606,7 +677,7 @@ class Scanner(private val pool: SmbPool) {
                 val alreadyRead = reuseNfo && snapDir.nfoFiles.any {
                     it.name == f.name && it.sizeBytes == f.sizeBytes && it.modifiedAt == f.modifiedAt
                 }
-                if (!alreadyRead && readNfo(storage, entry, child, onNfo, semaphore)) {
+                if (!alreadyRead && readNfo(storage, entry, child, onNfo, limiter)) {
                     val list = updatedNfo
                         ?: ArrayList<ScanSnapshot.SnapFile>(snapDir.nfoFiles.size + 1).also { updatedNfo = it }
                     list += ScanSnapshot.SnapFile(f.name, f.sizeBytes, f.modifiedAt)
@@ -625,7 +696,7 @@ class Scanner(private val pool: SmbPool) {
                 storage,
                 onNfo,
                 reuseNfo,
-                semaphore,
+                limiter,
             )
         }
     }
@@ -850,16 +921,33 @@ class Scanner(private val pool: SmbPool) {
         private const val HEX = "0123456789abcdef"
         private const val UNKNOWN_YEAR = 0
 
-        /** 扫描遍历的并发上限（P-02）：WebDAV 纯 HTTP 可放宽，SMB 保守一些避免把 NAS 打满 */
-        private const val SCAN_CONCURRENCY_WEBDAV = 5
+        /** 扫描遍历的并发上限（P-02）：WebDAV / SMB 保守，避免把 NAS 打满 */
+        private const val SCAN_CONCURRENCY_WEBDAV = 3
+
+        /** WebDAV 起始并发（2.2.32）：先 2 路起步，成功多了再恢复到上限 3，避免一上来打满 NAS */
+        private const val SCAN_CONCURRENCY_WEBDAV_INITIAL = 2
         private const val SCAN_CONCURRENCY_SMB = 3
         private const val SCAN_CONCURRENCY_NFS = 2
+
+        /** 失败目录补扫前的恢复等待（2.2.32） */
+        private const val RETRY_PASS_DELAY_MS = 800L
 
         private val SKIP_DIRS = setOf(
             "#recycle", "\$recycle.bin", "recycle", "system volume information",
             "lost+found", ".git", "node_modules", "备份", "backup",
         )
     }
+}
+
+/**
+ * 相对路径的层级数：`""` → 0，`"TV"` → 1，`"TV/Show"` → 2。
+ *
+ * 与 `walk` 的 depth 计算对齐：根路径按 0 层起步，每下一层 +1；补扫失败目录时用它
+ * 由「根路径层级」与「失败路径层级」之差还原原深度。
+ */
+internal fun pathSegments(path: String): Int {
+    val trimmed = path.trim('/')
+    return if (trimmed.isEmpty()) 0 else trimmed.count { it == '/' } + 1
 }
 
 /** 条目级归并时剥末尾季号数字尾巴用的正则（P-05-1：避免每次调用重复编译） */

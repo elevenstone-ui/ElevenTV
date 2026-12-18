@@ -39,6 +39,7 @@ fun SettingsSectionScreen(
     onExportBackup: suspend (String) -> com.eleventv.tv.data.store.ExportResult,
     onInspectBackup: (String) -> com.eleventv.tv.data.store.InspectResult,
     onRestoreBackup: suspend (String) -> com.eleventv.tv.data.store.RestoreResult,
+    onDeleteBackup: (String) -> com.eleventv.tv.data.store.DeleteResult,
     backupDir: String,
     onUiLanguageChange: (String) -> Unit,
     onBack: () -> Unit,
@@ -96,6 +97,7 @@ fun SettingsSectionScreen(
             onExportBackup = onExportBackup,
             onInspectBackup = onInspectBackup,
             onRestoreBackup = onRestoreBackup,
+            onDeleteBackup = onDeleteBackup,
             backupDir = backupDir,
             onBack = onBack,
         )

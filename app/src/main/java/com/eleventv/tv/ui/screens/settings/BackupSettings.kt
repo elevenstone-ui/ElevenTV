@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import com.eleventv.tv.R
@@ -29,8 +30,9 @@ import java.util.Locale
 /**
  * 数据备份与恢复（规范 3.6 第 6 类）。
  *
- * 只做「导出 / 选一份恢复」，不提供删除：备份是最后一道保险，误删的代价远高于
- * 多占几 MB。条数多时只展示最近 5 份——电视上列表越长，遥控器越难挪。
+ * 支持导出、选一份恢复、删除不再需要的旧备份。删除走二次确认且只删备份目录内的
+ * 合法 zip（见 [com.eleventv.tv.data.store.BackupManager.delete]）。条数多时只展示
+ * 最近 5 份——电视上列表越长，遥控器越难挪。
  */
 @Composable
 fun BackupSettings(
@@ -38,6 +40,7 @@ fun BackupSettings(
     onExportBackup: suspend (String) -> com.eleventv.tv.data.store.ExportResult,
     onInspectBackup: (String) -> com.eleventv.tv.data.store.InspectResult,
     onRestoreBackup: suspend (String) -> com.eleventv.tv.data.store.RestoreResult,
+    onDeleteBackup: (String) -> com.eleventv.tv.data.store.DeleteResult,
     backupDir: String,
     onBack: () -> Unit,
 ) {
@@ -49,6 +52,9 @@ fun BackupSettings(
     var backups by remember { mutableStateOf(onListBackups()) }
     var restoreCandidate by remember {
         mutableStateOf<Pair<String, com.eleventv.tv.data.store.InspectResult>?>(null)
+    }
+    var deleteCandidate by remember {
+        mutableStateOf<Pair<String, com.eleventv.tv.data.store.BackupFile>?>(null)
     }
     var exporting by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -63,6 +69,9 @@ fun BackupSettings(
     val restoreOkTpl = stringResource(R.string.settings_backup_restore_ok_body_fmt)
     val restoreFailTitle = stringResource(R.string.settings_backup_restore_fail)
     val badTitle = stringResource(R.string.settings_backup_bad)
+    val deleteOkTitle = stringResource(R.string.settings_backup_delete_ok)
+    val deleteOkTpl = stringResource(R.string.settings_backup_delete_ok_body_fmt)
+    val deleteFailTitle = stringResource(R.string.settings_backup_delete_fail)
 
 
     SettingsSectionScaffold(
@@ -136,21 +145,32 @@ fun BackupSettings(
                     )
                     VSpace(D.Xs)
                     backups.take(5).forEach { b ->
-                        TvButton(
-                            modifier = focus.bind("btn_restore_${b.name}"),
-                            label = stringResource(R.string.settings_backup_restore_fmt, b.stamp, b.size / 1024),
-                            variant = TvButtonVariant.Ghost,
-                            onClick = {
-                                // 先只读校验，坏包不弹确认框，直接报错
-                                when (val ins = onInspectBackup(b.name)) {
-                                    is com.eleventv.tv.data.store.InspectResult.Ok ->
-                                        restoreCandidate = b.name to ins
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(D.Sm),
+                        ) {
+                            TvButton(
+                                modifier = focus.bind("btn_restore_${b.name}"),
+                                label = stringResource(R.string.settings_backup_restore_fmt, b.stamp, b.size / 1024),
+                                variant = TvButtonVariant.Ghost,
+                                onClick = {
+                                    // 先只读校验，坏包不弹确认框，直接报错
+                                    when (val ins = onInspectBackup(b.name)) {
+                                        is com.eleventv.tv.data.store.InspectResult.Ok ->
+                                            restoreCandidate = b.name to ins
 
-                                    is com.eleventv.tv.data.store.InspectResult.Bad ->
-                                        message = badTitle to ins.reason.resolveWith(res)
-                                }
-                            },
-                        )
+                                        is com.eleventv.tv.data.store.InspectResult.Bad ->
+                                            message = badTitle to ins.reason.resolveWith(res)
+                                    }
+                                },
+                            )
+                            TvButton(
+                                modifier = focus.bind("btn_delete_${b.name}"),
+                                label = stringResource(R.string.settings_backup_delete),
+                                variant = TvButtonVariant.Ghost,
+                                onClick = { deleteCandidate = b.name to b },
+                            )
+                        }
                         VSpace(D.Xs)
                     }
                 }
@@ -158,7 +178,7 @@ fun BackupSettings(
         }
     }
 
-    RestoreFocusOnDialogClose(focus, restoreCandidate != null || message != null)
+    RestoreFocusOnDialogClose(focus, restoreCandidate != null || deleteCandidate != null || message != null)
 
     restoreCandidate?.let { (name, ins) ->
         val names = (ins as? com.eleventv.tv.data.store.InspectResult.Ok)?.names ?: emptyList()
@@ -186,6 +206,41 @@ fun BackupSettings(
                 }
             },
             onDismiss = { restoreCandidate = null },
+        )
+    }
+
+    deleteCandidate?.let { (name, file) ->
+        ConfirmDialog(
+            title = stringResource(R.string.settings_backup_delete_title),
+            text = stringResource(
+                R.string.settings_backup_delete_body_fmt,
+                file.stamp,
+                file.size / 1024,
+            ),
+            confirmLabel = stringResource(R.string.settings_backup_delete_confirm),
+            danger = true,
+            onConfirm = {
+                deleteCandidate = null
+                scope.launch {
+                    val r = onDeleteBackup(name)
+                    backups = onListBackups()
+                    message = when (r) {
+                        is com.eleventv.tv.data.store.DeleteResult.Success -> {
+                            // 刚删掉的按钮已不在组合里：焦点改指到稳定存在的导出按钮
+                            focus.redirectTo("btn_export_backup")
+                            deleteOkTitle to deleteOkTpl.format(
+                                Locale.getDefault(),
+                                file.stamp,
+                                backups.size,
+                            )
+                        }
+
+                        is com.eleventv.tv.data.store.DeleteResult.Failure ->
+                            deleteFailTitle to r.reason.resolveWith(res)
+                    }
+                }
+            },
+            onDismiss = { deleteCandidate = null },
         )
     }
 

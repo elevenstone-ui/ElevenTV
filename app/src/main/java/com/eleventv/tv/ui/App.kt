@@ -770,6 +770,7 @@ fun AppRoot(
                         onExportBackup = { stamp -> repo.exportBackup(stamp) },
                         onInspectBackup = { name -> repo.inspectBackup(name) },
                         onRestoreBackup = { name -> repo.restoreBackup(name) },
+                        onDeleteBackup = { name -> repo.deleteBackup(name) },
                         // 切语言（规范方案）：只落盘，不 recreate：新的语言在 AppRoot 根部
                         // 包成一份 Resources 提供给 LocalResources，settings 一变这棵树就
                         // 重组、stringResource 直接取新文案。整页无闪断、不弹回首页、

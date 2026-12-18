@@ -127,6 +127,8 @@ fun TextId.resRef(): ResRef = when (this) {
     TextId.BACKUP_BAD_NAME -> ResRef.Str(R.string.backup_bad_name_fmt)
     TextId.BACKUP_UNPARSABLE_NAME -> ResRef.Str(R.string.backup_unparsable_name_fmt)
     TextId.BACKUP_ESCAPE_PATH -> ResRef.Str(R.string.backup_escape_path_fmt)
+    TextId.BACKUP_DELETE_FAILED -> ResRef.Str(R.string.backup_delete_failed)
+    TextId.BACKUP_DELETE_BAD_NAME -> ResRef.Str(R.string.backup_delete_bad_name_fmt)
 
     // ---------------- SMB ----------------
     TextId.SMB_CLOSED -> ResRef.Str(R.string.smb_closed)

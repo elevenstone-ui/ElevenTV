@@ -344,6 +344,13 @@
     <string name="settings_backup_restore_ok_body_fmt">Restored %1$d files; data reloaded.</string>
     <string name="settings_backup_restore_fail">Restore failed</string>
     <string name="settings_backup_bad">Backup cannot be restored</string>
+    <string name="settings_backup_delete">Delete</string>
+    <string name="settings_backup_delete_title">Delete this backup?</string>
+    <string name="settings_backup_delete_body_fmt">This will permanently delete %1$s (%2$d KB). This cannot be undone.</string>
+    <string name="settings_backup_delete_confirm">Delete</string>
+    <string name="settings_backup_delete_ok">Backup deleted</string>
+    <string name="settings_backup_delete_ok_body_fmt">Deleted %1$s; %2$d backup(s) remaining.</string>
+    <string name="settings_backup_delete_fail">Delete failed</string>
 
     <!-- ==================== About ==================== -->
     <string name="settings_about_version_fmt">Version %1$s · build %2$s</string>
@@ -800,6 +807,8 @@
     <string name="backup_bad_name_fmt">Illegal backup entry name %1$s</string>
     <string name="backup_unparsable_name_fmt">Cannot parse backup entry name %1$s</string>
     <string name="backup_escape_path_fmt">Backup entry %1$s would be written outside the data directory, rejected</string>
+    <string name="backup_delete_failed">Could not delete the backup</string>
+    <string name="backup_delete_bad_name_fmt">Invalid backup file name "%1$s"</string>
 
     <!-- SMB -->
     <string name="smb_closed">File handle already closed</string>

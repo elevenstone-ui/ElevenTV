@@ -179,55 +179,96 @@ fun SmbServer.davNotFoundHint(): AppText? {
  * `allprop` 会让服务器把所有属性都吐一遍（含 `supportedlock` 之类的长 XML），
  * 一部剧几千集时响应体积能到几 MB。只点名要四个属性。
  */
-class WebDavStorage(private val server: SmbServer) : RemoteStorage {
+class WebDavStorage internal constructor(
+    private val server: SmbServer,
+    /**
+     * 退避/熔断闸门：同一实例上的所有并发 `list()` 共用一份，Scanner 一次扫描创建一个
+     * WebDavStorage，因此退避状态天然按「本次扫描 + 本服务器」隔离（2.2.32）。
+     */
+    private val gate: DavGate = DavGate(),
+) : RemoteStorage {
+
+    constructor(server: SmbServer) : this(server, DavGate())
 
     override val label: String get() = server.baseUrl
 
+    /**
+     * 列目录（PROPFIND Depth:1）。
+     *
+     * 2.2.32：可重试失败（TLS 握手/连接/超时/5xx/断流）最多尝试 [MAX_ATTEMPTS] 次，
+     * 两次尝试之间由共享 [gate] 做指数退避与熔断：NAS 过载期间请求会先等冷却窗口
+     * 而不是瞬间把上百个目录判失败；明确的业务错误（401/403/404 等）不重试、
+     * 同时视为「服务器可达」复位闸门。
+     */
     override fun list(path: String): List<RemoteEntry> {
         val url = server.davUrl(path)
         var attempt = 0
-        // 记下上一次失败的原文：重试日志里只写 URL 时，看日志的人没法判断是
-        // 「连接被对方关了」「超时」还是「权限/路径错」，只能靠猜。
-        var cause: Exception? = null
         while (true) {
+            // 退避/熔断/失败分类统一在 withGate 里处理；持续失败后的快速失败异常
+            // 由 withGate 直接抛出（不可重试），不会进下面的重试分支
             try {
-                return request(url, depth = 1)
+                return withGate { request(url, depth = 1) }
             } catch (e: DavException) {
-                if (!e.retryable || attempt >= 1) throw e
-                cause = e
+                if (!e.retryable || attempt >= MAX_ATTEMPTS - 1) throw e
+                attempt++
+                Log.w(TAG, "PROPFIND 重试（第 $attempt 次）：$url（${e.message?.take(80)}）")
             } catch (e: IOException) {
-                // 局域网瞬时抖动：第二次通常就过了。配置类错误已在上面按 notFound/权限分流
-                if (attempt >= 1) throw e
-                cause = e
+                // 协程取消（runInterruptible 打断线程）不算 NAS 故障，不重试
+                if (Thread.currentThread().isInterrupted) throw e
+                if (attempt >= MAX_ATTEMPTS - 1) throw e
+                attempt++
+                Log.w(TAG, "PROPFIND 重试（第 $attempt 次）：$url（${e.message?.take(80)}）")
             }
-            attempt++
-            // list() 是同步方法，调用方都在 Dispatchers.IO；退避一小段避免两次请求
-            // 撞进 NAS 同一个过载窗口。不改方法签名，RemoteStorage 接口保持不变。
-            // 退避期间被中断（协程取消走 runInterruptible）要立刻退出，别吞掉中断再重试一次。
-            try {
-                Thread.sleep(RETRY_BACKOFF_MS)
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw IOException("WebDAV 请求已取消", e)
-            }
-            Log.w(TAG, "PROPFIND 重试一次：$url（${cause?.message?.take(80) ?: cause}）")
         }
     }
 
-    override fun read(path: String, maxBytes: Int): ByteArray {
+    /**
+     * 请求闸门包装：发请求前等退避/熔断冷却，按结果更新闸门状态。
+     *
+     * `list` / `read` / `write` 共用同一个 [gate]：目录列举与 NFO 读取（GET）在 NAS 过载时
+     * 会一起暂停，避免一边退避一边还有成批 NFO 请求继续施压；NFO 读取失败不再无限重打。
+     */
+    private inline fun <T> withGate(block: () -> T): T {
+        gate.awaitReadyBlocking()
+        try {
+            val result = block()
+            gate.onSuccess()
+            return result
+        } catch (e: DavException) {
+            if (Thread.currentThread().isInterrupted) {
+                gate.onCancelled()
+            } else if (e.retryable) {
+                gate.onFailure(e.message ?: "DavException", e.text)
+            } else {
+                // 404/401/403 等明确响应：服务器可达，不带退避状态
+                gate.onSuccess()
+            }
+            throw e
+        } catch (e: IOException) {
+            if (Thread.currentThread().isInterrupted) {
+                gate.onCancelled()
+            } else {
+                gate.onFailure(e.message ?: "IOException", null)
+            }
+            throw e
+        }
+    }
+
+    override fun read(path: String, maxBytes: Int): ByteArray = withGate {
         val url = server.davUrl(path)
         val response = call("GET", url, null, emptyMap())
         if (response.code !in 200..299) throw statusError("GET", response.code, url)
         if (response.body.size > maxBytes) {
             throw DavException(
                 "GET body too large: ${response.body.size} > $maxBytes ${url.safeForLog()}",
+                retryable = false,
                 text = text(TextId.DAV_TOO_LARGE),
             )
         }
-        return response.body
+        response.body
     }
 
-    override fun write(path: String, bytes: ByteArray) {
+    override fun write(path: String, bytes: ByteArray) = withGate {
         val url = server.davUrl(path)
         val response = call(
             "PUT",
@@ -259,7 +300,14 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
         } catch (e: DavException) {
             throw e
         } catch (e: javax.net.ssl.SSLHandshakeException) {
-            throw DavException("TLS handshake failed", e, text = text(TextId.DAV_SSL))
+            // 打包自签证书的校验失败（证书/指纹/主机名不符）重试也没用，直接报错；
+            // 其余 TLS 握手失败多是 NAS 过载/瞬时抖动，属可重试故障，交给退避重试
+            throw DavException(
+                "TLS handshake failed",
+                e,
+                retryable = !isCertificateError(e),
+                text = text(TextId.DAV_SSL),
+            )
         } catch (e: java.net.SocketTimeoutException) {
             throw DavException(
                 "$method timeout ${READ_TIMEOUT_MS / 1000}s $safeUrl",
@@ -372,6 +420,7 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
             throw DavException(
                 "TLS handshake failed",
                 e,
+                retryable = !isCertificateError(e),
                 text = text(TextId.DAV_SSL),
             )
         } catch (e: java.net.SocketTimeoutException) {
@@ -497,6 +546,26 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
         in 300..399 -> text(TextId.DAV_STATUS_REDIRECT)
         in 500..599 -> text(TextId.DAV_STATUS_SERVER_ERROR)
         else -> AppText.None
+    }
+
+    /**
+     * TLS 异常是否属于证书/主机名校验失败（配置问题，重试无意义）：
+     * OkHttp/JSSE 会把 [java.security.cert.CertificateException] 或
+     * [javax.net.ssl.SSLPeerUnverifiedException] 包在握手异常的 cause 链里。
+     */
+    private fun isCertificateError(e: Throwable): Boolean {
+        var t: Throwable? = e
+        var depth = 0
+        while (t != null && depth < 8) {
+            if (t is java.security.cert.CertificateException ||
+                t is javax.net.ssl.SSLPeerUnverifiedException
+            ) {
+                return true
+            }
+            t = t.cause
+            depth++
+        }
+        return false
     }
 
     /** 报错文案用的 URL：保留 scheme/host/port/path，去掉可能含 token 的 query */
@@ -635,8 +704,8 @@ class WebDavStorage(private val server: SmbServer) : RemoteStorage {
         const val USER_AGENT = "ElevenTV/2.1 (Android TV)"
         // 303 语义要求改用 GET，不能继续用 PROPFIND 跟随，故不列入自动跳转
         val REDIRECTS = setOf(301, 302, 307, 308)
-        /** 重试前的静置：立刻重打容易撞上 NAS 同一个过载窗口 */
-        const val RETRY_BACKOFF_MS = 400L
+        /** list() 的可重试失败最多尝试次数（含首次） */
+        const val MAX_ATTEMPTS = 3
 
         val PROPFIND_BODY = """
             <?xml version="1.0" encoding="utf-8"?>

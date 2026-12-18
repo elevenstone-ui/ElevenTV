@@ -340,6 +340,13 @@
     <string name="settings_backup_restore_ok_body_fmt">已還原 %1$d 個檔案，資料已重新載入。</string>
     <string name="settings_backup_restore_fail">還原失敗</string>
     <string name="settings_backup_bad">備份無法還原</string>
+    <string name="settings_backup_delete">刪除</string>
+    <string name="settings_backup_delete_title">刪除這份備份？</string>
+    <string name="settings_backup_delete_body_fmt">將永久刪除 %1$s（%2$d KB），刪除後無法復原。</string>
+    <string name="settings_backup_delete_confirm">確認刪除</string>
+    <string name="settings_backup_delete_ok">已刪除備份</string>
+    <string name="settings_backup_delete_ok_body_fmt">已刪除 %1$s，現有 %2$d 份備份。</string>
+    <string name="settings_backup_delete_fail">刪除失敗</string>
 
     <!-- ==================== 關於 ==================== -->
     <string name="settings_about_version_fmt">版本 %1$s · 建置 %2$s</string>
@@ -794,6 +801,8 @@
     <string name="backup_bad_name_fmt">備份條目名稱不合法「%1$s」</string>
     <string name="backup_unparsable_name_fmt">備份條目名稱無法解析「%1$s」</string>
     <string name="backup_escape_path_fmt">備份條目「%1$s」會寫到資料目錄之外，已拒絕</string>
+    <string name="backup_delete_failed">刪除備份失敗</string>
+    <string name="backup_delete_bad_name_fmt">備份檔案名稱非法「%1$s」</string>
 
     <!-- SMB -->
     <string name="smb_closed">檔案控制代碼已關閉</string>

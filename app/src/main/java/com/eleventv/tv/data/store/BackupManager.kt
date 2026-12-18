@@ -87,6 +87,41 @@ class BackupManager internal constructor(
     fun dir(): File = backupDir
 
     /**
+     * 删除一份备份 zip。
+     *
+     * 只允许删除 [backupDir] 内、命名符合 `eleventv-backup-<stamp>.zip` 的普通文件：
+     * 名字必须不含路径分隔符与 `..`，且 canonical 父目录正好是备份目录本身，
+     * 避免界面传入构造的名字把目录外（或通过符号链接指向目录外）的文件删掉。
+     * 删除失败不抛异常，返回 [DeleteResult.Failure] 交给界面提示。
+     */
+    fun delete(name: String): DeleteResult {
+        if (!isBackupName(name)) {
+            return DeleteResult.Failure(text(TextId.BACKUP_DELETE_BAD_NAME, name))
+        }
+        val dirRoot = runCatching { backupDir.canonicalFile }.getOrNull()
+            ?: return DeleteResult.Failure(text(TextId.BACKUP_DIR_UNAVAILABLE))
+        val target = runCatching { backupPath(name).canonicalFile }.getOrNull()
+            ?: return DeleteResult.Failure(text(TextId.BACKUP_DELETE_FAILED))
+        if (target.parentFile != dirRoot) {
+            return DeleteResult.Failure(text(TextId.BACKUP_DELETE_BAD_NAME, name))
+        }
+        if (!target.exists()) return DeleteResult.Failure(text(TextId.BACKUP_NOT_FOUND))
+        if (!target.isFile) return DeleteResult.Failure(text(TextId.BACKUP_DELETE_FAILED))
+        val ok = runCatching { target.delete() && !target.exists() }.getOrDefault(false)
+        return if (ok) DeleteResult.Success else DeleteResult.Failure(text(TextId.BACKUP_DELETE_FAILED))
+    }
+
+    /** 备份文件名是否合法：前缀与后缀之间必须有非空时间戳，且不含路径分隔符与 `..` */
+    private fun isBackupName(name: String): Boolean {
+        if (name.length <= PREFIX.length + SUFFIX.length) return false
+        if (!name.startsWith(PREFIX) || !name.endsWith(SUFFIX)) return false
+        val stamp = name.substring(PREFIX.length, name.length - SUFFIX.length)
+        if (stamp.isBlank()) return false
+        if (name.contains('/') || name.contains('\\') || name.contains('\u0000') || name.contains("..")) return false
+        return File(name).name == name
+    }
+
+    /**
      * 导出：把当前所有存在的数据文件打包成一个 zip。
      *
      * 每个数据文件**只顺序读一次**：写入 zip 条目的同时更新 SHA-256，最后再写 manifest。
@@ -692,6 +727,11 @@ sealed interface InspectResult {
 sealed interface RestoreResult {
     data class Success(val fileCount: Int) : RestoreResult
     data class Failure(val reason: AppText) : RestoreResult
+}
+
+sealed interface DeleteResult {
+    data object Success : DeleteResult
+    data class Failure(val reason: AppText) : DeleteResult
 }
 
 /**

@@ -172,6 +172,8 @@ enum class TextId {
     BACKUP_BAD_NAME,
     BACKUP_UNPARSABLE_NAME,
     BACKUP_ESCAPE_PATH,
+    BACKUP_DELETE_FAILED,
+    BACKUP_DELETE_BAD_NAME,
 
     // ---------------- SMB ----------------
     SMB_CLOSED,

@@ -417,6 +417,62 @@ class BackupManagerTest {
         assertTrue(bytes.contentEquals(File(data, "library.json").readBytes()))
     }
 
+    // ---- 删除备份（2.2.32） ----
+
+    @Test
+    fun `delete 删除指定备份且保留其他备份`() {
+        val (bm, data) = manager()
+        seed(data, "settings.json", "{}")
+        val a = (bm.export("20261218-010000") as ExportResult.Success).name
+        val b = (bm.export("20261218-020000") as ExportResult.Success).name
+
+        assertEquals(DeleteResult.Success, bm.delete(a))
+        assertFalse("被删的 zip 不应还在", bm.backupPath(a).exists())
+        assertEquals(listOf(b), bm.listBackups().map { it.name })
+        assertTrue("其余备份仍应校验通过", bm.inspect(b) is InspectResult.Ok)
+    }
+
+    @Test
+    fun `delete 不存在返回 BACKUP_NOT_FOUND`() {
+        val (bm, _) = manager()
+        val r = bm.delete("eleventv-backup-20260101-000000.zip")
+        assertTrue(r is DeleteResult.Failure)
+        assertTrue(TextId.BACKUP_NOT_FOUND in (r as DeleteResult.Failure).reason.ids())
+    }
+
+    @Test
+    fun `delete 拒绝非法文件名与越界路径且不误删目录外文件`() {
+        val (bm, data) = manager()
+        seed(data, "settings.json", "{}")
+        // 与备份目录同级的目录外文件：`../outside.zip` 解析后正是它
+        val outside = File(data.parentFile, "outside.zip").apply { writeText("keep") }
+        val backupDir = bm.backupPath("placeholder").parentFile!!
+
+        val badNames = listOf(
+            "../outside.zip",
+            "../../outside.zip",
+            "other.zip",
+            "eleventv-backup-.zip",
+            "eleventv-backup-a/../../outside.zip",
+            "eleventv-backup-..zip",
+        )
+        for (name in badNames) {
+            val r = bm.delete(name)
+            assertTrue("应拒绝 $name", r is DeleteResult.Failure)
+            assertTrue(
+                "应返回文件名非法文案：$name",
+                TextId.BACKUP_DELETE_BAD_NAME in (r as DeleteResult.Failure).reason.ids(),
+            )
+        }
+        assertTrue("目录外文件不应被删除", outside.exists())
+
+        // 目录伪装成备份名：不是普通文件，拒绝删除且目录保留
+        val dir = File(backupDir, "eleventv-backup-dir.zip").apply { mkdirs() }
+        val r = bm.delete(dir.name)
+        assertTrue(r is DeleteResult.Failure)
+        assertTrue("目录应保留", dir.isDirectory)
+    }
+
     private fun sha256(text: String): String =
         java.security.MessageDigest.getInstance("SHA-256")
             .digest(text.toByteArray())

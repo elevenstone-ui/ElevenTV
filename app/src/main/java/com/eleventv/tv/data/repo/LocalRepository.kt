@@ -1889,6 +1889,8 @@ class LocalRepository(
 
     override fun backupDir(): String = backupManager.dir().absolutePath
 
+    override fun deleteBackup(name: String) = backupManager.delete(name)
+
     /**
      * 导出前把"还没落盘"的内存状态写回 JSON。
      * 刮削每 SAVE_BATCH 条才写一次、播放记录也有闸门延迟，直接打包可能漏掉最后几笔。

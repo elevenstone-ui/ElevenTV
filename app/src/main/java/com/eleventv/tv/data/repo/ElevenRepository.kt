@@ -255,6 +255,9 @@ interface ElevenRepository {
     /** 校验并恢复一份备份；导入前自动留 `.preimport` 快照，失败逐文件回滚 */
     suspend fun restoreBackup(name: String): com.eleventv.tv.data.store.RestoreResult
 
+    /** 删除一份备份 zip；只处理备份目录内符合命名约定的普通文件 */
+    fun deleteBackup(name: String): com.eleventv.tv.data.store.DeleteResult
+
     /** 备份 zip 在磁盘上的绝对路径，供 UI 提示用户用 adb 取放 */
     fun backupDir(): String
 }

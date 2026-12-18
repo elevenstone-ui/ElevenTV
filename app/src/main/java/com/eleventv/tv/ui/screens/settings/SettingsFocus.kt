@@ -61,6 +61,16 @@ class SettingsFocusState {
         }
         return false
     }
+
+    /**
+     * 主动把「待恢复焦点」改到另一个仍存在的控件。
+     *
+     * 用于列表项被删除后：lastKey 指向的按钮已不在组合里，[restore] 找不到会失败，
+     * 焦点只能落回页面顶部；先改指到旁边稳定存在的按钮（如导出按钮），弹窗关闭后焦点就有处可去。
+     */
+    fun redirectTo(key: String) {
+        lastKey = key
+    }
 }
 
 @Composable
