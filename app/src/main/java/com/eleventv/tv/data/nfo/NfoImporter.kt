@@ -61,7 +61,8 @@ object NfoImporter {
                 episodeTitle = ep.title?.takeIf { it.isNotBlank() } ?: file.episodeTitle,
                 episodeOverview = ep.overview?.takeIf { it.isNotBlank() } ?: file.episodeOverview,
                 rating = ep.rating ?: file.rating,
-                stillUrl = ep.stillUrl ?: file.stillUrl,
+                // 手动锁定的单集剧照不被 NFO 覆盖（2.4.2）：与自动刮削同一保护口径
+                stillUrl = if (file.stillLocked) file.stillUrl else ep.stillUrl ?: file.stillUrl,
                 seasonNumber = ep.season?.takeIf { it >= 1 } ?: file.seasonNumber,
                 episodeNumber = ep.episode?.takeIf { it >= 0 } ?: file.episodeNumber,
                 seasonKnown = (ep.season?.let { it >= 1 } ?: false) || file.seasonKnown,

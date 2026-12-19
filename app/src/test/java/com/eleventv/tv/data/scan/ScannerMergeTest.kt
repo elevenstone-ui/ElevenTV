@@ -108,6 +108,22 @@ class ScannerMergeTest {
     }
 
     @Test
+    fun `系列封面锁与单集剧照锁在合并时保留`() {
+        val shared = file("shared")
+        val a = entry("idA", "蓝色星球", "蓝色星球", tmdbId = 1, files = listOf(shared.copy(stillUrl = "https://img/manual-still.jpg", stillLocked = true)), scrapedAt = 100L)
+            .copy(franchise = "异形", franchisePosterUrl = "https://img/manual-cover.jpg", franchisePosterLocked = true)
+        val b = entry("idB", "蓝色星球2", "蓝色星球", tmdbId = 1, files = listOf(shared.copy(stillUrl = "https://img/auto-still.jpg")), scrapedAt = 200L)
+            .copy(franchise = "异形", posterUrl = "https://img/auto-poster.jpg")
+        val m = mergeEntries(listOf(a, b)).single()
+        assertEquals("https://img/manual-cover.jpg", m.franchisePosterUrl)
+        assertTrue(m.franchisePosterLocked)
+        assertEquals(1, m.files.size)
+        val f = m.files.single()
+        assertEquals("https://img/manual-still.jpg", f.stillUrl)
+        assertTrue(f.stillLocked)
+    }
+
+    @Test
     fun `解除锁定标记在合并时保留但锁定优先`() {
         val unlocked = entry("idA", "蓝色星球", "蓝色星球", tmdbId = 1, files = listOf(file("f1")))
             .copy(matchUnlocked = true)

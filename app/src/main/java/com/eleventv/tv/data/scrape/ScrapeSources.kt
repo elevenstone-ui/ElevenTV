@@ -6,6 +6,7 @@ import com.eleventv.tv.BuildConfig
 import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.ArtworkImages
 import com.eleventv.tv.data.model.ArtworkKind
+import com.eleventv.tv.data.model.ArtworkOption
 import com.eleventv.tv.data.model.scrapeInChinese
 import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.TextId
@@ -653,6 +654,46 @@ object TmdbSource {
             posters = parseArtworkImages(json, ArtworkKind.POSTER, settings.scrapeLanguage),
             backdrops = parseArtworkImages(json, ArtworkKind.BACKDROP, settings.scrapeLanguage),
         )
+    }
+
+    /**
+     * 拉取单集候选剧照（2.4.2）：TMDB `/tv/{id}/season/{season}/episode/{episode}/images`
+     * 的 `stills` 数组（w780，语言优先/评分票数排序，最多 24 张）。
+     * 请求失败或没有凭证时返回 null。
+     */
+    suspend fun episodeImages(
+        tmdbId: Int,
+        season: Int,
+        episode: Int,
+        settings: AppSettings,
+    ): List<ArtworkOption>? {
+        val json = tmdbGet(
+            "/tv/$tmdbId/season/$season/episode/$episode/images",
+            settings = settings,
+        ) ?: return null
+        return parseArtworkImages(json, ArtworkKind.EPISODE_STILL, settings.scrapeLanguage)
+    }
+
+    /**
+     * 拉取系列（TMDB Collection）封面候选（2.4.2）：先 `/search/collection` 按名称找系列
+     * （优先名称忽略大小写完全匹配的，否则取第一条），再 `/collection/{id}` 取系列海报 +
+     * 各部电影海报。搜索/详情任一失败返回 null（调用方回落到系列内电影海报）。
+     */
+    suspend fun collectionImages(name: String, settings: AppSettings): ArtworkImages? {
+        val query = name.trim()
+        if (query.isEmpty()) return null
+        val search = tmdbGet(
+            "/search/collection",
+            listOf("query" to query.enc()),
+            settings,
+        ) ?: return null
+        val results = search.arr("results").orEmpty().mapNotNull { it.obj() }
+        val best = results.firstOrNull {
+            it.str("name")?.trim()?.equals(query, ignoreCase = true) == true
+        } ?: results.firstOrNull() ?: return null
+        val id = best.int("id") ?: return null
+        val detail = tmdbGet("/collection/$id", settings = settings) ?: return null
+        return parseCollectionArtwork(detail)
     }
 
     private suspend fun fetchSeason(

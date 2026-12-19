@@ -16,6 +16,10 @@ import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.ArtworkCandidates
 import com.eleventv.tv.data.model.ArtworkKind
 import com.eleventv.tv.data.model.ArtworkOption
+import com.eleventv.tv.data.model.StillCandidates
+import com.eleventv.tv.data.model.applyEpisodeStillChoice
+import com.eleventv.tv.data.model.applyFranchisePosterChoice
+import com.eleventv.tv.data.model.clearArtworkLocks
 import com.eleventv.tv.data.model.applyArtworkChoice
 import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.CardType
@@ -63,6 +67,7 @@ import com.eleventv.tv.data.scrape.text
 import com.eleventv.tv.data.scrape.TmdbSource
 import com.eleventv.tv.data.util.PerfStats
 import com.eleventv.tv.data.util.runBounded
+import com.eleventv.tv.data.scrape.withCurrentArtwork
 import com.eleventv.tv.data.util.runCatchingCancellable
 import com.eleventv.tv.data.smb.SmbEntry
 import com.eleventv.tv.data.smb.SmbFile
@@ -1265,15 +1270,20 @@ class LocalRepository(
                     cast = emptyList(),
                     seasonOverviews = emptyMap(), seasonPosters = emptyMap(),
                     files = entry.files.map {
-                        it.copy(episodeTitle = null, episodeOverview = null, stillUrl = null, rating = null)
+                        it.copy(
+                            episodeTitle = null, episodeOverview = null,
+                            stillUrl = null, stillLocked = false, rating = null,
+                        )
                     },
                     scrapedAt = 0L, scrapeSource = null,
                     // 清除后不再算「NFO 导入」：下次扫描会按磁盘上的 NFO 重新导入
                     nfoImported = false,
                     matchUnlocked = false,
-                    // 图片锁也一并清掉（2.4.1）：清空刮削结果后不应再留着已不存在的海报锁定
+                    // 图片锁也一并清掉（2.4.1 / 2.4.2）：清空刮削结果后不应再留着手动图片锁定
                     posterLocked = false,
                     backdropLocked = false,
+                    franchisePosterUrl = null,
+                    franchisePosterLocked = false,
                     // 身份与聚合字段一并清空：否则「系列」页仍残留旧系列、重新匹配弹窗
                     // 仍把旧 tmdbId 标成「当前匹配」（B-12）
                     tmdbId = null, imdbId = null, doubanId = null,
@@ -1437,13 +1447,8 @@ class LocalRepository(
                 val entry = entry(entryId) ?: return@withLock null
                 if (hit == null) {
                     // 没有候选可选（比如网络诊断全挂）：解除旧的匹配锁定并回到自动刮削；
-                    // 图片锁一并清掉（2.4.1）：回到自动接管后新匹配的图片也要能写回来
-                    val unlocked = entry.copy(
-                        matchLocked = false,
-                        matchUnlocked = true,
-                        posterLocked = false,
-                        backdropLocked = false,
-                    )
+                    // 图片锁一并清掉（2.4.1 / 2.4.2 含单集剧照）：回到自动接管后新图片也要能写回来
+                    val unlocked = entry.copy(matchLocked = false, matchUnlocked = true).clearArtworkLocks()
                     mergeAndSave(mapOf(unlocked.id to unlocked))
                     return@withLock unlocked
                 }
@@ -1451,12 +1456,7 @@ class LocalRepository(
                 val result = runCatchingCancellable { scraper.lockTo(entry, hit) }.getOrElse {
                     // 详情拉不下来也保留锁定意图，不让自动刮削再把它冲掉；
                     // 改选了另一部作品，旧图片锁不再适用
-                    entry.copy(
-                        matchLocked = true,
-                        matchUnlocked = false,
-                        posterLocked = false,
-                        backdropLocked = false,
-                    )
+                    entry.copy(matchLocked = true, matchUnlocked = false).clearArtworkLocks()
                 }
                 mergeAndSave(mapOf(result.id to result))
                 result
@@ -1467,13 +1467,8 @@ class LocalRepository(
         scrapeMutex.withLock {
             val entry = entry(entryId) ?: return@withLock
             // 保留现有海报/简介，只把「待自动重刮」标上：下次「刮削未刮削」会重新纳入它；
-            // 图片锁一并清掉（2.4.1）：回到自动匹配意味着接受自动刮削的新图片
-            val unlocked = entry.copy(
-                matchLocked = false,
-                matchUnlocked = true,
-                posterLocked = false,
-                backdropLocked = false,
-            )
+            // 图片锁一并清掉（2.4.1 / 2.4.2 含单集剧照）：回到自动匹配意味着接受自动刮削的新图片
+            val unlocked = entry.copy(matchLocked = false, matchUnlocked = true).clearArtworkLocks()
             mergeAndSave(mapOf(unlocked.id to unlocked))
             // 立刻按自动规则重刮一次；失败时 matchUnlocked 仍在，下次批量刮削会再试
             scrapeOneLocked(entryId)
@@ -1508,6 +1503,73 @@ class LocalRepository(
                 if (next == entry) return@withLock entry
                 mergeAndSave(mapOf(next.id to next))
                 next
+            }
+        }
+
+    override suspend fun episodeStillCandidates(entryId: String, fileId: String): StillCandidates =
+        withContext(Dispatchers.IO) {
+            val entry = entry(entryId) ?: return@withContext StillCandidates()
+            val file = entry.files.firstOrNull { it.id == fileId } ?: return@withContext StillCandidates()
+            runCatchingCancellable {
+                Scraper(_settings.value).episodeStillCandidates(entry, file)
+            }.getOrElse {
+                StillCandidates(
+                    currentUrl = file.stillUrl,
+                    locked = file.stillLocked,
+                    options = withCurrentArtwork(file.stillUrl, emptyList()),
+                    fetchFailed = true,
+                )
+            }
+        }
+
+    override suspend fun chooseEpisodeStill(entryId: String, fileId: String, url: String?): LibraryEntry? =
+        withContext(Dispatchers.IO) {
+            scrapeMutex.withLock {
+                val entry = entry(entryId) ?: return@withLock null
+                val next = applyEpisodeStillChoice(entry, fileId, url)
+                if (next == entry) return@withLock entry
+                mergeAndSave(mapOf(next.id to next))
+                next
+            }
+        }
+
+    override suspend fun franchiseCandidates(name: String): ArtworkCandidates =
+        withContext(Dispatchers.IO) {
+            val target = name.trim()
+            if (target.isEmpty()) return@withContext ArtworkCandidates()
+            val snapshot = _library.value.entries
+            val group = snapshot.filter {
+                it.kind == MediaKind.MOVIE && it.franchise?.trim() == target
+            }
+            if (group.isEmpty()) return@withContext ArtworkCandidates()
+            val locked = group.filter {
+                it.franchisePosterLocked && !it.franchisePosterUrl.isNullOrBlank()
+            }.maxByOrNull { it.addedAt }
+            val fallback = group.sortedByDescending { it.addedAt }
+                .firstOrNull { !it.posterUrl.isNullOrBlank() }?.posterUrl
+            val current = locked?.franchisePosterUrl ?: fallback
+            val memberPosters = group.sortedByDescending { it.addedAt }
+                .mapNotNull { it.posterUrl?.takeIf { url -> url.isNotBlank() } } +
+                listOfNotNull(fallback)
+            val (options, remoteFailed) = runCatchingCancellable {
+                Scraper(_settings.value).franchisePosterOptions(target, memberPosters)
+            }.getOrElse { emptyList<ArtworkOption>() to true }
+            val merged = withCurrentArtwork(current, options)
+            ArtworkCandidates(
+                posterUrl = current,
+                posterLocked = locked != null,
+                posters = merged,
+                fetchFailed = remoteFailed && merged.isEmpty(),
+            )
+        }
+
+    override suspend fun chooseFranchisePoster(name: String, url: String?): Boolean =
+        withContext(Dispatchers.IO) {
+            scrapeMutex.withLock {
+                val changed = applyFranchisePosterChoice(_library.value.entries, name, url)
+                if (changed.isEmpty()) return@withLock false
+                mergeAndSave(changed)
+                true
             }
         }
 
@@ -1604,11 +1666,14 @@ class LocalRepository(
             // 于是 franchise 被清成 null（「系列」页整页空）、totalEpisodes/每季集数退化，
             // 手动匹配的 matchLocked 也被清掉 → 下次自动刮削又把错配刮回来。
             franchise = old.franchise,
+            // 系列封面（2.4.2）：扫描继承同样保留，否则启动自动扫描会把系列页封面冲回默认
+            franchisePosterUrl = old.franchisePosterUrl,
+            franchisePosterLocked = old.franchisePosterLocked,
             totalEpisodes = old.totalEpisodes,
             seasonEpisodeCounts = old.seasonEpisodeCounts,
             matchLocked = old.matchLocked,
             matchUnlocked = old.matchUnlocked,
-            // 手动锁定的图片同样继承（2.4.1）：不继承的话每次启动自动扫描都会把手选海报冲掉
+            // 手动锁定的图片同样继承（2.4.1 / 2.4.2 含单集剧照）：不继承的话每次启动自动扫描都会把手选图冲掉
             posterLocked = old.posterLocked,
             backdropLocked = old.backdropLocked,
             // NFO 标记不继承：每轮扫描都会重新读取磁盘上的 NFO 并重新打标。
@@ -1621,6 +1686,7 @@ class LocalRepository(
                     episodeTitle = o.episodeTitle,
                     episodeOverview = o.episodeOverview,
                     stillUrl = o.stillUrl,
+                    stillLocked = o.stillLocked,
                     rating = o.rating,
                 )
             },

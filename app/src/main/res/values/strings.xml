@@ -1014,4 +1014,9 @@
     <string name="artwork_current">当前</string>
     <string name="artwork_choose_hint">选中后立即生效，只在自动刮削时跳过对应图片。</string>
     <string name="artwork_close">关闭</string>
+    <string name="artwork_tab_still">单集剧照</string>
+    <string name="artwork_still_locked_hint">当前单集剧照已手动锁定，自动刮削和 NFO 导入都不会覆盖；选一张候选剧照可更换并继续锁定。</string>
+    <string name="artwork_still_unlocked_hint">当前单集剧照跟随自动刮削；选一张候选剧照会立即应用并锁定。</string>
+    <string name="artwork_unlock_still">解除剧照锁定</string>
+    <string name="artwork_no_stills">暂无可选剧照：可先重新刮削该剧后再试。</string>
 </resources>

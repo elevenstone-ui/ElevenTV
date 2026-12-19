@@ -6,6 +6,7 @@ import com.eleventv.tv.data.health.StorageHealthData
 import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.ArtworkCandidates
 import com.eleventv.tv.data.model.ArtworkKind
+import com.eleventv.tv.data.model.StillCandidates
 import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.JobState
 import com.eleventv.tv.data.model.Franchise
@@ -164,6 +165,31 @@ interface ElevenRepository {
      * 返回更新后的条目；条目不存在或地址非法时返回当前条目（不存在返回 null）。
      */
     suspend fun chooseArtwork(entryId: String, kind: ArtworkKind, url: String?): LibraryEntry?
+
+    /**
+     * 拉取某条目某个单集的候选剧照（2.4.2），当前剧照排最前。
+     * 没有 TMDB id / 季集号未识别时只返回当前剧照；失败时 [StillCandidates.fetchFailed] = true。
+     */
+    suspend fun episodeStillCandidates(entryId: String, fileId: String): StillCandidates
+
+    /**
+     * 手动选择并锁定某单集剧照（2.4.2）：[url] 为 http(s) 地址时写回该文件并锁定，
+     * 后续自动刮削 / NFO 导入 / 扫描合并不再覆盖这张剧照；[url] 为空白时只解除锁定并保留当前剧照。
+     * 返回更新后的条目；文件不存在或地址非法时原样返回（条目不存在返回 null）。
+     */
+    suspend fun chooseEpisodeStill(entryId: String, fileId: String, url: String?): LibraryEntry?
+
+    /**
+     * 拉取某系列（「系列」页的系列名）的候选封面（2.4.2）：当前封面最前，随后是 TMDB 系列封面
+     * 与系列内各部电影已有海报。返回的 [ArtworkCandidates.posterLocked] 表示当前封面是否手动锁定。
+     */
+    suspend fun franchiseCandidates(name: String): ArtworkCandidates
+
+    /**
+     * 手动选择并锁定某系列封面（2.4.2）：同步写入该系列全部电影条目；[url] 为空白时清空并解锁，
+     * 回到「系列内最近添加且有海报的电影」默认。返回是否实际更新了条目。
+     */
+    suspend fun chooseFranchisePoster(name: String, url: String?): Boolean
 
     // ---- 查询 ----
 

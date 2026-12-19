@@ -6,6 +6,7 @@ import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.MediaKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -129,6 +130,29 @@ class LibraryDerivedTest {
             listOf(Franchise(name = "Matrix", count = 1, posterUrl = "pm"), Franchise(name = "异形", count = 3, posterUrl = "p2")),
             d.franchises,
         )
+    }
+
+    @Test
+    fun `franchise locked poster overrides newest member and marks locked`() {
+        val d = LibraryDerived(
+            listOf(
+                entry("a1", addedAt = 10, franchise = "异形", poster = "p1")
+                    .copy(franchisePosterUrl = "https://img/locked.jpg", franchisePosterLocked = true),
+                entry("a2", addedAt = 20, franchise = "异形", poster = "p2"),
+            ),
+        )
+        val locked = d.franchises.single()
+        assertEquals("https://img/locked.jpg", locked.posterUrl)
+        assertTrue(locked.posterLocked)
+
+        val plain = LibraryDerived(
+            listOf(
+                entry("a1", addedAt = 10, franchise = "异形", poster = "p1"),
+                entry("a2", addedAt = 20, franchise = "异形", poster = "p2"),
+            ),
+        ).franchises.single()
+        assertEquals("p2", plain.posterUrl)
+        assertFalse(plain.posterLocked)
     }
 
     @Test

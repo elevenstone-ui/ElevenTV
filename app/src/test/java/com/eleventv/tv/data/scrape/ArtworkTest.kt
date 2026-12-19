@@ -3,8 +3,12 @@ package com.eleventv.tv.data.scrape
 import com.eleventv.tv.data.model.ArtworkKind
 import com.eleventv.tv.data.model.ArtworkOption
 import com.eleventv.tv.data.model.LibraryEntry
+import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.applyArtworkChoice
+import com.eleventv.tv.data.model.applyEpisodeStillChoice
+import com.eleventv.tv.data.model.applyFranchisePosterChoice
+import com.eleventv.tv.data.model.clearArtworkLocks
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -123,13 +127,14 @@ class ArtworkTest {
     }
 
     @Test
-    fun `当前图片不在候选中时补到最前且不重复`() {
+    fun `当前图片始终排最前且不重复`() {
         val options = listOf(
             ArtworkOption(url = "https://img/b.jpg"),
             ArtworkOption(url = "https://img/a.jpg"),
         )
-        // 已在列表里：顺序与数量都不变
-        assertEquals(options, withCurrentArtwork("https://img/a.jpg", options))
+        // 已在列表里：挪到最前，数量不变
+        val moved = withCurrentArtwork("https://img/a.jpg", options)
+        assertEquals(listOf("https://img/a.jpg", "https://img/b.jpg"), moved.map { it.url })
         // 不在列表里（豆瓣/NFO/旧刮削）：补到最前
         val withCurrent = withCurrentArtwork("https://img/douban.jpg", options)
         assertEquals("https://img/douban.jpg", withCurrent.first().url)
@@ -224,5 +229,162 @@ class ArtworkTest {
         // 新结果为空时保留旧值
         val (p3, _) = mergeArtworkUrls(base, ScrapeResult(), scrapePoster = true, scrapeBackdrop = true)
         assertEquals("https://img/old-poster.jpg", p3)
+    }
+
+    @Test
+    fun `单集剧照解析 stills 并输出 w780`() {
+        val json = Http.json.parseToJsonElement(
+            """
+            {
+              "stills": [
+                {"file_path": "/still_a.jpg", "width": 1920, "height": 1080, "iso_639_1": null, "vote_average": 5.0, "vote_count": 3},
+                {"file_path": "/still_b.jpg", "width": 1920, "height": 1080, "iso_639_1": "en", "vote_average": 8.0, "vote_count": 9},
+                {"file_path": "", "width": 1920}
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val options = parseArtworkImages(json, ArtworkKind.EPISODE_STILL, "zh")
+        assertEquals(
+            listOf(
+                "https://image.tmdb.org/t/p/w780/still_a.jpg",
+                "https://image.tmdb.org/t/p/w780/still_b.jpg",
+            ),
+            options.map { it.url },
+        )
+    }
+
+    @Test
+    fun `解析系列封面响应系列海报优先再各电影海报`() {
+        val json = Http.json.parseToJsonElement(
+            """
+            {
+              "poster_path": "/collection.jpg",
+              "backdrop_path": "/collection_bg.jpg",
+              "parts": [
+                {"poster_path": "/p1.jpg"},
+                {"poster_path": "/collection.jpg"},
+                {"poster_path": "/p2.jpg"},
+                {"poster_path": null}
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val images = parseCollectionArtwork(json)
+        assertEquals(
+            listOf(
+                "https://image.tmdb.org/t/p/w500/collection.jpg",
+                "https://image.tmdb.org/t/p/w500/p1.jpg",
+                "https://image.tmdb.org/t/p/w500/p2.jpg",
+            ),
+            images.posters.map { it.url },
+        )
+        assertEquals(
+            "https://image.tmdb.org/t/p/w1280/collection_bg.jpg",
+            images.backdrops.single().url,
+        )
+    }
+
+    private fun mediaFile(
+        id: String,
+        episode: Int = 1,
+        still: String? = null,
+    ) = MediaFile(
+        id = id,
+        serverId = "s1",
+        share = "media",
+        path = "/tv/$id.mkv",
+        fileName = "$id.mkv",
+        seasonNumber = 1,
+        episodeNumber = episode,
+        stillUrl = still,
+    )
+
+    @Test
+    fun `单集剧照选择只改目标集并锁定`() {
+        val f1 = mediaFile("f1", episode = 1, still = "https://img/old1.jpg")
+        val f2 = mediaFile("f2", episode = 2, still = "https://img/old2.jpg")
+        val base = LibraryEntry(id = "e", kind = MediaKind.SERIES, rawTitle = "剧", files = listOf(f1, f2))
+
+        val picked = applyEpisodeStillChoice(base, "f1", " https://img/new1.jpg ")
+        val nf1 = picked.files.first { it.id == "f1" }
+        assertEquals("https://img/new1.jpg", nf1.stillUrl)
+        assertTrue(nf1.stillLocked)
+        val nf2 = picked.files.first { it.id == "f2" }
+        assertFalse(nf2.stillLocked)
+        assertEquals("https://img/old2.jpg", nf2.stillUrl)
+
+        val unlocked = applyEpisodeStillChoice(picked, "f1", "  ")
+        assertFalse(unlocked.files.first { it.id == "f1" }.stillLocked)
+        assertEquals("https://img/new1.jpg", unlocked.files.first { it.id == "f1" }.stillUrl)
+        assertEquals("https://img/old2.jpg", unlocked.files.first { it.id == "f2" }.stillUrl)
+
+        assertEquals(base, applyEpisodeStillChoice(base, "f1", "file:///still.jpg"))
+        assertEquals(base, applyEpisodeStillChoice(base, "missing", "https://img/x.jpg"))
+    }
+
+    @Test
+    fun `锁定的单集剧照不被自动刮削覆盖`() {
+        val lockedFile = mediaFile("f1", episode = 1, still = "https://img/manual.jpg")
+            .copy(stillLocked = true)
+        assertEquals("https://img/manual.jpg", mergeEpisodeStillUrl(lockedFile, "https://img/tmdb.jpg"))
+
+        val openFile = mediaFile("f2", episode = 2, still = "https://img/old.jpg")
+        assertEquals("https://img/tmdb.jpg", mergeEpisodeStillUrl(openFile, "https://img/tmdb.jpg"))
+        assertEquals("https://img/old.jpg", mergeEpisodeStillUrl(openFile, null))
+    }
+
+    @Test
+    fun `系列封面选择同步全部同系列电影并支持解锁`() {
+        val a = LibraryEntry(
+            id = "a", kind = MediaKind.MOVIE, rawTitle = "A", franchise = "异形",
+            addedAt = 10, posterUrl = "https://img/a.jpg",
+        )
+        val b = LibraryEntry(
+            id = "b", kind = MediaKind.MOVIE, rawTitle = "B", franchise = " 异形 ",
+            addedAt = 20, posterUrl = "https://img/b.jpg",
+        )
+        val other = LibraryEntry(
+            id = "c", kind = MediaKind.MOVIE, rawTitle = "C", franchise = "Matrix",
+            posterUrl = "https://img/c.jpg",
+        )
+        val series = LibraryEntry(id = "s", kind = MediaKind.SERIES, rawTitle = "S", franchise = "异形")
+        val all = listOf(a, b, other, series)
+
+        val changed = applyFranchisePosterChoice(all, "异形", "https://img/series.jpg")
+        assertEquals(setOf("a", "b"), changed.keys)
+        assertTrue(changed.values.all {
+            it.franchisePosterUrl == "https://img/series.jpg" && it.franchisePosterLocked
+        })
+
+        val entries = all.map { changed[it.id] ?: it }
+        val cleared = applyFranchisePosterChoice(entries, " 异形 ", null)
+        assertEquals(setOf("a", "b"), cleared.keys)
+        assertTrue(cleared.values.all { it.franchisePosterUrl == null && !it.franchisePosterLocked })
+
+        assertTrue(applyFranchisePosterChoice(entries, "异形", "ftp://img/x.jpg").isEmpty())
+        assertTrue(applyFranchisePosterChoice(entries, "  ", "https://img/x.jpg").isEmpty())
+    }
+
+    @Test
+    fun `清图片锁同时清三类锁并保留当前图片`() {
+        val f = mediaFile("f1", episode = 1, still = "https://img/still.jpg").copy(stillLocked = true)
+        val locked = LibraryEntry(
+            id = "e",
+            kind = MediaKind.SERIES,
+            rawTitle = "剧",
+            files = listOf(f),
+            posterUrl = "https://img/poster.jpg",
+            posterLocked = true,
+            backdropUrl = "https://img/backdrop.jpg",
+            backdropLocked = true,
+        )
+        val cleared = locked.clearArtworkLocks()
+        assertFalse(cleared.posterLocked)
+        assertFalse(cleared.backdropLocked)
+        assertFalse(cleared.files.single().stillLocked)
+        assertEquals("https://img/poster.jpg", cleared.posterUrl)
+        assertEquals("https://img/backdrop.jpg", cleared.backdropUrl)
+        assertEquals("https://img/still.jpg", cleared.files.single().stillUrl)
     }
 }

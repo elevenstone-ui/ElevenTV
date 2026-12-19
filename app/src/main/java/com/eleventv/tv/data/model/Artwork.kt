@@ -3,7 +3,7 @@ package com.eleventv.tv.data.model
 /**
  * 可手动更换并锁定的图片类型（2.4.1）。
  */
-enum class ArtworkKind { POSTER, BACKDROP }
+enum class ArtworkKind { POSTER, BACKDROP, EPISODE_STILL }
 
 /**
  * 一张候选图片。
@@ -22,6 +22,14 @@ data class ArtworkOption(
 data class ArtworkImages(
     val posters: List<ArtworkOption> = emptyList(),
     val backdrops: List<ArtworkOption> = emptyList(),
+)
+
+/** 单集剧照候选（2.4.2）：同一套「候选 + 当前值 + 锁定」语义，但归属单个 [MediaFile]。 */
+data class StillCandidates(
+    val currentUrl: String? = null,
+    val locked: Boolean = false,
+    val options: List<ArtworkOption> = emptyList(),
+    val fetchFailed: Boolean = false,
 )
 
 /**
@@ -60,5 +68,73 @@ internal fun applyArtworkChoice(entry: LibraryEntry, kind: ArtworkKind, url: Str
             !valid -> entry
             else -> entry.copy(backdropUrl = clean, backdropLocked = true)
         }
+        // 单集剧照走 [applyEpisodeStillChoice]（需 fileId），这里不处理
+        ArtworkKind.EPISODE_STILL -> entry
     }
+}
+
+/**
+ * 单集剧照选择（纯函数，2.4.2）：非空 http(s) 地址写回对应文件并置 [MediaFile.stillLocked]；
+ * 空白只清锁保留当前剧照；非法地址或不存在的文件不改动条目。
+ */
+internal fun applyEpisodeStillChoice(entry: LibraryEntry, fileId: String, url: String?): LibraryEntry {
+    val clean = url?.trim().orEmpty()
+    val valid = clean.startsWith("http://") || clean.startsWith("https://")
+    if (clean.isNotEmpty() && !valid) return entry
+    if (entry.files.none { it.id == fileId }) return entry
+    var changed = false
+    val files = entry.files.map { f ->
+        if (f.id != fileId) return@map f
+        val next = if (clean.isEmpty()) {
+            f.copy(stillLocked = false)
+        } else {
+            f.copy(stillUrl = clean, stillLocked = true)
+        }
+        if (next != f) changed = true
+        next
+    }
+    return if (changed) entry.copy(files = files) else entry
+}
+
+/**
+ * 系列封面选择（纯函数，2.4.2）：把同一系列（[LibraryEntry.franchise] trim 后与
+ * [franchiseName] 相同）的**所有电影条目**同步成选定封面并锁定，任一条目重扫/删除仍有
+ * 其它条目持有；url 为空白时清空封面并解锁，回到「系列内最近添加有海报者」默认；
+ * 非法地址不修改。返回 id → 更新后条目（无变化返回空表）。
+ */
+internal fun applyFranchisePosterChoice(
+    entries: List<LibraryEntry>,
+    franchiseName: String,
+    url: String?,
+): Map<String, LibraryEntry> {
+    val clean = url?.trim().orEmpty()
+    val valid = clean.startsWith("http://") || clean.startsWith("https://")
+    if (clean.isNotEmpty() && !valid) return emptyMap()
+    val target = franchiseName.trim()
+    if (target.isEmpty()) return emptyMap()
+    val out = LinkedHashMap<String, LibraryEntry>()
+    for (entry in entries) {
+        if (entry.kind != MediaKind.MOVIE || entry.franchise?.trim() != target) continue
+        val next = if (clean.isEmpty()) {
+            entry.copy(franchisePosterUrl = null, franchisePosterLocked = false)
+        } else {
+            entry.copy(franchisePosterUrl = clean, franchisePosterLocked = true)
+        }
+        if (next != entry) out[entry.id] = next
+    }
+    return out
+}
+
+/**
+ * 清掉条目上所有手动图片锁（海报 / 背景图 / 全部单集剧照），保留当前图片 URL（2.4.2）。
+ * 用于换作品（重新匹配、解除匹配锁定）与「解除匹配」回到自动刮削：旧作品的手选图不再适用。
+ */
+internal fun LibraryEntry.clearArtworkLocks(): LibraryEntry {
+    val stillLocked = files.any { it.stillLocked }
+    if (!posterLocked && !backdropLocked && !stillLocked) return this
+    return copy(
+        posterLocked = false,
+        backdropLocked = false,
+        files = if (stillLocked) files.map { if (it.stillLocked) it.copy(stillLocked = false) else it } else files,
+    )
 }

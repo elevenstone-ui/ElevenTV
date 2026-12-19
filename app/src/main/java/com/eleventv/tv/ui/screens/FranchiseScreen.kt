@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -17,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.Franchise
 import com.eleventv.tv.data.model.ImageSet
@@ -136,6 +138,10 @@ fun FranchiseDetailScreen(
     modifier: Modifier = Modifier,
     focusId: String? = null,
     onFocusHandled: () -> Unit = {},
+    /** 系列封面是否手动锁定（2.4.2），显示提示胶囊 */
+    posterLocked: Boolean = false,
+    /** 更换系列封面（2.4.2）：打开候选弹窗 */
+    onOpenArtwork: () -> Unit = {},
 ) {
     var autoFocus by remember(name) { mutableStateOf(true) }
 
@@ -168,7 +174,26 @@ fun FranchiseDetailScreen(
                     maxLines = 1,
                 )
             }
+            if (posterLocked) {
+                Box(
+                    modifier = Modifier
+                        .background(C.Mint.copy(alpha = 0.16f), RoundedCornerShape(D.RadiusTag))
+                        .padding(horizontal = D.Sm, vertical = 2.dp),
+                ) {
+                    TvText(
+                        stringResource(R.string.detail_artwork_locked),
+                        style = T.Micro,
+                        color = C.Mint,
+                    )
+                }
+            }
             Box(Modifier.weight(1f))
+            TvButton(
+                onClick = onOpenArtwork,
+                label = stringResource(R.string.detail_artwork),
+                icon = R.drawable.ic_image,
+                variant = TvButtonVariant.Ghost,
+            )
             TvButton(
                 onClick = onBack,
                 label = stringResource(R.string.common_back),

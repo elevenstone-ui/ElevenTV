@@ -3,6 +3,10 @@ package com.eleventv.tv.data.scrape
 import android.util.Log
 import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.ArtworkCandidates
+import com.eleventv.tv.data.model.ArtworkOption
+import com.eleventv.tv.data.model.MediaFile
+import com.eleventv.tv.data.model.StillCandidates
+import com.eleventv.tv.data.model.clearArtworkLocks
 import com.eleventv.tv.data.model.scrapeInChinese
 import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.TextId
@@ -186,13 +190,9 @@ class Scraper(private val settings: AppSettings) {
             fromHit(hit)
         }
 
-        // 改选到另一部作品：旧作品的手动海报/背景图不再适用，先清掉图片锁，
-        // 让新候选带来的海报/背景图写回（与解除匹配锁定时同一语义）。
-        val base = if (entry.posterLocked || entry.backdropLocked) {
-            entry.copy(posterLocked = false, backdropLocked = false)
-        } else {
-            entry
-        }
+        // 改选到另一部作品：旧作品的手动海报/背景图/单集剧照锁不再适用，先全部清掉，
+        // 让新候选带来的图片写回（与解除匹配锁定时同一语义）。
+        val base = entry.clearArtworkLocks()
         return applyResult(base, result).copy(matchLocked = true, matchUnlocked = false)
     }
 
@@ -251,6 +251,46 @@ class Scraper(private val settings: AppSettings) {
             posters = withCurrentArtwork(entry.posterUrl, fetched.posters),
             backdrops = withCurrentArtwork(entry.backdropUrl, fetched.backdrops),
         )
+    }
+
+    /**
+     * 拉取某个单集的候选剧照（2.4.2）：当前剧照始终排最前。
+     *
+     * 没有 TMDB id、季/集号未识别时不发请求（只返回当前剧照）；
+     * 拉取失败返回 [StillCandidates.fetchFailed] = true 供弹窗重试。
+     */
+    suspend fun episodeStillCandidates(entry: LibraryEntry, file: MediaFile): StillCandidates {
+        val base = StillCandidates(
+            currentUrl = file.stillUrl,
+            locked = file.stillLocked,
+            options = withCurrentArtwork(file.stillUrl, emptyList()),
+        )
+        val tmdbId = entry.tmdbId ?: return base
+        if (!file.seasonKnown || !file.episodeKnown) return base
+        val fetched = runCatchingCancellable {
+            TmdbSource.episodeImages(tmdbId, file.seasonNumber, file.episodeNumber, settings)
+        }.getOrNull() ?: return base.copy(fetchFailed = true)
+        return base.copy(options = withCurrentArtwork(file.stillUrl, fetched))
+    }
+
+    /**
+     * 拉取系列封面候选（2.4.2）：TMDB 系列海报（若有）+ 系列内各电影已有海报，
+     * 按 URL 去重；第二项返回 true 表示 TMDB 系列接口失败（调用方仅在没有任何候选时提示重试）。
+     */
+    suspend fun franchisePosterOptions(
+        name: String,
+        memberPosters: List<String>,
+    ): Pair<List<ArtworkOption>, Boolean> {
+        val fetched = runCatchingCancellable {
+            TmdbSource.collectionImages(name, settings)
+        }.getOrNull()
+        val merged = LinkedHashMap<String, ArtworkOption>()
+        fetched?.posters?.forEach { merged.putIfAbsent(it.url, it) }
+        for (raw in memberPosters) {
+            val clean = raw.trim()
+            if (clean.isNotEmpty()) merged.putIfAbsent(clean, ArtworkOption(url = clean))
+        }
+        return merged.values.toList() to (fetched == null)
     }
 
     /**
@@ -501,7 +541,7 @@ class Scraper(private val settings: AppSettings) {
             file.copy(
                 episodeTitle = mergeLocalizedText(file.episodeTitle, scraped?.title, strict),
                 episodeOverview = mergeLocalizedText(file.episodeOverview, scraped?.overview, strict),
-                stillUrl = scraped?.stillUrl ?: file.stillUrl,
+                stillUrl = mergeEpisodeStillUrl(file, scraped?.stillUrl),
                 rating = scraped?.rating ?: file.rating,
             )
         }
@@ -624,6 +664,13 @@ internal fun mergeArtworkUrls(
     }
     return poster to backdrop
 }
+
+/**
+ * 单集剧照写回取值（2.4.2 纯函数）：手动锁定 [MediaFile.stillLocked] 时保留当前剧照，
+ * 即使本次强制重刮拿到新剧照也不覆盖；未锁定沿用「新值优先、空则保留旧值」。
+ */
+internal fun mergeEpisodeStillUrl(file: MediaFile, freshStillUrl: String?): String? =
+    if (file.stillLocked) file.stillUrl else freshStillUrl ?: file.stillUrl
 
 internal fun mergeLocalizedText(previous: String?, fresh: String?, strict: Boolean): String? {
     val cleanFresh = fresh?.takeIf { it.isNotBlank() }

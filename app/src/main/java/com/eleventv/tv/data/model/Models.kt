@@ -451,6 +451,15 @@ data class MediaFile(
     val episodeOverview: String? = null,
     /** 单集剧照 */
     val stillUrl: String? = null,
+    /**
+     * 单集剧照手动锁定（2.4.2）。
+     *
+     * 同条目级 [LibraryEntry.posterLocked] 的语义：用户在详情页「更换图片 → 单集剧照」里
+     * 手选剧照后置 true，自动/强制刮削、NFO 导入、扫描继承与合并都保留 [stillUrl]；
+     * 「解除剧照锁定」或换作品（重新匹配/解除匹配锁定）时清掉。
+     * 带默认值 false：老库反序列化自动补 false，行为不变。
+     */
+    val stillLocked: Boolean = false,
     /** 单集评分 */
     val rating: Double? = null,
     val quality: String? = null,
@@ -536,6 +545,16 @@ data class LibraryEntry(
      * 带默认值 null：老库反序列化自动取 null，重新刮削后才出现。
      */
     val franchise: String? = null,
+    /**
+     * 系列封面（2.4.2）：用户在「系列」详情页手动为该系列选定的海报。
+     *
+     * 同一系列的所有电影条目同步写同一份值，任一条目被删/重扫仍有其他条目持有；派生
+     * 系列入口优先取锁定者的 [franchisePosterUrl]。解锁时清空并回到「系列内最近添加
+     * 且有海报的电影」默认规则。带默认值 null 兼容旧库。
+     */
+    val franchisePosterUrl: String? = null,
+    /** 系列封面是否被手动锁定（2.4.2），语义同 [franchisePosterUrl]。 */
+    val franchisePosterLocked: Boolean = false,
     /**
      * 手动纠正匹配后锁定。
      *
@@ -990,4 +1009,6 @@ data class Franchise(
     val name: String,
     val count: Int = 0,
     val posterUrl: String? = null,
+    /** 封面是否来自用户手动锁定（2.4.2） */
+    val posterLocked: Boolean = false,
 )

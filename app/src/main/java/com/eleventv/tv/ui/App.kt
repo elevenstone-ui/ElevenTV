@@ -31,12 +31,14 @@ import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.PlaybackRecord
+import com.eleventv.tv.data.model.StillCandidates
 import com.eleventv.tv.data.model.TitleSummary
 import com.eleventv.tv.data.repo.ElevenRepository
 import com.eleventv.tv.data.repo.continueFileFor
 import com.eleventv.tv.data.repo.toSummary
 import com.eleventv.tv.data.scrape.ScrapeHit
 import com.eleventv.tv.ui.components.ConfirmDialog
+import com.eleventv.tv.ui.components.FranchiseArtworkDialog
 import com.eleventv.tv.ui.components.KeyHintBar
 import com.eleventv.tv.ui.components.NavItem
 import com.eleventv.tv.ui.components.ArtworkDialog
@@ -269,6 +271,20 @@ fun AppRoot(
     var artworkJob by remember { mutableStateOf<Job?>(null) }
     var artworkSeq by remember { mutableStateOf(0) }
 
+    /** 单集剧照候选（2.4.2）：当前正在编辑的集 + 该集候选；与标题图片各自独立代际号/Job。 */
+    var artworkStillFileId by remember { mutableStateOf<String?>(null) }
+    var artworkStillCandidates by remember { mutableStateOf<StillCandidates?>(null) }
+    var artworkStillLoading by remember { mutableStateOf(false) }
+    var artworkStillJob by remember { mutableStateOf<Job?>(null) }
+    var artworkStillSeq by remember { mutableStateOf(0) }
+
+    /** 「系列」封面弹窗（2.4.2）状态，与详情页图片弹窗同款代际号 + 可取消 Job。 */
+    var franchiseArtworkFor by remember { mutableStateOf<String?>(null) }
+    var franchiseArtworkCandidates by remember { mutableStateOf<ArtworkCandidates?>(null) }
+    var franchiseArtworkLoading by remember { mutableStateOf(false) }
+    var franchiseArtworkJob by remember { mutableStateOf<Job?>(null) }
+    var franchiseArtworkSeq by remember { mutableStateOf(0) }
+
     fun startArtworkFetch(entryId: String) {
         artworkJob?.cancel()
         val seq = ++artworkSeq
@@ -289,10 +305,49 @@ fun AppRoot(
         }
     }
 
+    fun startStillFetch(entryId: String, fileId: String) {
+        artworkStillJob?.cancel()
+        val seq = ++artworkStillSeq
+        artworkStillLoading = true
+        artworkStillCandidates = null
+        artworkStillJob = scope.launch {
+            val loaded = try {
+                repo.episodeStillCandidates(entryId, fileId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                StillCandidates(fetchFailed = true)
+            }
+            if (seq != artworkStillSeq || artworkFor != entryId || artworkStillFileId != fileId) {
+                return@launch
+            }
+            artworkStillCandidates = loaded
+            artworkStillLoading = false
+        }
+    }
+
     fun openArtwork(entryId: String) {
         artworkFor = entryId
         artworkCandidates = null
         startArtworkFetch(entryId)
+        // 剧集条目预载一集（当前正在看的那集；没看过取第一集）的单集剧照候选，
+        // 用户切到「单集剧照」页即可直接挑；电影不预载。
+        val entry = repo.entry(entryId)
+        val currentFileId = playback.firstOrNull { it.entryId == entryId }?.fileId
+        val defaultFile = if (entry != null && entry.kind != MediaKind.MOVIE) {
+            entry.files.firstOrNull { it.id == currentFileId }
+                ?: entry.files.minWithOrNull(
+                    compareBy({ it.seasonNumber }, { it.episodeNumber }, { it.fileName }),
+                )
+        } else {
+            null
+        }
+        artworkStillJob?.cancel()
+        artworkStillSeq++
+        artworkStillFileId = defaultFile?.id
+        artworkStillCandidates = null
+        artworkStillLoading = false
+        if (defaultFile != null) startStillFetch(entryId, defaultFile.id)
     }
 
     fun closeArtwork() {
@@ -302,12 +357,71 @@ fun AppRoot(
         artworkFor = null
         artworkCandidates = null
         artworkLoading = false
+        artworkStillSeq++
+        artworkStillJob?.cancel()
+        artworkStillJob = null
+        artworkStillFileId = null
+        artworkStillCandidates = null
+        artworkStillLoading = false
+    }
+
+    fun selectArtworkStill(entryId: String, fileId: String) {
+        if (artworkFor != entryId || artworkStillFileId == fileId) return
+        artworkStillFileId = fileId
+        startStillFetch(entryId, fileId)
     }
 
     fun chooseArtwork(entryId: String, kind: ArtworkKind, url: String?) {
         scope.launch {
             repo.chooseArtwork(entryId, kind, url)
             closeArtwork()
+        }
+    }
+
+    fun chooseArtworkStill(entryId: String, fileId: String, url: String?) {
+        scope.launch {
+            repo.chooseEpisodeStill(entryId, fileId, url)
+            closeArtwork()
+        }
+    }
+
+    fun startFranchiseArtworkFetch(name: String) {
+        franchiseArtworkJob?.cancel()
+        val seq = ++franchiseArtworkSeq
+        franchiseArtworkLoading = true
+        franchiseArtworkJob = scope.launch {
+            val loaded = try {
+                repo.franchiseCandidates(name)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ArtworkCandidates(fetchFailed = true)
+            }
+            if (seq != franchiseArtworkSeq || franchiseArtworkFor != name) return@launch
+            franchiseArtworkCandidates = loaded
+            franchiseArtworkLoading = false
+        }
+    }
+
+    fun openFranchiseArtwork(name: String) {
+        franchiseArtworkFor = name
+        franchiseArtworkCandidates = null
+        startFranchiseArtworkFetch(name)
+    }
+
+    fun closeFranchiseArtwork() {
+        franchiseArtworkSeq++
+        franchiseArtworkJob?.cancel()
+        franchiseArtworkJob = null
+        franchiseArtworkFor = null
+        franchiseArtworkCandidates = null
+        franchiseArtworkLoading = false
+    }
+
+    fun chooseFranchisePoster(name: String, url: String?) {
+        scope.launch {
+            repo.chooseFranchisePoster(name, url)
+            closeFranchiseArtwork()
         }
     }
 
@@ -760,17 +874,22 @@ fun AppRoot(
                         onFocusHandled = { franchiseReturnFocusId = null },
                     )
 
-                    is Screen.FranchiseDetail -> FranchiseDetailScreen(
-                        name = current.name,
-                        count = franchiseDetailItems.size,
-                        items = franchiseDetailItems,
-                        onOpenTitle = { summary -> go(Screen.Detail(summary.id)) },
-                        // 退回到系列列表页要保留焦点（入栈时记的 "franchise::xxx"），
-                        // 走 go(Franchises) 会重置栈并清空 returnFocusId，焦点就掉到顶部菜单
-                        onBack = { stack = stack.dropLast(1) },
-                        focusId = returnFocusId,
-                        onFocusHandled = { returnFocusId = null },
-                    )
+                    is Screen.FranchiseDetail -> {
+                        val franchiseInfo = franchiseList.firstOrNull { it.name == current.name }
+                        FranchiseDetailScreen(
+                            name = current.name,
+                            count = franchiseDetailItems.size,
+                            items = franchiseDetailItems,
+                            onOpenTitle = { summary -> go(Screen.Detail(summary.id)) },
+                            // 退回到系列列表页要保留焦点（入栈时记的 "franchise::xxx"），
+                            // 走 go(Franchises) 会重置栈并清空 returnFocusId，焦点就掉到顶部菜单
+                            onBack = { stack = stack.dropLast(1) },
+                            focusId = returnFocusId,
+                            onFocusHandled = { returnFocusId = null },
+                            posterLocked = franchiseInfo?.posterLocked == true,
+                            onOpenArtwork = { openFranchiseArtwork(current.name) },
+                        )
+                    }
 
                     Screen.Search -> SearchScreen(
                         entries = library.entries,
@@ -933,8 +1052,27 @@ fun AppRoot(
                     onChoose = { kind, url -> chooseArtwork(artworkEntryId, kind, url) },
                     onRetry = { startArtworkFetch(artworkEntryId) },
                     onDismiss = { closeArtwork() },
+                    stillFileId = artworkStillFileId,
+                    stillCandidates = artworkStillCandidates,
+                    stillLoading = artworkStillLoading,
+                    onSelectStillFile = { fileId -> selectArtworkStill(artworkEntryId, fileId) },
+                    onChooseStill = { fileId, url -> chooseArtworkStill(artworkEntryId, fileId, url) },
+                    onRetryStill = {
+                        artworkStillFileId?.let { fileId -> startStillFetch(artworkEntryId, fileId) }
+                    },
                 )
             }
+        }
+
+        franchiseArtworkFor?.let { franchiseName ->
+            FranchiseArtworkDialog(
+                name = franchiseName,
+                candidates = franchiseArtworkCandidates,
+                loading = franchiseArtworkLoading,
+                onChoose = { url -> chooseFranchisePoster(franchiseName, url) },
+                onRetry = { startFranchiseArtworkFetch(franchiseName) },
+                onDismiss = { closeFranchiseArtwork() },
+            )
         }
         }
     }

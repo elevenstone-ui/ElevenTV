@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -32,19 +33,26 @@ import com.eleventv.tv.data.model.ArtworkCandidates
 import com.eleventv.tv.data.model.ArtworkKind
 import com.eleventv.tv.data.model.ArtworkOption
 import com.eleventv.tv.data.model.LibraryEntry
+import com.eleventv.tv.data.model.MediaFile
+import com.eleventv.tv.data.model.MediaKind
+import com.eleventv.tv.data.model.StillCandidates
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
 import com.eleventv.tv.ui.design.focusOverflowRoom
 import com.eleventv.tv.ui.design.focusRing
 
+/** 弹窗内的候选类型页：海报 / 背景图 / 单集剧照（2.4.2）。 */
+private enum class ArtworkTab { POSTER, BACKDROP, STILL }
+
 /**
- * 更换海报 / 背景图弹窗（2.4.1）。
+ * 更换海报 / 背景图 / 单集剧照弹窗（2.4.1 / 2.4.2）。
  *
  * 只做「从刮削源候选里挑一张并锁定」：不提供上传/本地图库，也不下载图片。
- * - 上方切换「海报 / 背景图」两组候选；当前使用的那张始终排第一并带「当前」角标；
- * - 点任一张调用 [onChoose] 写回并锁定（后续自动刮削 / NFO 导入不再覆盖该类图片）；
- * - 已锁定时提供「解除锁定」按钮（[onChoose] 传 null）：只清锁、保留当前图片；
+ * - 上方切换「海报 / 背景图 / 单集剧照」；当前使用的那张始终排第一并带「当前」角标；
+ * - 单集剧照页先横向选季/集，再挑该集候选剧照（剧集条目才有）；
+ * - 点任一张调用对应回写并锁定（后续自动刮削 / NFO 导入不再覆盖该类图片）；
+ * - 已锁定时提供「解除…锁定」按钮（回调传 null）：只清锁、保留当前图片；
  * - 拉取失败时可重试；没有 TMDB id 时只展示当前图片并说明可先刮削/重新匹配。
  *
  * 焦点：加载完成后落到第一张候选；无候选/失败时落到「关闭」，避免 TV 上没有焦点。
@@ -57,23 +65,51 @@ fun ArtworkDialog(
     onChoose: (ArtworkKind, String?) -> Unit,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
+    stillFileId: String? = null,
+    stillCandidates: StillCandidates? = null,
+    stillLoading: Boolean = false,
+    onSelectStillFile: (String) -> Unit = {},
+    onChooseStill: (String, String?) -> Unit = { _, _ -> },
+    onRetryStill: () -> Unit = {},
 ) {
-    var kind by remember(entry.id) { mutableStateOf(ArtworkKind.POSTER) }
+    val episodes = remember(entry.id, entry.kind, entry.files) {
+        if (entry.kind == MediaKind.MOVIE) {
+            emptyList()
+        } else {
+            entry.files.distinctBy { it.id }
+                .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }, { it.fileName }))
+        }
+    }
+    val multiSeason = remember(episodes) {
+        episodes.map { it.seasonNumber }.distinct().size > 1
+    }
+    val selectedStill = episodes.firstOrNull { it.id == stillFileId } ?: episodes.firstOrNull()
+    var tab by remember(entry.id) { mutableStateOf(ArtworkTab.POSTER) }
+    val activeTab = if (tab == ArtworkTab.STILL && episodes.isEmpty()) ArtworkTab.POSTER else tab
+
     val posters = candidates?.posters.orEmpty()
     val backdrops = candidates?.backdrops.orEmpty()
-    val options = if (kind == ArtworkKind.POSTER) posters else backdrops
-    val currentUrl = if (kind == ArtworkKind.POSTER) {
-        candidates?.posterUrl ?: entry.posterUrl
-    } else {
-        candidates?.backdropUrl ?: entry.backdropUrl
+    val stills = stillCandidates?.options.orEmpty()
+    val stillTab = activeTab == ArtworkTab.STILL
+    val posterTab = activeTab == ArtworkTab.POSTER
+    val options = when (activeTab) {
+        ArtworkTab.POSTER -> posters
+        ArtworkTab.BACKDROP -> backdrops
+        ArtworkTab.STILL -> stills
     }
-    val locked = if (kind == ArtworkKind.POSTER) {
-        candidates?.posterLocked ?: entry.posterLocked
-    } else {
-        candidates?.backdropLocked ?: entry.backdropLocked
+    val currentUrl = when (activeTab) {
+        ArtworkTab.POSTER -> candidates?.posterUrl ?: entry.posterUrl
+        ArtworkTab.BACKDROP -> candidates?.backdropUrl ?: entry.backdropUrl
+        ArtworkTab.STILL -> stillCandidates?.currentUrl ?: selectedStill?.stillUrl
     }
-    val failed = candidates?.fetchFailed == true
-    val firstFocus = remember(kind) { FocusRequester() }
+    val locked = when (activeTab) {
+        ArtworkTab.POSTER -> candidates?.posterLocked ?: entry.posterLocked
+        ArtworkTab.BACKDROP -> candidates?.backdropLocked ?: entry.backdropLocked
+        ArtworkTab.STILL -> stillCandidates?.locked ?: selectedStill?.stillLocked ?: false
+    }
+    val failed = if (stillTab) stillCandidates?.fetchFailed == true else candidates?.fetchFailed == true
+    val activeLoading = if (stillTab) stillLoading else loading
+    val firstFocus = remember(activeTab) { FocusRequester() }
     val closeFocus = remember { FocusRequester() }
 
     TvDialog(
@@ -87,14 +123,21 @@ fun ArtworkDialog(
         ) {
             TVFilterChip(
                 label = stringResource(R.string.artwork_tab_poster_fmt, posters.size),
-                selected = kind == ArtworkKind.POSTER,
-                onClick = { kind = ArtworkKind.POSTER },
+                selected = posterTab,
+                onClick = { tab = ArtworkTab.POSTER },
             )
             TVFilterChip(
                 label = stringResource(R.string.artwork_tab_backdrop_fmt, backdrops.size),
-                selected = kind == ArtworkKind.BACKDROP,
-                onClick = { kind = ArtworkKind.BACKDROP },
+                selected = activeTab == ArtworkTab.BACKDROP,
+                onClick = { tab = ArtworkTab.BACKDROP },
             )
+            if (episodes.isNotEmpty()) {
+                TVFilterChip(
+                    label = stringResource(R.string.artwork_tab_still),
+                    selected = stillTab,
+                    onClick = { tab = ArtworkTab.STILL },
+                )
+            }
         }
         VSpace(D.Md)
         Row(
@@ -102,30 +145,67 @@ fun ArtworkDialog(
             horizontalArrangement = Arrangement.spacedBy(D.Md),
             modifier = Modifier.fillMaxWidth(),
         ) {
+            val hintRes = when {
+                stillTab -> if (locked) R.string.artwork_still_locked_hint else R.string.artwork_still_unlocked_hint
+                else -> if (locked) R.string.artwork_locked_hint else R.string.artwork_unlocked_hint
+            }
             TvText(
-                text = stringResource(
-                    if (locked) R.string.artwork_locked_hint else R.string.artwork_unlocked_hint,
-                ),
+                text = stringResource(hintRes),
                 style = T.Caption,
                 color = if (locked) C.Mint else C.Text3,
                 maxLines = 3,
                 modifier = Modifier.weight(1f),
             )
             if (locked) {
+                val unlockLabelRes = when (activeTab) {
+                    ArtworkTab.POSTER -> R.string.artwork_unlock_poster
+                    ArtworkTab.BACKDROP -> R.string.artwork_unlock_backdrop
+                    ArtworkTab.STILL -> R.string.artwork_unlock_still
+                }
                 TvButton(
-                    onClick = { onChoose(kind, null) },
-                    label = stringResource(
-                        if (kind == ArtworkKind.POSTER) R.string.artwork_unlock_poster
-                        else R.string.artwork_unlock_backdrop,
-                    ),
+                    onClick = {
+                        if (stillTab) {
+                            selectedStill?.let { onChooseStill(it.id, null) }
+                        } else {
+                            onChoose(
+                                if (posterTab) ArtworkKind.POSTER else ArtworkKind.BACKDROP,
+                                null,
+                            )
+                        }
+                    },
+                    label = stringResource(unlockLabelRes),
                     icon = R.drawable.ic_refresh,
                     variant = TvButtonVariant.Ghost,
                 )
             }
         }
         VSpace(D.Md)
+        if (stillTab) {
+            // 单集选择：横向剧集胶囊（多季带 SxxExx 前缀，特别篇 Sp，与选集卡号口径一致）
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(D.Sm),
+                contentPadding = PaddingValues(
+                    start = D.FocusOverflowRoom,
+                    top = 6.dp,
+                    end = D.FocusOverflowRoom,
+                    bottom = 6.dp,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusOverflowRoom(D.FocusOverflowRoom),
+            ) {
+                items(episodes, key = { it.id }) { file ->
+                    TVFilterChip(
+                        label = stillChipLabel(file, multiSeason),
+                        selected = file.id == selectedStill?.id,
+                        onClick = { onSelectStillFile(file.id) },
+                    )
+                }
+            }
+            VSpace(D.Sm)
+        }
         when {
-            loading -> TvText(
+            activeLoading -> TvText(
                 text = stringResource(R.string.artwork_loading),
                 style = T.Body2,
                 color = C.Text2,
@@ -139,14 +219,16 @@ fun ArtworkDialog(
                 )
                 VSpace(D.Md)
                 TvButton(
-                    onClick = onRetry,
+                    onClick = { if (stillTab) onRetryStill() else onRetry() },
                     label = stringResource(R.string.artwork_retry),
                     icon = R.drawable.ic_refresh,
                     variant = TvButtonVariant.Ghost,
                 )
             }
             options.isEmpty() -> TvText(
-                text = stringResource(R.string.artwork_no_candidates),
+                text = stringResource(
+                    if (stillTab) R.string.artwork_no_stills else R.string.artwork_no_candidates,
+                ),
                 style = T.Body2,
                 color = C.Text2,
                 maxLines = 3,
@@ -167,10 +249,16 @@ fun ArtworkDialog(
                     itemsIndexed(options, key = { _, option -> option.url }) { index, option ->
                         ArtworkOptionCard(
                             option = option,
-                            kind = kind,
+                            kind = activeTab.toArtworkKind(),
                             isCurrent = option.url == currentUrl,
                             focusRequester = if (index == 0) firstFocus else null,
-                            onClick = { onChoose(kind, option.url) },
+                            onClick = {
+                                if (stillTab) {
+                                    selectedStill?.let { onChooseStill(it.id, option.url) }
+                                } else {
+                                    onChoose(activeTab.toArtworkKind(), option.url)
+                                }
+                            },
                         )
                     }
                 }
@@ -196,8 +284,8 @@ fun ArtworkDialog(
             )
         }
     }
-    LaunchedEffect(loading, failed, kind, options.size) {
-        if (loading) return@LaunchedEffect
+    LaunchedEffect(activeTab, activeLoading, failed, options.size) {
+        if (activeLoading) return@LaunchedEffect
         if (!failed && options.isNotEmpty()) {
             runCatching { firstFocus.requestFocus() }
         } else {
@@ -206,8 +294,28 @@ fun ArtworkDialog(
     }
 }
 
+private fun ArtworkTab.toArtworkKind(): ArtworkKind = when (this) {
+    ArtworkTab.POSTER -> ArtworkKind.POSTER
+    ArtworkTab.BACKDROP -> ArtworkKind.BACKDROP
+    ArtworkTab.STILL -> ArtworkKind.EPISODE_STILL
+}
+
+/** 集号胶囊文字：与 [com.eleventv.tv.data.repo.episodeLabel] 的集号段一致（不含标题）。 */
+private fun stillChipLabel(file: MediaFile, multiSeason: Boolean): String {
+    val withSeason = multiSeason || file.seasonNumber > 1
+    return when {
+        file.episodeNumber == 0 -> if (withSeason) "S${file.seasonNumber}Sp" else "Sp"
+        withSeason -> "S${file.seasonNumber}E${file.episodeNumber}"
+        else -> "E${file.episodeNumber}"
+    }
+}
+
+/**
+ * 候选图片卡片（2.4.1 / 2.4.2 共用；系列封面弹窗也复用它）。
+ * 海报 2:3（112×168dp），背景图/单集剧照 16:9（208×117dp）。
+ */
 @Composable
-private fun ArtworkOptionCard(
+internal fun ArtworkOptionCard(
     option: ArtworkOption,
     kind: ArtworkKind,
     isCurrent: Boolean,

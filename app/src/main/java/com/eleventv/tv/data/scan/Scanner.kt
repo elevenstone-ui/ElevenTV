@@ -1458,8 +1458,23 @@ private fun mergeOneGroup(groupKey: String, grp: List<LibraryEntry>): LibraryEnt
     // 合并顺序固定为：base（最早）→ 其它 → updated（最后），保证季数据冲突时 updated 胜出
     val ordered = grp.filter { it.id != updated.id }.sortedBy { it.scrapedAt } + updated
     val base = ordered.first()
-    val files = LinkedHashSet<MediaFile>()
-    for (e in grp) files += e.files
+    // 按文件 id 合并（2.4.2）：同一集在组内多条出现时不再因剧照字段不同留下重复文件；
+    // 手动锁定的单集剧照优先，其余字段沿用 updated（ordered 末尾）优先的旧语义。
+    val filesById = LinkedHashMap<String, MediaFile>()
+    for (e in ordered) {
+        for (f in e.files) {
+            val prev = filesById[f.id]
+            filesById[f.id] = when {
+                prev == null -> f
+                prev.stillLocked && !prev.stillUrl.isNullOrBlank() -> f.copy(
+                    stillUrl = prev.stillUrl,
+                    stillLocked = true,
+                )
+                else -> f
+            }
+        }
+    }
+    val files = filesById.values
     val seasonOverviews = LinkedHashMap(base.seasonOverviews)
     val seasonPosters = LinkedHashMap(base.seasonPosters)
     val seasonCounts = LinkedHashMap(base.seasonEpisodeCounts)
@@ -1476,6 +1491,10 @@ private fun mergeOneGroup(groupKey: String, grp: List<LibraryEntry>): LibraryEnt
         .maxByOrNull { it.scrapedAt }
     val backdropSource = grp.filter { it.backdropLocked && !it.backdropUrl.isNullOrBlank() }
         .maxByOrNull { it.scrapedAt }
+    // 系列封面（2.4.2）：任一电影条目手动锁定封面则优先，且合并结果保留锁定
+    val franchisePosterSource = grp
+        .filter { it.franchisePosterLocked && !it.franchisePosterUrl.isNullOrBlank() }
+        .maxByOrNull { it.addedAt }
     return base.copy(
         id = stableIdForMerge("merged|$groupKey"),
         rawTitle = base.rawTitle,
@@ -1510,6 +1529,9 @@ private fun mergeOneGroup(groupKey: String, grp: List<LibraryEntry>): LibraryEnt
         totalEpisodes = updated.totalEpisodes ?: base.totalEpisodes,
         seasonEpisodeCounts = seasonCounts,
         franchise = updated.franchise ?: base.franchise,
+        franchisePosterUrl = franchisePosterSource?.franchisePosterUrl
+            ?: updated.franchisePosterUrl ?: base.franchisePosterUrl,
+        franchisePosterLocked = franchisePosterSource != null,
         matchLocked = grp.any { it.matchLocked },
         // 组内只要有一条锁定，解除标记就不算数（锁定优先）；否则任一解锁过就保留待重刮
         matchUnlocked = grp.none { it.matchLocked } && grp.any { it.matchUnlocked },

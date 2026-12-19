@@ -277,4 +277,31 @@ class NfoImporterTest {
         // 背景图未锁定：NFO 可以补上
         assertEquals("https://img/nfo-bg.jpg", out.backdropUrl)
     }
+
+    @Test
+    fun `手动锁定的单集剧照不被 NFO 覆盖`() {
+        val f = file("剧集/Show/01.mkv", season = 1, episode = 1).copy(
+            stillUrl = "https://img/manual-still.jpg",
+            stillLocked = true,
+        )
+        val original = entry(MediaKind.SERIES, listOf(f))
+        val nfo = "<episodedetails><title>第一集</title><thumb>https://img/nfo-still.jpg</thumb></episodedetails>"
+        val out = NfoImporter.apply(
+            listOf(original),
+            mapOf("s1|media|剧集/Show/01.nfo" to nfo),
+            now = 1L,
+        ).single()
+        val lockedFile = out.files.single()
+        assertEquals("https://img/manual-still.jpg", lockedFile.stillUrl)
+        assertTrue(lockedFile.stillLocked)
+        assertEquals("第一集", lockedFile.episodeTitle)
+
+        val open = entry(MediaKind.SERIES, listOf(file("剧集/Show/01.mkv", season = 1, episode = 1)))
+        val out2 = NfoImporter.apply(
+            listOf(open),
+            mapOf("s1|media|剧集/Show/01.nfo" to nfo),
+            now = 2L,
+        ).single().files.single()
+        assertEquals("https://img/nfo-still.jpg", out2.stillUrl)
+    }
 }

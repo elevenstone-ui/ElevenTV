@@ -1,5 +1,6 @@
 package com.eleventv.tv.data.scrape
 
+import com.eleventv.tv.data.model.ArtworkImages
 import com.eleventv.tv.data.model.ArtworkKind
 import com.eleventv.tv.data.model.ArtworkOption
 import com.eleventv.tv.data.scrape.Http.arr
@@ -34,7 +35,11 @@ internal fun parseArtworkImages(
     scrapeLanguage: String,
     limit: Int = MAX_ARTWORK_OPTIONS,
 ): List<ArtworkOption> {
-    val key = if (kind == ArtworkKind.POSTER) "posters" else "backdrops"
+    val key = when (kind) {
+        ArtworkKind.POSTER -> "posters"
+        ArtworkKind.BACKDROP -> "backdrops"
+        ArtworkKind.EPISODE_STILL -> "stills"
+    }
     val files = json.arr(key).orEmpty().mapNotNull { el ->
         val o = el.obj() ?: return@mapNotNull null
         val path = o.str("file_path")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -65,7 +70,11 @@ internal fun orderArtworkImages(
 ): List<ArtworkOption> {
     if (limit <= 0) return emptyList()
     val preferred = preferredLanguagePrefix(scrapeLanguage)
-    val size = if (kind == ArtworkKind.POSTER) "w500" else "w1280"
+    val size = when (kind) {
+        ArtworkKind.POSTER -> "w500"
+        ArtworkKind.BACKDROP -> "w1280"
+        ArtworkKind.EPISODE_STILL -> "w780"
+    }
     return files
         .filter { it.path.isNotBlank() }
         .sortedWith(
@@ -89,16 +98,44 @@ internal fun orderArtworkImages(
 }
 
 /**
- * 把当前已选图片补到候选列表最前（2.4.1）。
+ * 解析 TMDB `/collection/{id}` 详情为系列封面候选（2.4.2 纯函数）。
+ *
+ * 顺序：系列自带 `poster_path` 第一，随后按 `parts` 顺序取各部电影的海报（同路径去重，
+ * 最多 [limit] 张）；海报 w500。`backdrop_path` 一并解析为背景图 w1280（当前 UI 只展示
+ * 封面，保留给后续系列详情头图使用）。
+ */
+internal fun parseCollectionArtwork(
+    json: JsonObject,
+    limit: Int = MAX_ARTWORK_OPTIONS,
+): ArtworkImages {
+    val posters = LinkedHashSet<String>()
+    json.str("poster_path")?.takeIf { it.isNotBlank() }?.let { posters += it }
+    json.arr("parts").orEmpty().forEach { part ->
+        part.obj()?.str("poster_path")?.takeIf { it.isNotBlank() }?.let { posters += it }
+    }
+    val posterOptions = posters.take(limit).map { path ->
+        val normalized = if (path.startsWith("/")) path else "/$path"
+        ArtworkOption(url = "$IMAGE_BASE/w500$normalized")
+    }
+    val backdrops = json.str("backdrop_path")?.takeIf { it.isNotBlank() }?.let {
+        val normalized = if (it.startsWith("/")) it else "/$it"
+        listOf(ArtworkOption(url = "$IMAGE_BASE/w1280$normalized"))
+    }.orEmpty()
+    return ArtworkImages(posters = posterOptions, backdrops = backdrops)
+}
+
+/**
+ * 把当前已选图片始终排到候选列表最前且不重复（2.4.1 / 2.4.2）。
  *
  * 当前值可能来自豆瓣、NFO 或旧 TMDB 刮削而不在本次图片接口里；不补就会让用户
- * 打开弹窗看不到「当前用的是哪张」。已在列表里则原样返回，不产生重复卡。
+ * 打开弹窗看不到「当前用的是哪张」。已在列表里则挪到最前（保留原尺寸/语言元数据），
+ * 不在则补一张只有 URL 的卡，其它候选顺序不变。
  */
 internal fun withCurrentArtwork(current: String?, options: List<ArtworkOption>): List<ArtworkOption> {
     val cur = current?.trim().orEmpty()
     if (cur.isEmpty()) return options
-    if (options.any { it.url == cur }) return options
-    return listOf(ArtworkOption(url = cur)) + options
+    val existing = options.firstOrNull { it.url == cur }
+    return listOf(existing ?: ArtworkOption(url = cur)) + options.filterNot { it.url == cur }
 }
 
 private fun preferredLanguagePrefix(code: String): String = when {

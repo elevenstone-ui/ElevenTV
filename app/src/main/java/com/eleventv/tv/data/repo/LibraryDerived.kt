@@ -51,12 +51,18 @@ internal class LibraryDerived(entries: List<LibraryEntry>) {
         }
         .groupBy({ it.first }, { it.second })
         .map { (name, list) ->
+            // 手动锁定封面优先（2.4.2）：组内所有电影条目同步持有同一份，任一条目存活即可取到
+            val lockedPoster = list
+                .filter { it.franchisePosterLocked && !it.franchisePosterUrl.isNullOrBlank() }
+                .sortedByDescending { it.addedAt }
+                .firstOrNull()?.franchisePosterUrl
             Franchise(
                 name = name,
                 count = list.size,
-                // 代表海报：该系列里最近添加、且有海报的那一部
-                posterUrl = list.sortedByDescending { it.addedAt }
+                // 代表海报：锁定者优先；否则该系列里最近添加、且有海报的那一部
+                posterUrl = lockedPoster ?: list.sortedByDescending { it.addedAt }
                     .firstOrNull { it.posterUrl != null }?.posterUrl,
+                posterLocked = lockedPoster != null,
             )
         }
         .sortedBy { it.name }

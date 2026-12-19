@@ -1017,4 +1017,9 @@
     <string name="artwork_current">Current</string>
     <string name="artwork_choose_hint">Applies immediately; only that image is skipped by automatic scraping.</string>
     <string name="artwork_close">Close</string>
+    <string name="artwork_tab_still">Episode stills</string>
+    <string name="artwork_still_locked_hint">This episode still is manually locked; auto scraping and NFO import will not overwrite it. Pick an option to replace and keep it locked.</string>
+    <string name="artwork_still_unlocked_hint">This episode still follows automatic scraping. Pick an option to apply and lock it.</string>
+    <string name="artwork_unlock_still">Unlock still</string>
+    <string name="artwork_no_stills">No still options yet. Scrape the show again, then try again.</string>
 </resources>
