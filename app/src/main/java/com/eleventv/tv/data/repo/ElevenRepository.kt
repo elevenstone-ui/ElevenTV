@@ -160,6 +160,12 @@ interface ElevenRepository {
     /** 某系列（[name]）下的全部电影，按最近添加排序 */
     fun titlesOfFranchise(name: String): List<LibraryEntry>
 
+    /**
+     * 「最近添加」候选（2.3.9）：有文件，按入库时间倒序、同刻按 id 升序。
+     * 仓储在后台预排序好，UI 只需截取前 N 条，避免主线程整库排序。
+     */
+    fun recentEntries(): List<LibraryEntry>
+
     fun entry(id: String): LibraryEntry?
 
     fun recordOf(entryId: String): PlaybackRecord?
@@ -169,7 +175,19 @@ interface ElevenRepository {
 
     // ---- 播放记录 ----
 
-    fun saveProgress(entryId: String, file: MediaFile, positionMs: Long, durationMs: Long)
+    /**
+     * 保存播放进度。
+     *
+     * @param durable 2.3.9：true（默认）= 整表写 `playback.json` 并清增量日志（暂停 / 退出 /
+     *   播完 / 换集等关键点）；false = 只追加一行增量日志、不 fsync（播放中 15 秒周期的兜底）。
+     */
+    fun saveProgress(
+        entryId: String,
+        file: MediaFile,
+        positionMs: Long,
+        durationMs: Long,
+        durable: Boolean = true,
+    )
 
     /** 该文件上次记住的音轨 / 字幕选择（没有则 null） */
     fun trackPrefOf(fileId: String): TrackPref?

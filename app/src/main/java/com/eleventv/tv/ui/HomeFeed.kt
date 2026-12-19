@@ -164,15 +164,26 @@ object HomeFeed {
      * 与下面的电影/剧集行会有重叠，这是有意的——主流流媒体的首页也是「新片一栏 +
      * 分类各一栏」，用户先在最近添加里看到新入库的片，再按类型深挖。
      */
+    /**
+     * @param presorted 2.3.9：条目已由仓储在后台按「有文件 + addedAt 倒序 + id 升序」预排序
+     *   （[com.eleventv.tv.data.repo.ElevenRepository.recentEntries]），此时跳过主线程的
+     *   整库 filter + sort，直接截取前 [limit] 条。
+     */
     fun recentlyAdded(
         entries: List<LibraryEntry>,
         records: Map<String, PlaybackRecord>,
         limit: Int = RECENT_LIMIT,
-    ): List<TitleSummary> = entries
-        .asSequence()
-        .filter { it.files.isNotEmpty() }
-        .sortedWith(compareByDescending<LibraryEntry> { it.addedAt }.thenBy { it.id })
-        .take(limit)
+        presorted: Boolean = false,
+    ): List<TitleSummary> = (
+        if (presorted) {
+            entries.asSequence().take(limit)
+        } else {
+            entries.asSequence()
+                .filter { it.files.isNotEmpty() }
+                .sortedWith(compareByDescending<LibraryEntry> { it.addedAt }.thenBy { it.id })
+                .take(limit)
+        }
+        )
         .map { it.toSummary(records[it.id]) }
         .toList()
 }

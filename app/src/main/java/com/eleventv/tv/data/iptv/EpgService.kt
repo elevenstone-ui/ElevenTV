@@ -2,6 +2,7 @@ package com.eleventv.tv.data.iptv
 
 import com.eleventv.tv.data.scrape.Http
 import com.eleventv.tv.data.store.JsonStore
+import com.eleventv.tv.data.util.PerfStats
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -95,8 +96,27 @@ class EpgService(
             if (meta.code in 200..299 && parsed != null && parsed.isNotEmpty()) {
                 val kept = trimWindow(parsed, now())
                 if (kept.isNotEmpty()) {
+                    // 2.3.9（审查 P2-6 表 P2-4）：节目与校验头都没变时不整表重写缓存。
+                    // 有些 EPG 源不支持条件请求（每次都是 200 全量），旧实现每次刷新都把
+                    // 数 MB 的 epg_cache.json 整表序列化 + fsync 一遍；内容相同直接沿用
+                    // 原缓存文件与 fetchedAt，省掉这次无意义的写放大。
+                    val newEtag = meta.etag.orEmpty()
+                    val newLastModified = meta.lastModified.orEmpty()
+                    if (sameSource &&
+                        kept == cache.programs &&
+                        newEtag == cache.etag &&
+                        newLastModified == cache.lastModified
+                    ) {
+                        PerfStats.add(KEY_CACHE_SKIPPED, 1L)
+                        return@withLock EpgResult(
+                            programsByChannel = cache.programs,
+                            stale = false,
+                            fetchedAt = cache.fetchedAt,
+                        )
+                    }
                     val fetchedAt = now()
                     saveCache(target, meta.etag, meta.lastModified, kept, fetchedAt)
+                    PerfStats.add(KEY_CACHE_WRITES, 1L)
                     return@withLock EpgResult(
                         programsByChannel = kept,
                         stale = false,
@@ -151,8 +171,14 @@ class EpgService(
         )
     }
 
-    /** 缓存整表读写（单源一份，直接整表写回）。无缓存时返回全默认空条目。 */
-    private fun loadCache(): CacheEntry = store.read(SERIALIZER, CacheEntry())
+    /**
+     * 缓存读写（单源一份）。
+     *
+     * 2.3.9（审查 P2-6 表 P2-4）：读取改走 [JsonStore.readStream] 流式解码，不再
+     * `file.readText()` 整串读入，降低 EPG 缓存数 MB 时的冷启动峰值内存；
+     * 写入仍由 [JsonStore.write] 流式编码，且内容未变时[refresh]会跳过整表重写。
+     */
+    private fun loadCache(): CacheEntry = store.readStream(SERIALIZER, CacheEntry())
 
     private fun saveCache(
         url: String,
@@ -218,6 +244,10 @@ class EpgService(
 
         /** 缓存保留窗口：24 小时后才开播的丢掉 */
         private const val KEEP_FUTURE_MS = 24L * 60 * 60 * 1000
+
+        /** PerfStats 计数键（2.3.9）：EPG 缓存跳过无变化重写 / 实际重写次数 */
+        private const val KEY_CACHE_SKIPPED = "epg.cache.skipped"
+        private const val KEY_CACHE_WRITES = "epg.cache.writes"
 
         private val SERIALIZER = CacheEntry.serializer()
     }

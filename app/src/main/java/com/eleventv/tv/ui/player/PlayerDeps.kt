@@ -47,12 +47,18 @@ interface PlayerDeps {
     /** 该条目上次看到哪儿。 */
     fun recordOf(entryId: String): PlaybackRecord?
 
-    /** 落盘播放进度；durationMs 为 0 表示容器没给时长，位置仍然要存。 */
+    /**
+     * 落盘播放进度；durationMs 为 0 表示容器没给时长，位置仍然要存。
+     *
+     * [durable]（2.3.9）：默认 true 做整表持久落盘（暂停/退出/播完/换集）；
+     * false 只追加增量日志、不 fsync（播放中 15 秒周期的兜底）。
+     */
     fun saveProgress(
         entryId: String,
         file: MediaFile,
         positionMs: Long,
         durationMs: Long,
+        durable: Boolean = true,
     )
 }
 
@@ -84,5 +90,6 @@ class RepoPlayerDeps(private val repo: LocalRepository) : PlayerDeps {
         file: MediaFile,
         positionMs: Long,
         durationMs: Long,
-    ) = repo.saveProgress(entryId, file, positionMs, durationMs)
+        durable: Boolean,
+    ) = repo.saveProgress(entryId, file, positionMs, durationMs, durable)
 }

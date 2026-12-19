@@ -52,6 +52,39 @@ class LiveProbeServiceTest {
     private val probeMapSerializer = MapSerializer(String.serializer(), ProbeEntry.serializer())
 
     @Test
+    fun `older run finishing after a newer run does not overwrite the cache`() = runBlocking {
+        // 2.3.9（审查 P2-6 表 P2-2）：停止探测是协作式取消，旧 Job 收尾可能晚于新一批 run。
+        // 旧 run 不得把新 run 已写入的缓存整表盖回自己的旧快照。
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val svc = LiveProbeService(
+            store = store,
+            probe = { url ->
+                if (url.endsWith("a.m3u8")) {
+                    started.complete(Unit)
+                    release.await()
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+        val job1 = launch(kotlinx.coroutines.Dispatchers.Default) {
+            svc.run(listOf(ch("a"))) { _, _ -> }
+        }
+        assertTrue(started.await().let { true })
+        // 新一批 run 启动并完成：探 b 并写整表缓存
+        svc.run(listOf(ch("b"))) { _, _ -> }
+        // 旧 run 收尾：归属校验应让它放弃写整表
+        release.complete(Unit)
+        job1.join()
+
+        val cached = svc.cached()
+        assertTrue("新 run 的结果必须还在：$cached", cached.containsKey("b"))
+        assertFalse("旧 run 收尾不得把旧快照覆盖进来：$cached", cached.containsKey("a"))
+    }
+
+    @Test
     fun `fresh cache is not re-probed and is reported immediately`() = runBlocking {
         // 预置一份「刚探过」的缓存
         val now = System.currentTimeMillis()

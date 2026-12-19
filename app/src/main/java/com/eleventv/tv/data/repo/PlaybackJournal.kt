@@ -1,0 +1,111 @@
+package com.eleventv.tv.data.repo
+
+import com.eleventv.tv.data.model.PlaybackRecord
+import com.eleventv.tv.data.util.PerfStats
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileOutputStream
+
+/**
+ * 播放进度的增量日志（2.3.9 / 审查 P2-6 表 P2-5）。
+ *
+ * ## 背景
+ *
+ * 播放中每 15 秒由 [com.eleventv.tv.ui.player.PlayerState] 的 ticker 调一次落盘；
+ * 旧实现每次都把整份 `playback.json`（播放记录上百条时几百 KB）序列化、写临时文件、
+ * `fsync`、原子 rename。15 秒一次的全表重写 + fsync 对电视盒子的 eMMC 是持续的写放大。
+ *
+ * ## 做法（与 S4 的 live_probe.wal 同构）
+ *
+ * - 播放中的周期兜底（durable = false）只往 `playback.wal` 追加一行「这一条记录的最新
+ *   JSON」并 flush 到内核（**不 fsync**）：单次只是一百多字节的 write，意外断电仍最多
+ *   丢 15 秒进度，语义不回归；
+ * - 暂停 / 退出 / 播完 / 换集等关键点（durable = true）以及删除服务器、备份导出等
+ *   破坏性/低频操作仍整表写 `playback.json`，成功后清空增量日志；
+ * - 启动时先读 `playback.json`，再把增量日志逐行重放上去（后写覆盖先写，坏行忽略）。
+ *
+ * 行格式：一行一个 [PlaybackRecord] 的 JSON（JSON 会把换行转义成 `\n`，天然单行），
+ * 用 `\n` 分隔。重放顺序与 [playbackWithProgress] 一致：同 entryId 的记录先移除再追加到末尾。
+ */
+internal object PlaybackWal {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
+
+    fun encode(record: PlaybackRecord): String =
+        json.encodeToString(PlaybackRecord.serializer(), record)
+
+    fun decode(line: String): PlaybackRecord? = runCatching {
+        json.decodeFromString(PlaybackRecord.serializer(), line)
+    }.getOrNull()
+
+    /**
+     * 把增量日志行重放到 [base] 之上。
+     *
+     * 空行 / 半截行 / 解析失败的行一律跳过（绝不影响整表读取）；同一 entryId 后写覆盖先写，
+     * 且与 [playbackWithProgress] 一样移到列表末尾。
+     */
+    fun replay(base: List<PlaybackRecord>, lines: List<String>): List<PlaybackRecord> {
+        var current = base
+        for (line in lines) {
+            if (line.isBlank()) continue
+            val record = decode(line.trim()) ?: continue
+            current = current.filterNot { it.entryId == record.entryId } + record
+        }
+        return current
+    }
+}
+
+/**
+ * `playback.wal` 文件包装：追加 / 加载重放 / 清空。调用方负责加锁。
+ *
+ * 从 [LocalRepository] 抽出来是为了能在 JVM 单测里直接用临时文件钉住
+ * 「追加→重放→清空→坏行忽略」的行为，不必起 Android 环境。
+ */
+internal class PlaybackJournal(private val file: File) {
+
+    /** 追加一条记录（不 fsync）。返回 false 表示写失败，调用方应回退整表落盘。 */
+    fun append(record: PlaybackRecord): Boolean {
+        val line = PlaybackWal.encode(record) + "\n"
+        val bytes = line.toByteArray(Charsets.UTF_8)
+        return try {
+            file.parentFile?.mkdirs()
+            FileOutputStream(file, true).use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            PerfStats.add(KEY_APPENDS, 1L)
+            PerfStats.add(KEY_BYTES, bytes.size.toLong())
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** 读取增量日志并重放到 [base] 之上；文件不存在 / 读取失败按无日志处理。 */
+    fun load(base: List<PlaybackRecord>): List<PlaybackRecord> {
+        if (!file.isFile) return base
+        val lines = runCatching { file.readLines(Charsets.UTF_8) }.getOrNull() ?: return base
+        if (lines.isEmpty()) return base
+        return PlaybackWal.replay(base, lines)
+    }
+
+    /** 清空增量日志（整表落盘成功后调用）。删不掉就截断，绝不能留旧行重放。 */
+    fun clear(): Boolean {
+        if (!file.exists()) return true
+        if (runCatching { file.delete() }.getOrDefault(false)) return true
+        return runCatching { FileOutputStream(file, false).use { } }.isSuccess
+    }
+
+    /** 是否有待合并的增量日志（测试/诊断用） */
+    fun pendingBytes(): Long = if (file.isFile) file.length() else 0L
+
+    private companion object {
+        const val KEY_APPENDS = "playback.wal.appends"
+        const val KEY_BYTES = "playback.wal.bytes"
+    }
+}

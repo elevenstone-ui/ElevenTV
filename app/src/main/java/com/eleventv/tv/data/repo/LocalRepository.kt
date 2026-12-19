@@ -111,6 +111,15 @@ class LocalRepository(
      */
     private val libraryStore = LibraryStore(dir)
     private val playbackStore = JsonStore(File(dir, "playback.json"))
+
+    /**
+     * 播放进度增量日志（2.3.9 / 审查 P2-6 表 P2-5）：播放中每 15 秒只追加一行、不 fsync；
+     * 整表落盘成功后清空，启动时重放到 playback.json 之上。见 [PlaybackJournal]。
+     */
+    private val playbackJournal = PlaybackJournal(File(dir, "playback.wal"))
+
+    /** 保护「追加增量日志 / 整表落盘并清日志」整段，避免清空时丢掉刚追加的行 */
+    private val playbackWalLock = Any()
     private val trackPrefStore = JsonStore(File(dir, "track_prefs.json"))
     private val iptvCacheStore = JsonStore(File(dir, "iptv_cache.json"))
     private val epgCacheStore = JsonStore(File(dir, "epg_cache.json"))
@@ -139,6 +148,13 @@ class LocalRepository(
      */
     @Volatile
     private var libraryIndex: Map<String, LibraryEntry> = emptyMap()
+
+    /**
+     * 媒体库派生索引（2.3.9 / 审查 P2-6 表 P2-6）：在 [publishLibrary]（后台线程）里先算好
+     * 分类/系列/标签/演员的筛选与排序结果，UI 查询只查表，不在主线程整库排序过滤。
+     */
+    @Volatile
+    private var derivedLibrary: LibraryDerived = LibraryDerived(emptyList())
     private val _playback = MutableStateFlow<List<PlaybackRecord>>(emptyList())
     private val _trackPrefs = MutableStateFlow<List<TrackPref>>(emptyList())
     private val _scanJob = MutableStateFlow(JobState())
@@ -225,6 +241,13 @@ class LocalRepository(
 
     /** 刮削中途落盘节流：SAVE_BATCH 条 + SAVE_MIN_INTERVAL_MS 时间窗双阈值（2.2.30 / S1） */
     private val scrapePacer = ScrapePacer(SAVE_BATCH, SAVE_MIN_INTERVAL_MS)
+
+    /**
+     * 刮削进度发射节流（2.3.9 / 审查 P2-6 表 P2-3）：旧实现每完成一条就写一次
+     * `_scrapeJob.value`，上千条库会逐条发射 StateFlow 触发整页重组上千次。
+     * 按 [SCRAPE_PROGRESS_MIN_INTERVAL_MS] 合并发射，最终 Done/Failed 仍无条件写一次。
+     */
+    private val scrapeProgressThrottle = ProgressEmitThrottle(SCRAPE_PROGRESS_MIN_INTERVAL_MS)
     private val settingsMutex = Mutex()
     /** EPG 刷新互斥：串行化「读缓存 → 抓取 → 写缓存」，并发刷新不会互相覆盖（审查 P1-7） */
     private val epgMutex = Mutex()
@@ -253,7 +276,6 @@ class LocalRepository(
 
     /** 两个文件的落盘闸门：同一份文件永远只有一个协程在写，旧快照不会覆盖新快照 */
     private val libraryGate = SaveGate()
-    private val playbackGate = SaveGate()
     private val trackPrefGate = SaveGate()
 
     /**
@@ -293,7 +315,9 @@ class LocalRepository(
             _settings.value = settingsStore.read(AppSettings.serializer(), defaultSettings())
             publishLibrary(libraryStore.readAll())
             syncLibraryStorageFault()
-            _playback.value = playbackStore.read(playbackSerializer, emptyList())
+            _playback.value = playbackJournal.load(
+                playbackStore.read(playbackSerializer, emptyList()),
+            )
             _trackPrefs.value = trackPrefStore.read(trackPrefSerializer, emptyList())
             // 首屏（首页海报墙 / 设置 / 播放记录）到这里已经齐了，立即放行启动层。
             //
@@ -1008,6 +1032,7 @@ class LocalRepository(
             val perfBefore = PerfStats.snapshot()
             val perfStartedNs = System.nanoTime()
             scrapePacer.reset()
+            scrapeProgressThrottle.reset()
 
             // 固定 MAX_SCRAPE_CONCURRENCY 个 worker 领取任务，不再对全部目标预先
             // `map { async {} }` 造几千个协程（审查 2.2.27 P2）。runBounded 在每条
@@ -1017,12 +1042,16 @@ class LocalRepository(
                     .getOrElse { entry }
                 merged[entry.id] = result
                 val n = done.incrementAndGet()
-                _scrapeJob.value = JobState(
-                    status = JobStatus.Running,
-                    message = text(TextId.SCRAPE_PROGRESS, result.displayTitle),
-                    current = n,
-                    total = targets.size,
-                )
+                // 2.3.9：进度按时间窗节流发射（首条立即放行），避免上千条逐条重组；
+                // 循环结束后的 Done / Failed 状态不受此处节流影响。
+                if (scrapeProgressThrottle.due(n)) {
+                    _scrapeJob.value = JobState(
+                        status = JobStatus.Running,
+                        message = text(TextId.SCRAPE_PROGRESS, result.displayTitle),
+                        current = n,
+                        total = targets.size,
+                    )
+                }
                 // 批量落盘：整库 JSON 序列化 + fsync 很贵，按「每 SAVE_BATCH 条 + 至少间隔
                 // SAVE_MIN_INTERVAL_MS」双阈值节流（2.2.30 / S1），避免 2,000 条库重刮时
                 // 上百次全表重写；结束时仍有 mergeAndSave 无条件兜底，不会丢尾部结果。
@@ -1476,13 +1505,33 @@ class LocalRepository(
         if (_libraryStorageFault.value != fault) _libraryStorageFault.value = fault
     }
 
-    private fun savePlayback(): Job {
-        val (list, version) = synchronized(saveLock) {
-            _playback.value to playbackGate.next()
+    /**
+     * 整表落盘 `playback.json` 并清空增量日志（2.3.9）。
+     *
+     * 与旧实现相比改为在 [playbackWalLock] 内取「内存最新快照 → 写盘 → 清日志」：
+     * 增量日志的追加也走同一把锁，因此不会出现「清日志把刚追加的新进度清掉」。
+     * 整表落盘只在关键点（暂停 / 退出 / 播完 / 换集 / 删除服务器等）发生，频率很低。
+     */
+    private fun savePlayback(): Job = scope.launch(Dispatchers.IO) {
+        synchronized(playbackWalLock) {
+            val list = _playback.value
+            val ok = playbackStore.write(playbackSerializer, list)
+            if (ok) {
+                playbackJournal.clear()
+            } else {
+                Log.w(TAG, "播放记录落盘失败，下次保存会重试（增量日志保留）")
+            }
         }
-        return scope.launch(Dispatchers.IO) {
-            val ok = playbackGate.write(version) { playbackStore.write(playbackSerializer, list) }
-            if (!ok) Log.w(TAG, "播放记录落盘失败（版本 $version），下次保存会重试")
+    }
+
+    /** 追加一条播放进度增量日志（durable = false 的周期兜底路径）；失败回退整表落盘 */
+    private fun appendPlaybackWal(record: PlaybackRecord?) {
+        if (record == null) return
+        synchronized(playbackWalLock) {
+            if (!playbackJournal.append(record)) {
+                Log.w(TAG, "播放进度增量日志追加失败，回退整表落盘")
+                savePlayback()
+            }
         }
     }
 
@@ -1498,30 +1547,18 @@ class LocalRepository(
 
     // ---------------- 查询 ----------------
 
-    override fun homeRows(): List<Row> {
-        val entries = _library.value.entries
-        val records = _playback.value.associateBy { it.entryId }
+    // 2.3.9（审查 P2-6 表 P2-6）：以下查询全部改为读 [derivedLibrary]（发布快照时在后台
+    // 线程预计算好的分桶/排序结果），不再在 UI 组合阶段（主线程）对整库 filter + sort。
+    // 结果顺序与旧实现逐项一致，由 LibraryDerivedTest 钉住。
 
+    override fun homeRows(): List<Row> {
+        val records = _playback.value.associateBy { it.entryId }
         val rows = ArrayList<Row>()
 
-        // 「继续播放」不再由这里产出：2.2 定版把它升格成首页主视觉轮播
-        // （`HomeFeed.continueHeroes`），首页那行横版卡已被过滤掉。
-        // 这里再算一遍是纯浪费——`homeRows()` 以 `playback` 为 key，
-        // 播放中每 15 秒就要对整库重跑一次排序。
-
-        // 五个类型行，空则隐藏。
-        // 归类用 effectiveKind：刮削到的类型标签（动漫/纪录片/综艺）优先于扫描时按目录猜的类型。
-        // 原本每个类型各跑一次「全表 filter + 全表排序」，共 5 次 O(n log n)；
-        // 改为一次遍历分桶，再只对各桶排序。结果顺序、截取条数与原来完全一致。
-        val byKind = HashMap<MediaKind, MutableList<LibraryEntry>>()
-        for (e in entries) {
-            if (e.effectiveKind !in HOME_KINDS) continue
-            byKind.getOrPut(e.effectiveKind) { ArrayList() } += e
-        }
+        // 「继续播放」不再由这里产出：2.2 定版把它升格成首页主视觉轮播（`HomeFeed.continueHeroes`）。
+        // 类型行直接取预排序桶的前 16 条，只把这一小批映射成摘要。
         for (kind in HOME_KINDS) {
-            val items = byKind[kind]
-                ?.sortedByDescending { it.addedAt }
-                ?.take(16)
+            val items = derivedLibrary.homeTopByKind[kind]
                 ?.map { it.toSummary(records[it.id]) }
                 .orEmpty()
             if (items.isNotEmpty()) {
@@ -1538,91 +1575,20 @@ class LocalRepository(
         return rows
     }
 
-    override fun titlesOf(kind: MediaKind): List<LibraryEntry> =
-        _library.value.entries
-            .filter { it.effectiveKind == kind }
-            .sortedByDescending { it.addedAt }
+    override fun titlesOf(kind: MediaKind): List<LibraryEntry> = derivedLibrary.titlesOf(kind)
 
-    override fun titlesOfGenre(genre: String, moviesOnly: Boolean): List<LibraryEntry> {
-        val key = genre.trim()
-        if (key.isEmpty()) return emptyList()
-        return _library.value.entries
-            .filter { groupOf(it) == moviesOnly }
-            .filter { entry -> entry.genres.any { it.equals(key, ignoreCase = true) } }
-            .sortedByDescending { it.addedAt }
-    }
+    override fun titlesOfGenre(genre: String, moviesOnly: Boolean): List<LibraryEntry> =
+        derivedLibrary.titlesOfGenre(genre, moviesOnly)
 
-    override fun titlesOfCast(name: String, moviesOnly: Boolean): List<LibraryEntry> {
-        val key = name.trim()
-        if (key.isEmpty()) return emptyList()
-        return _library.value.entries
-            .filter { groupOf(it) == moviesOnly }
-            .filter { entry -> entry.cast.any { it.name.equals(key, ignoreCase = true) } }
-            .sortedByDescending { it.addedAt }
-    }
+    override fun titlesOfCast(name: String, moviesOnly: Boolean): List<LibraryEntry> =
+        derivedLibrary.titlesOfCast(name, moviesOnly)
 
-    /** 电影 / 剧集两个互不相通的分组；[moviesOnly] 语义的单参数版本 */
-    private fun groupOf(entry: LibraryEntry): Boolean = entry.kind == MediaKind.MOVIE
+    override fun franchises(): List<Franchise> = derivedLibrary.franchises
 
-    override fun franchises(): List<Franchise> =
-        _library.value.entries
-            .filter { it.kind == MediaKind.MOVIE }
-            .mapNotNull { e ->
-                val name = e.franchise?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                name to e
-            }
-            .groupBy({ it.first }, { it.second })
-            .map { (name, entries) ->
-                Franchise(
-                    name = name,
-                    count = entries.size,
-                    // 代表海报：该系列里最近添加、且有海报的那一部
-                    posterUrl = entries.sortedByDescending { it.addedAt }
-                        .firstOrNull { it.posterUrl != null }?.posterUrl,
-                )
-            }
-            .sortedBy { it.name }
+    override fun titlesOfFranchise(name: String): List<LibraryEntry> =
+        derivedLibrary.titlesOfFranchise(name)
 
-    override fun titlesOfFranchise(name: String): List<LibraryEntry> {
-        val key = name.trim()
-        if (key.isEmpty()) return emptyList()
-        // 排序键优先级：故事线序号 > 上映年 > 片名尾编号 > 片名字典序。
-        //
-        // ① 故事线序号（最高）：星球大战这种按「Episode I…IX」排剧情线的系列，中文副标题
-        //    （幽灵的威胁 / 帝国反击战）不带数字、按上映年或字典序都排不对，只能读英文原名
-        //    里的集序（I~IX）。普通系列（异形 / 哈利波特 / 复联）没有 Episode 编号，
-        //    全部取 null，自然退化到下面几条，现状不变。
-        // ② 上映年：主流系列跨上映年，年升序天然给对。没刮到（null）排最后。
-        // ③ 片名尾编号的**数值**（2 < 10，不是字典序）。
-        // ④ 片名字典序兜底。
-        val nullsLast = Comparator<LibraryEntry> { a, b ->
-            val sa = a.storyLineNumber
-            val sb = b.storyLineNumber
-            when {
-                sa == sb -> 0
-                sa == null -> 1
-                sb == null -> -1
-                else -> sa.compareTo(sb)
-            }
-        }
-        val yearLast = Comparator<LibraryEntry> { a, b ->
-            when {
-                a.year == b.year -> 0
-                a.year == null -> 1
-                b.year == null -> -1
-                else -> a.year.compareTo(b.year)
-            }
-        }
-        return _library.value.entries
-            .filter { it.kind == MediaKind.MOVIE }
-            .filter { it.franchise?.equals(key, ignoreCase = true) == true }
-            .sortedWith(
-                nullsLast
-                    .thenComparing(yearLast)
-                    .thenComparing { a, b -> a.displayTitle.trailingNumber().compareTo(b.displayTitle.trailingNumber()) }
-                    .thenComparing(Comparator.comparing { e: LibraryEntry -> e.displayTitle })
-            )
-    }
+    override fun recentEntries(): List<LibraryEntry> = derivedLibrary.recentEntries
 
     /**
      * 发布一份新的媒体库快照。
@@ -1632,6 +1598,8 @@ class LocalRepository(
      */
     private fun publishLibrary(entries: List<LibraryEntry>) {
         libraryIndex = indexEntriesById(entries)
+        // 2.3.9：派生索引与快照一起换，保证 UI 拿到的列表与 entry() 点查同源
+        derivedLibrary = LibraryDerived(entries)
         _library.value = LibrarySnapshot(entries)
     }
 
@@ -1646,7 +1614,13 @@ class LocalRepository(
         return entry.files.firstOrNull { it.id == record.fileId } ?: entry.primaryFile
     }
 
-    override fun saveProgress(entryId: String, file: MediaFile, positionMs: Long, durationMs: Long) {
+    override fun saveProgress(
+        entryId: String,
+        file: MediaFile,
+        positionMs: Long,
+        durationMs: Long,
+        durable: Boolean,
+    ) {
         // durationMs 允许为 0：TS / m2ts / 部分 ISO 没有容器时长，此时仍要保存位置，
         // 否则续播与「继续播放」行对这类片源完全失效。
         // PlaybackRecord.progress / finished 已按 duration<=0 兜底为 0 / false。
@@ -1658,10 +1632,18 @@ class LocalRepository(
         // 丢掉其中一条记录（甚至丢掉 watchedFiles 的累积）。
         // 同文件的 toggleLiveFavorite 早就改成了 CAS，这里一直漏着。
         // 变换体抽成 [playbackWithProgress] 纯函数，便于单测钉住「并发写不丢记录」。
+        var updated: PlaybackRecord? = null
         _playback.update { current ->
-            playbackWithProgress(current, entryId, file, positionMs, durationMs, now)
+            val next = playbackWithProgress(current, entryId, file, positionMs, durationMs, now)
+            updated = next.lastOrNull()
+            next
         }
-        savePlayback()
+        if (durable) {
+            savePlayback()
+        } else {
+            // 2.3.9：播放中 15 秒周期的兜底只追加一行增量日志（不 fsync），不再整表重写
+            appendPlaybackWal(updated)
+        }
     }
 
     override fun trackPrefOf(fileId: String): TrackPref? =
@@ -1946,6 +1928,9 @@ class LocalRepository(
                 scanIndexStore.close()
                 val result = backupManager.restore(name)
                 if (result is com.eleventv.tv.data.store.RestoreResult.Success) {
+                    // 2.3.9：备份不含 playback.wal，恢复前残留的增量日志绝不能重放到恢复回来的
+                    // playback.json 之上（否则旧进度会顶掉备份里的进度）；init() 重读前先清掉。
+                    runCatching { synchronized(playbackWalLock) { playbackJournal.clear() } }
                     // 备份不含扫描索引：恢复后旧索引可能与恢复出来的库/服务器组合错位
                     // （下一轮增量扫描按旧索引回放文件列表）。作废它，强制下一轮全量重建。
                     runCatching { scanIndexStore.invalidate() }
@@ -1978,7 +1963,12 @@ class LocalRepository(
         runCatching { settingsStore.write(com.eleventv.tv.data.model.AppSettings.serializer(), _settings.value) }
         runCatching { libraryStore.writeAll(_library.value.entries) }
         syncLibraryStorageFault()
-        runCatching { playbackStore.write(playbackSerializer, _playback.value) }
+        // 2.3.9：导出前把增量日志收进整表，备份包里的 playback.json 始终是最新完整快照
+        runCatching {
+            synchronized(playbackWalLock) {
+                if (playbackStore.write(playbackSerializer, _playback.value)) playbackJournal.clear()
+            }
+        }
         runCatching { trackPrefStore.write(trackPrefSerializer, _trackPrefs.value) }
         runCatching { liveFavoritesStore.write(liveFavoritesSerializer, _liveFavorites.value) }
     }
@@ -1992,6 +1982,9 @@ class LocalRepository(
         const val NFO_EXPORT_CONCURRENCY = 4
         /** 刮削期间批量落盘间隔（条）；结束时另有一次无条件兜底写 */
         const val SAVE_BATCH = 100
+
+        /** 刮削进度推给 UI 的最小间隔（2.3.9）：200ms 足够「实时」又不至于逐条重组 */
+        const val SCRAPE_PROGRESS_MIN_INTERVAL_MS = 200L
 
         /**
          * 刮削中途两次落盘之间的最小时间窗：即使条数到了 SAVE_BATCH，距上次落盘不足这个
@@ -2070,7 +2063,7 @@ private fun commonDirOf(dirs: List<String>): String {
     return common.joinToString("/")
 }
 
-private fun String.trailingNumber(): Int {
+internal fun String.trailingNumber(): Int {
     val m = TRAILING_NUMBER_REGEX.find(this) ?: return 0
     return m.value.toIntOrNull() ?: 0
 }

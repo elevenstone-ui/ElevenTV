@@ -6,10 +6,13 @@ import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerializationStrategy
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.encodeToStream
+import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
@@ -42,6 +45,15 @@ import java.util.Locale
  */
 class JsonStore(
     private val file: File,
+    /**
+     * 流式读取的输入流注入点（2.3.9 / 审查 P2-6 表 P2-4），**只为单测**能模拟读盘抛异常；
+     * 默认就是普通文件输入流。见 [readStream]。
+     *
+     * 注意顺序：必须放在 [openRead] 之前——原构造是 `JsonStore(file) { ... }` 的尾随
+     * lambda 写法绑定最后一个参数，把新参数排到末尾会悄悄把现有调用方（`openRead` 注入）
+     * 变成注入 `openStream`，破坏既有单测/语义。
+     */
+    private val openStream: (File) -> InputStream = { it.inputStream() },
     private val openRead: (File) -> String = { it.readText() },
 ) {
 
@@ -89,6 +101,64 @@ class JsonStore(
                 quarantine(e.message ?: "反序列化失败")
                 restoreFromBackup(deserializer) ?: fallback
             }
+    }
+
+    /**
+     * 流式读取 JSON（2.3.9 / 审查 P2-6 表 P2-4）：不把整个文件读成 String 再解析。
+     *
+     * 旧 [read] 用 `file.readText()`：`UTF-8 字节 → String → 解码对象` 三份同时在堆上，
+     * 大的缓存文件（EPG 节目单可达数 MB）冷启动 / 刷新时会拉高峰值内存。这里直接
+     * `decodeFromStream`，解析器分块读入，只有解码后的对象常驻。
+     *
+     * 错误语义与 [read] 完全一致：
+     * - 文件不存在 → fallback；
+     * - 打开/读流 IO 失败 → 只返回 fallback，**一个字节都不动磁盘**，下次读成功即可；
+     * - 空白文件 / 解析失败 → 按损坏隔离（挪成 .corrupt），尝试用 `.bak` 恢复；
+     * - 其余 → 返回解码结果。
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    fun <T> readStream(
+        deserializer: DeserializationStrategy<T>,
+        fallback: T,
+    ): T = synchronized(lock) {
+        if (!file.exists()) return fallback
+        // 1) 只扫前导空白判断「空文件」，不把整份内容读进内存。
+        //    （写入路径永远序列化成至少 `{}` / `[]`，0 字节或纯空白只可能是断电截断。）
+        val blank = try {
+            openStream(file).use { raw ->
+                val input = if (raw is BufferedInputStream) raw else BufferedInputStream(raw, READ_BUFFER_BYTES)
+                var b = input.read()
+                while (b >= 0 && b <= 0x20) b = input.read()
+                b < 0
+            }
+        } catch (e: Exception) {
+            runCatching { Log.w(TAG, "读取 ${file.name} 失败，保留原文件、本次使用回退值", e) }
+            return fallback
+        }
+        if (blank) {
+            quarantine("文件为空（疑似断电截断）")
+            return restoreFromBackup(deserializer) ?: fallback
+        }
+        // 2) 流式解析：IO 失败与解析失败要分开——读盘失败不碰磁盘，坏内容才隔离
+        val input: InputStream = try {
+            openStream(file)
+        } catch (e: Exception) {
+            runCatching { Log.w(TAG, "读取 ${file.name} 失败，保留原文件、本次使用回退值", e) }
+            return fallback
+        }
+        return try {
+            input.use { raw ->
+                val buffered = if (raw is BufferedInputStream) raw else BufferedInputStream(raw, READ_BUFFER_BYTES)
+                json.decodeFromStream(deserializer, buffered)
+            }
+        } catch (e: java.io.IOException) {
+            // 读流中途 IO 异常：不能把主文件当损坏挪走（同 read 的 P0-2 语义）
+            runCatching { Log.w(TAG, "读取 ${file.name} 中断，保留原文件、本次使用回退值", e) }
+            fallback
+        } catch (e: Exception) {
+            quarantine(e.message ?: "反序列化失败")
+            restoreFromBackup(deserializer) ?: fallback
+        }
     }
 
     /**
@@ -301,5 +371,8 @@ class JsonStore(
 
         /** 备份拷贝缓冲区（与写盘一致） */
         const val COPY_BUFFER_BYTES = 32 * 1024
+
+        /** 流式读取缓冲区（2.3.9）：减少小 byte 读取次数，又不额外驻留整份内容 */
+        const val READ_BUFFER_BYTES = 64 * 1024
     }
 }

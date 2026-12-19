@@ -253,6 +253,25 @@ class HomeFeedTest {
     }
 
     @Test
+    fun `presorted 最近添加与完整排序结果一致`() {
+        // 2.3.9：仓储在后台预排序后 UI 传 presorted=true，结果必须与主线程完整排序完全一致
+        val entries = listOf(
+            entry("b", addedAt = 10),
+            entry("a", addedAt = 10),
+            entry("c", addedAt = 30),
+            entry("empty", addedAt = 40, files = emptyList()),
+            entry("d", addedAt = 20),
+        )
+        val full = HomeFeed.recentlyAdded(entries, emptyMap(), limit = 3)
+        val sorted = entries
+            .filter { it.files.isNotEmpty() }
+            .sortedWith(compareByDescending<LibraryEntry> { it.addedAt }.thenBy { it.id })
+        val presorted = HomeFeed.recentlyAdded(sorted, emptyMap(), limit = 3, presorted = true)
+        assertEquals(full.map { it.id }, presorted.map { it.id })
+        assertEquals(listOf("c", "d", "a"), presorted.map { it.id })
+    }
+
+    @Test
     fun `最近添加按入库时间倒序截断并跳过没有文件的条目`() {
         val entries = listOf(
             entry("a", addedAt = 10),

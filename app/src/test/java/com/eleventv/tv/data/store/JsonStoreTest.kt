@@ -161,4 +161,64 @@ class JsonStoreTest {
         assertEquals(listOf("v2"), store.read(strings, emptyList<String>()))
         assertEquals("""["v2"]""", file.readText())
     }
+
+    // ---- 2.3.9（审查 P2-6 表 P2-4）：流式读取 ----
+
+    @Test
+    fun `readStream 与 read 读同一份数据结果一致`() {
+        val dir = tmp.newFolder("stream-ok")
+        val file = File(dir, "epg_cache.json")
+        file.writeText("""["cctv1","cctv2","cctv3"]""")
+        val store = JsonStore(file)
+        assertEquals(store.read(strings, emptyList<String>()), store.readStream(strings, emptyList<String>()))
+        assertEquals(listOf("cctv1", "cctv2", "cctv3"), store.readStream(strings, emptyList<String>()))
+    }
+
+    @Test
+    fun `readStream 文件不存在返回 fallback`() {
+        val dir = tmp.newFolder("stream-missing")
+        val store = JsonStore(File(dir, "none.json"))
+        assertEquals(listOf("fallback"), store.readStream(strings, listOf("fallback")))
+    }
+
+    @Test
+    fun `readStream 空白文件按损坏隔离并返回 fallback`() {
+        val dir = tmp.newFolder("stream-blank")
+        val file = File(dir, "blank.json")
+        // 只有空白字符（含换行）也算空白：写入路径永远至少写出 [] / {}
+        file.writeText("  \n\t ")
+        val store = JsonStore(file)
+        val got = store.readStream(strings, listOf("fallback"))
+        assertEquals(listOf("fallback"), got)
+        assertFalse("空白主文件应被挪走隔离", file.exists())
+        val corrupts = dir.listFiles { f -> f.name.endsWith(".corrupt") }.orEmpty()
+        assertEquals(1, corrupts.size)
+    }
+
+    @Test
+    fun `readStream 坏内容时隔离并从 bak 恢复`() {
+        val dir = tmp.newFolder("stream-corrupt")
+        val file = File(dir, "bad.json")
+        file.writeText("{broken")
+        File(dir, "bad.json.bak").writeText("""["from-bak"]""")
+        val store = JsonStore(file)
+        assertEquals(listOf("from-bak"), store.readStream(strings, listOf("fallback")))
+        assertTrue("应从 .bak 回写主文件", file.readText().contains("from-bak"))
+    }
+
+    @Test
+    fun `readStream 打开流抛异常时保留主文件不产生 corrupt`() {
+        val dir = tmp.newFolder("stream-iofail")
+        val file = File(dir, "io.json")
+        val original = """["keep-me"]"""
+        file.writeText(original)
+        val store = JsonStore(file, openStream = { throw IOException("模拟瞬时 IO 错误") })
+        val got = store.readStream(strings, listOf("fallback"))
+        assertEquals(listOf("fallback"), got)
+        assertTrue("主文件必须还在", file.exists())
+        assertEquals("主文件内容一个字节都不能动", original, file.readText())
+        val corrupts = dir.listFiles { f -> f.name.endsWith(".corrupt") }.orEmpty()
+        assertTrue("IO 失败不该留下 .corrupt", corrupts.isEmpty())
+    }
+
 }

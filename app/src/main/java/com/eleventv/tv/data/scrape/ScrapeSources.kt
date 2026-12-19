@@ -404,7 +404,7 @@ object TmdbSource {
     }
 
     private fun String.squash(): String =
-        lowercase().replace(Regex("""[\s._\-:：·'’!！?？,，]"""), "")
+        lowercase().replace(SQUASH_REGEX, "")
 
     /** 单次搜索请求的结果：hits 为 null 表示请求本身失败，error 是**本次**失败原因 */
     private data class SearchOnceOutcome(val hits: List<ScrapeHit>?, val error: AppText?)
@@ -796,3 +796,9 @@ object FanartSource {
 
     private const val TAG = "ElevenTV"
 }
+
+/**
+ * 标题归一化用的正则（2.3.9 / 审查 P2-7）：原先每次 [TmdbSource] 匹配都 `Regex(...)`
+ * 重新编译一遍；匹配是搜索热路径（每条结果 × 每次查询），预编译成常量避免重复构造与解析。
+ */
+private val SQUASH_REGEX = Regex("""[\s._\-:：·'’!！?？,，]""")

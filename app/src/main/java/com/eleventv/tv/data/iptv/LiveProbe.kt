@@ -186,6 +186,16 @@ class LiveProbeService(
      */
     private val persistLock = Any()
 
+    /**
+     * 运行序号（2.3.9 / 审查 P2-6 表 P2-2）：每次 [run] 开始时自增。
+     *
+     * 停止探测（`stopProbe`）是协作式取消，旧 Job 收尾时的 `finish(updated)` 仍可能晚于
+     * 新一批 run 启动才执行；若不做归属校验，旧快照会把新一批已写入的缓存整表盖掉。
+     * 只有「最近一次 run」有权写整表与更新内存副本；旧 run 追加的增量日志行由
+     * 新 run 收尾时的 [applyWalFile] 一并合并，结果不丢。
+     */
+    private val runSeq = AtomicLong(0L)
+
     /** 增量日志追加流；只在持有 [persistLock] 时读写，run 结束 / invalidate 时关闭 */
     private var walOut: BufferedOutputStream? = null
 
@@ -246,6 +256,7 @@ class LiveProbeService(
         onResult: (id: String, alive: Boolean) -> Unit,
     ) {
         if (channels.isEmpty()) return
+        val myRun = runSeq.incrementAndGet()
         val now = System.currentTimeMillis()
         val cache = cached()
 
@@ -282,14 +293,14 @@ class LiveProbeService(
                     val nowMs = System.currentTimeMillis()
                     val last = lastFlushAt.get()
                     if (nowMs - last >= FLUSH_INTERVAL_MS && lastFlushAt.compareAndSet(last, nowMs)) {
-                        persist(updated)
+                        persist(updated, myRun)
                     }
                 }
             }
         } finally {
             // 3) 收尾兜底：合并日志并整表写一次。正常结束写一次；被取消（离开直播页 / 切栏目）
             //    也写一次，否则最近一批已探结果会丢，下次进页面又对这批重发请求。
-            finish(updated)
+            finish(updated, myRun)
             val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
             PerfStats.recordTask("liveprobe", elapsedMs)
             PerfStats.logDelta("liveprobe targets=${toProbe.size} elapsedMs=$elapsedMs", perfBefore)
@@ -365,12 +376,15 @@ class LiveProbeService(
     }
 
     /** 一次运行收尾：把内存表 + 日志合并后整表写一次并清日志；写失败保留日志、不更新 memo */
-    private fun finish(updated: MutableMap<String, ProbeEntry>) {
+    private fun finish(updated: MutableMap<String, ProbeEntry>, owner: Long) {
         if (walFile == null) {
-            persist(updated)
+            persist(updated, owner)
             return
         }
         synchronized(persistLock) {
+            // 2.3.9：已有更新的 run 接管缓存——不写整表、不动 memo；本次已追加的日志行
+            // 会由新 run 收尾时 applyWalFile 合并，或下次启动重放，不会丢结果也不会盖新值
+            if (owner != runSeq.get()) return
             closeWalLocked()
             // 日志里可能还有前一次失败运行遗留的行，一并合回内存表再写
             applyWalFile(updated)
@@ -389,8 +403,10 @@ class LiveProbeService(
      * 只有 [JsonStore.write] 返回 true（已 fsync + rename 成功）才更新 [memo]：
      * 写盘失败时保留旧副本，磁盘与内存仍然一致，下次读取不会返回一份没落盘的数据。
      */
-    private fun persist(updated: Map<String, ProbeEntry>) {
+    private fun persist(updated: Map<String, ProbeEntry>, owner: Long) {
         synchronized(persistLock) {
+            // 2.3.9：旧 run 的节流整表落盘不得覆盖新 run 的结果
+            if (owner != runSeq.get()) return
             val pruned = prune(updated, System.currentTimeMillis())
             if (store.write(serializer, pruned)) {
                 memo = pruned

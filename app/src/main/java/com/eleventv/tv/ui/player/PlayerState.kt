@@ -1377,7 +1377,25 @@ class PlayerState(
 
     private fun start(target: MediaFile, startMs: Long, autoPlay: Boolean = true) {
         // 按目标文件实时解析服务器：合并条目可能跨服务器/协议（B-01），不能沿用初始化时的 server
-        val srv = repo.serverOf(target.serverId) ?: return
+        val srv = repo.serverOf(target.serverId)
+        if (srv == null) {
+            // 2.3.9（审查 P2-6 表 P2-1 / 2.2.37 P2-1）：服务器条目已被删除（或恢复备份后消失）时
+            // 不能静默 return——那样状态机停在上一刻（多为 buffering=true），用户只看到转圈。
+            // 这里置明确错误并复位缓冲/播放态，同时作废排队中的异步回调与 ticker。
+            playGeneration++
+            ended = false
+            error = context.getString(R.string.player_no_server)
+            errorIsDecode = false
+            errorSelected = 0
+            isBuffering = false
+            isPlaying = false
+            errorFromStall = false
+            handler.removeCallbacks(ticker)
+            runCatching {
+                if (player.isPlaying || player.playbackState == Player.STATE_BUFFERING) player.stop()
+            }
+            return
+        }
         if (srv != boundServer) {
             // 换了服务器/协议：旧 ExoPlayer 的 DataSource.Factory 已绑死旧 Host/协议/凭证，
             // 必须重建；playerToken 自增让 SurfaceView 重新绑定到新实例。
@@ -1565,7 +1583,13 @@ class PlayerState(
         )
     }
 
-    private fun saveProgress() {
+    /**
+     * @param durable 是否做完整持久落盘（2.3.9 / 审查 P2-6 表 P2-5）：
+     *   暂停 / 退出 / 播完 / 换集等关键点传 true 走整表写 + fsync；
+     *   播放中 15 秒周期的兜底传 false，由仓储只追加一行增量日志（不 fsync），
+     *   意外断电最多丢 15 秒进度的语义不变，但不再每 15 秒整表重写 + fsync。
+     */
+    private fun saveProgress(durable: Boolean = true) {
         // release() 之后读 player.currentPosition / duration 会抛 IllegalStateException
         if (released) return
         // 容器没有时长（TS / m2ts / 部分 ISO）时 duration 记 0 也要把位置落盘，
@@ -1585,7 +1609,7 @@ class PlayerState(
         savedFileId = file.id
         savedPositionMs = position
         savedDurationMs = duration
-        repo.saveProgress(entry.id, file, position, duration)
+        repo.saveProgress(entry.id, file, position, duration, durable)
     }
 
     private fun syncProgress() {
@@ -1669,7 +1693,8 @@ class PlayerState(
         // 放宽间隔省下的是整份播放记录 JSON 的重复序列化 + fsync（几百条记录时一次几百 KB）。
         if (player.playbackState == Player.STATE_READY) {
             ticks += 1
-            if (ticks % (SAVE_EVERY_MS / TICK_MS).toInt() == 0) saveProgress()
+            // 周期兜底只追加增量日志（durable=false）；暂停/退出/播完/换集另有整表落盘
+            if (ticks % (SAVE_EVERY_MS / TICK_MS).toInt() == 0) saveProgress(durable = false)
         }
     }
 

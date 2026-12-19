@@ -470,8 +470,10 @@ fun AppRoot(
     val homeHeroes = remember(library, playbackByEntry) {
         HomeFeed.continueHeroes(library.entries, playbackByEntry)
     }
+    // 2.3.9（审查 P2-6）：最近添加的整库排序在仓储后台预计算好（recentEntries），
+    // 这里只截取前 12 条并映射摘要，主线程不再 O(N log N) 排序。
     val homeRecent = remember(library, playbackByEntry) {
-        HomeFeed.recentlyAdded(library.entries, playbackByEntry)
+        HomeFeed.recentlyAdded(repo.recentEntries(), playbackByEntry, presorted = true)
     }
 
     /**

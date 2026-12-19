@@ -2,6 +2,7 @@ package com.eleventv.tv.data.iptv
 
 import com.eleventv.tv.data.scrape.Http
 import com.eleventv.tv.data.store.JsonStore
+import com.eleventv.tv.data.util.PerfStats
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -14,6 +15,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -286,6 +288,45 @@ class EpgServiceTest {
         val same = service(store) { _, _ -> Http.ParsedMeta(code = 0) }.cached("https://x/epg.xml")
         assertEquals(2, same?.programsByChannel?.get("cctv1")?.size)
         assertNull("换源后不应返回旧源缓存", service(store) { _, _ -> Http.ParsedMeta(code = 0) }.cached("https://other/epg.xml"))
+    }
+
+    // ---- 审查 P2-4（2.3.9）：内容未变不整表重写 ----
+
+    @Test
+    fun `identical 200 refresh skips rewriting the cache`() = runBlocking {
+        val store = tmpStore("samecontent")
+        service(store) { _, _ -> ok(sampleEpg()) }.refresh("https://x/epg.xml")
+        val before = PerfStats.snapshot()
+        // 第二次仍是 200，节目与校验头完全相同（源不支持条件请求的常见情形）
+        val r = service(store) { _, _ -> ok(sampleEpg()) }.refresh("https://x/epg.xml")
+        assertEquals(0, r.error)
+        assertEquals(false, r.stale)
+        assertEquals(2, r.programsByChannel["cctv1"]?.size)
+        val delta = PerfStats.delta(before)
+        assertTrue("内容与校验头都没变时应跳过整表重写：$delta", delta.contains("epg.cache.skipped=1"))
+        assertFalse("不应实际重写缓存：$delta", delta.contains("epg.cache.writes="))
+    }
+
+    @Test
+    fun `changed 200 refresh still rewrites the cache`() = runBlocking {
+        val store = tmpStore("changedcontent")
+        service(store) { _, _ -> ok(sampleEpg()) }.refresh("https://x/epg.xml")
+        val changedXml = """
+            <tv>
+              <programme start="${dvb(now - 3600_000)}" stop="${dvb(now + 3600_000)}" channel="cctv1">
+                <title lang="zh">新节目名</title>
+              </programme>
+            </tv>
+        """.trimIndent()
+        val before = PerfStats.snapshot()
+        val r = service(store) { _, _ -> ok(changedXml) }.refresh("https://x/epg.xml")
+        assertEquals("新节目名", r.programsByChannel["cctv1"]!!.first().title)
+        val delta = PerfStats.delta(before)
+        assertTrue("内容变化必须重写缓存：$delta", delta.contains("epg.cache.writes=1"))
+        assertFalse(delta.contains("epg.cache.skipped="))
+        // 缓存确实换成了新内容
+        val cached = service(store) { _, _ -> Http.ParsedMeta(code = 0) }.cached("https://x/epg.xml")
+        assertEquals("新节目名", cached?.programsByChannel?.get("cctv1")!!.first().title)
     }
 
     // ---- 审查 P1-7：并发刷新串行化 ----
