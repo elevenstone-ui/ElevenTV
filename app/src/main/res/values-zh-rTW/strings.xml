@@ -992,4 +992,20 @@
     <string name="player_failure_outcome_decoder">已自動切換解碼</string>
     <string name="player_failure_outcome_failed">未能自動恢復</string>
     <string name="storage_health_counts_fmt">成功 %1$d 次 · 失敗 %2$d 次</string>
+    <string name="detail_artwork">更換圖片</string>
+    <string name="detail_artwork_locked">圖片已鎖定</string>
+    <string name="artwork_title_fmt">更換「%1$s」的圖片</string>
+    <string name="artwork_tab_poster_fmt">海報（%1$d）</string>
+    <string name="artwork_tab_backdrop_fmt">背景圖（%1$d）</string>
+    <string name="artwork_loading">正在取得候選圖片…</string>
+    <string name="artwork_failed">拉取候選圖片失敗：請檢查網路、圖片反向代理或刮削憑證後重試。</string>
+    <string name="artwork_retry">重試</string>
+    <string name="artwork_no_candidates">暫無更多候選圖片：可先重新刮削或重新匹配項目後再試。</string>
+    <string name="artwork_locked_hint">目前圖片已手動鎖定，自動刮削和 NFO 匯入都不會覆蓋；選一張候選圖可更換並繼續鎖定。</string>
+    <string name="artwork_unlocked_hint">目前圖片跟隨自動刮削；選一張候選圖會立即套用並鎖定。</string>
+    <string name="artwork_unlock_poster">解除海報鎖定</string>
+    <string name="artwork_unlock_backdrop">解除背景圖鎖定</string>
+    <string name="artwork_current">目前</string>
+    <string name="artwork_choose_hint">選取後立即生效，只在自動刮削時略過對應圖片。</string>
+    <string name="artwork_close">關閉</string>
 </resources>

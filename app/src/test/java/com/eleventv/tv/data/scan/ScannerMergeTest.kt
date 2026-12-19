@@ -89,6 +89,25 @@ class ScannerMergeTest {
     }
 
     @Test
+    fun `手动锁定的图片合并时优先并保留锁定标记`() {
+        val locked = entry("idA", "蓝色星球", "蓝色星球", tmdbId = 1, files = listOf(file("f1")), scrapedAt = 100L)
+            .copy(posterUrl = "https://img/manual-poster.jpg", posterLocked = true)
+        val newer = entry("idB", "蓝色星球2", "蓝色星球", tmdbId = 1, files = listOf(file("f2")), scrapedAt = 200L)
+            .copy(posterUrl = "https://img/auto-poster.jpg", backdropUrl = "https://img/auto-bg.jpg")
+        val m = mergeEntries(listOf(locked, newer)).single()
+        assertTrue(m.posterLocked)
+        assertTrue(!m.backdropLocked)
+        assertEquals("https://img/manual-poster.jpg", m.posterUrl)
+        // 只锁了海报：背景图仍跟随最新条目
+        assertEquals("https://img/auto-bg.jpg", m.backdropUrl)
+        // 未锁定组保持原规则且不误带锁标记
+        val plain = entry("idC", "蓝色星球", "蓝色星球", tmdbId = 1, files = listOf(file("f3")), scrapedAt = 300L)
+            .copy(posterUrl = "https://img/plain.jpg")
+        val mergedPlain = mergeEntries(listOf(plain, newer)).single()
+        assertTrue(!mergedPlain.posterLocked && !mergedPlain.backdropLocked)
+    }
+
+    @Test
     fun `解除锁定标记在合并时保留但锁定优先`() {
         val unlocked = entry("idA", "蓝色星球", "蓝色星球", tmdbId = 1, files = listOf(file("f1")))
             .copy(matchUnlocked = true)

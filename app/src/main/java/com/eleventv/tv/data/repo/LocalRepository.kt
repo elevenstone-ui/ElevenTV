@@ -13,6 +13,10 @@ import com.eleventv.tv.data.health.applyServerThroughput
 import com.eleventv.tv.data.health.sanitizeDiagnosticText
 import com.eleventv.tv.data.health.upsertServerHealth
 import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.ArtworkCandidates
+import com.eleventv.tv.data.model.ArtworkKind
+import com.eleventv.tv.data.model.ArtworkOption
+import com.eleventv.tv.data.model.applyArtworkChoice
 import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.CardType
 import com.eleventv.tv.data.model.JobState
@@ -1267,6 +1271,9 @@ class LocalRepository(
                     // 清除后不再算「NFO 导入」：下次扫描会按磁盘上的 NFO 重新导入
                     nfoImported = false,
                     matchUnlocked = false,
+                    // 图片锁也一并清掉（2.4.1）：清空刮削结果后不应再留着已不存在的海报锁定
+                    posterLocked = false,
+                    backdropLocked = false,
                     // 身份与聚合字段一并清空：否则「系列」页仍残留旧系列、重新匹配弹窗
                     // 仍把旧 tmdbId 标成「当前匹配」（B-12）
                     tmdbId = null, imdbId = null, doubanId = null,
@@ -1429,15 +1436,27 @@ class LocalRepository(
             scrapeMutex.withLock {
                 val entry = entry(entryId) ?: return@withLock null
                 if (hit == null) {
-                    // 没有候选可选（比如网络诊断全挂）：只解除旧的锁定，回到自动刮削
-                    val unlocked = entry.copy(matchLocked = false, matchUnlocked = true)
+                    // 没有候选可选（比如网络诊断全挂）：解除旧的匹配锁定并回到自动刮削；
+                    // 图片锁一并清掉（2.4.1）：回到自动接管后新匹配的图片也要能写回来
+                    val unlocked = entry.copy(
+                        matchLocked = false,
+                        matchUnlocked = true,
+                        posterLocked = false,
+                        backdropLocked = false,
+                    )
                     mergeAndSave(mapOf(unlocked.id to unlocked))
                     return@withLock unlocked
                 }
                 val scraper = Scraper(_settings.value)
                 val result = runCatchingCancellable { scraper.lockTo(entry, hit) }.getOrElse {
-                    // 详情拉不下来也保留锁定意图，不让自动刮削再把它冲掉
-                    entry.copy(matchLocked = true, matchUnlocked = false)
+                    // 详情拉不下来也保留锁定意图，不让自动刮削再把它冲掉；
+                    // 改选了另一部作品，旧图片锁不再适用
+                    entry.copy(
+                        matchLocked = true,
+                        matchUnlocked = false,
+                        posterLocked = false,
+                        backdropLocked = false,
+                    )
                 }
                 mergeAndSave(mapOf(result.id to result))
                 result
@@ -1447,13 +1466,50 @@ class LocalRepository(
     override suspend fun unlockMatch(entryId: String) = withContext(Dispatchers.IO) {
         scrapeMutex.withLock {
             val entry = entry(entryId) ?: return@withLock
-            // 保留现有海报/简介，只把「待自动重刮」标上：下次「刮削未刮削」会重新纳入它
-            val unlocked = entry.copy(matchLocked = false, matchUnlocked = true)
+            // 保留现有海报/简介，只把「待自动重刮」标上：下次「刮削未刮削」会重新纳入它；
+            // 图片锁一并清掉（2.4.1）：回到自动匹配意味着接受自动刮削的新图片
+            val unlocked = entry.copy(
+                matchLocked = false,
+                matchUnlocked = true,
+                posterLocked = false,
+                backdropLocked = false,
+            )
             mergeAndSave(mapOf(unlocked.id to unlocked))
             // 立刻按自动规则重刮一次；失败时 matchUnlocked 仍在，下次批量刮削会再试
             scrapeOneLocked(entryId)
         }
     }
+
+    override suspend fun artworkCandidates(entryId: String): ArtworkCandidates =
+        withContext(Dispatchers.IO) {
+            val entry = entry(entryId) ?: return@withContext ArtworkCandidates()
+            runCatchingCancellable {
+                Scraper(_settings.value).artworkCandidates(entry)
+            }.getOrElse {
+                // 兜底：Scraper 内部已捕获普通异常；这里防御意外失败，仍把当前值交给弹窗重试
+                ArtworkCandidates(
+                    posterUrl = entry.posterUrl,
+                    backdropUrl = entry.backdropUrl,
+                    posterLocked = entry.posterLocked,
+                    backdropLocked = entry.backdropLocked,
+                    posters = listOfNotNull(entry.posterUrl?.takeIf { it.isNotBlank() }?.let { ArtworkOption(it) }),
+                    backdrops = listOfNotNull(entry.backdropUrl?.takeIf { it.isNotBlank() }?.let { ArtworkOption(it) }),
+                    fetchFailed = true,
+                )
+            }
+        }
+
+    override suspend fun chooseArtwork(entryId: String, kind: ArtworkKind, url: String?): LibraryEntry? =
+        withContext(Dispatchers.IO) {
+            // 与批量刮削互斥：避免批量收尾用旧快照覆盖刚选定的图片锁（同 lockMatch）
+            scrapeMutex.withLock {
+                val entry = entry(entryId) ?: return@withLock null
+                val next = applyArtworkChoice(entry, kind, url)
+                if (next == entry) return@withLock entry
+                mergeAndSave(mapOf(next.id to next))
+                next
+            }
+        }
 
     override suspend fun matchCandidates(entryId: String): List<ScrapeHit> = withContext(Dispatchers.IO) {
         val entry = entry(entryId) ?: return@withContext emptyList()
@@ -1552,6 +1608,9 @@ class LocalRepository(
             seasonEpisodeCounts = old.seasonEpisodeCounts,
             matchLocked = old.matchLocked,
             matchUnlocked = old.matchUnlocked,
+            // 手动锁定的图片同样继承（2.4.1）：不继承的话每次启动自动扫描都会把手选海报冲掉
+            posterLocked = old.posterLocked,
+            backdropLocked = old.backdropLocked,
             // NFO 标记不继承：每轮扫描都会重新读取磁盘上的 NFO 并重新打标。
             // 这样 NFO 被删掉后条目能回到「未从 NFO 导入」，不会被一直误判。
             nfoImported = false,

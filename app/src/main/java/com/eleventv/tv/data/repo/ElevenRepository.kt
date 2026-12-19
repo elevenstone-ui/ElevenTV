@@ -4,6 +4,8 @@ import com.eleventv.tv.data.health.LibraryHealthReport
 import com.eleventv.tv.data.health.PlayerFailureReport
 import com.eleventv.tv.data.health.StorageHealthData
 import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.ArtworkCandidates
+import com.eleventv.tv.data.model.ArtworkKind
 import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.JobState
 import com.eleventv.tv.data.model.Franchise
@@ -142,8 +144,26 @@ interface ElevenRepository {
      */
     suspend fun searchHits(entryId: String, keyword: String): List<ScrapeHit>
 
-    /** 解除手动匹配锁定：[entryId] 重新回到自动刮削的管辖。 */
+    /** 解除手动匹配锁定：[entryId] 重新回到自动刮削的管辖；连带清掉图片锁，接受自动刮削的新图。 */
     suspend fun unlockMatch(entryId: String)
+
+    // ---- 图片手动选择与锁定（2.4.1） ----
+
+    /**
+     * 拉取某条目可选的候选海报 / 背景图（当前已选图片始终在最前），供详情页「更换图片」弹窗。
+     *
+     * 只查询刮削源的图片列表，不下载/上传图片、不改写条目；失败时 [ArtworkCandidates.fetchFailed] 为 true。
+     */
+    suspend fun artworkCandidates(entryId: String): ArtworkCandidates
+
+    /**
+     * 手动选择并锁定某类图片（[kind]：海报 / 背景图）。
+     *
+     * - [url] 为 http(s) 地址：写回条目并锁定，后续自动刮削 / NFO 导入不再覆盖该类图片；
+     * - [url] 为 null / 空白：只解除该类图片锁定（保留当前图片），让自动刮削以后可更新它。
+     * 返回更新后的条目；条目不存在或地址非法时返回当前条目（不存在返回 null）。
+     */
+    suspend fun chooseArtwork(entryId: String, kind: ArtworkKind, url: String?): LibraryEntry?
 
     // ---- 查询 ----
 

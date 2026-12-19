@@ -250,4 +250,31 @@ class NfoImporterTest {
         assertTrue(outFile.episodeKnown)
         assertTrue(out.nfoImported)
     }
+
+    @Test
+    fun `手动锁定的海报和背景图不被 NFO 覆盖`() {
+        val f = file("电影/流浪地球/流浪地球.mkv")
+        val locked = entry(MediaKind.MOVIE, listOf(f)).copy(
+            posterUrl = "https://img/manual-poster.jpg",
+            posterLocked = true,
+            backdropUrl = null,
+            backdropLocked = false,
+        )
+        val nfo = """
+            <movie>
+              <title>NFO 片名</title>
+              <poster>https://img/nfo-poster.jpg</poster>
+              <fanart><thumb>https://img/nfo-bg.jpg</thumb></fanart>
+            </movie>
+        """.trimIndent()
+        val out = NfoImporter.apply(
+            listOf(locked),
+            mapOf("s1|media|电影/流浪地球/movie.nfo" to nfo),
+            now = 5L,
+        ).single()
+        assertEquals("https://img/manual-poster.jpg", out.posterUrl)
+        assertTrue(out.posterLocked)
+        // 背景图未锁定：NFO 可以补上
+        assertEquals("https://img/nfo-bg.jpg", out.backdropUrl)
+    }
 }

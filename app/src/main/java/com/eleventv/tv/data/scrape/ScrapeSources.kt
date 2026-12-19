@@ -4,6 +4,8 @@ import android.util.Base64
 import android.util.Log
 import com.eleventv.tv.BuildConfig
 import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.ArtworkImages
+import com.eleventv.tv.data.model.ArtworkKind
 import com.eleventv.tv.data.model.scrapeInChinese
 import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.TextId
@@ -95,7 +97,7 @@ data class ScrapeHit(
     val popularity: Double = 0.0,
 )
 
-private const val IMAGE_BASE = "https://image.tmdb.org/t/p"
+internal const val IMAGE_BASE = "https://image.tmdb.org/t/p"
 
 /**
  * TMDB（主源）。
@@ -635,6 +637,22 @@ object TmdbSource {
         }
 
         return DetailOutcome(result, null)
+    }
+
+    /**
+     * 拉取条目的候选海报 / 背景图列表（2.4.1 手动换图）。
+     *
+     * TMDB `/movie/{id}/images` 或 `/tv/{id}/images`：海报取 w500、背景图取 w1280；
+     * 语言优先（中文刮削排中文图在前，其次无文字，再英文，其它语种靠后），同级按评分/票数。
+     * 请求失败或没有凭证时返回 null（调用方据此给出可重试提示）。
+     */
+    suspend fun images(tmdbId: Int, isMovie: Boolean, settings: AppSettings): ArtworkImages? {
+        val path = if (isMovie) "/movie/$tmdbId/images" else "/tv/$tmdbId/images"
+        val json = tmdbGet(path, settings = settings) ?: return null
+        return ArtworkImages(
+            posters = parseArtworkImages(json, ArtworkKind.POSTER, settings.scrapeLanguage),
+            backdrops = parseArtworkImages(json, ArtworkKind.BACKDROP, settings.scrapeLanguage),
+        )
     }
 
     private suspend fun fetchSeason(

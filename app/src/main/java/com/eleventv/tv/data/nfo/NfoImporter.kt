@@ -95,8 +95,9 @@ object NfoImporter {
         year = meta.year ?: entry.year,
         overview = meta.overview ?: entry.overview,
         rating = meta.rating ?: entry.rating,
-        posterUrl = meta.posterUrl ?: entry.posterUrl,
-        backdropUrl = meta.backdropUrl ?: entry.backdropUrl,
+        // 手动锁定过的图片不被 NFO 覆盖（2.4.1）：与自动刮削同一保护口径
+        posterUrl = if (entry.posterLocked) entry.posterUrl else meta.posterUrl ?: entry.posterUrl,
+        backdropUrl = if (entry.backdropLocked) entry.backdropUrl else meta.backdropUrl ?: entry.backdropUrl,
         genres = if (meta.genres.isNotEmpty()) meta.genres else entry.genres,
         cast = if (meta.cast.isNotEmpty()) meta.cast else entry.cast,
         runtimeMin = meta.runtimeMin ?: entry.runtimeMin,

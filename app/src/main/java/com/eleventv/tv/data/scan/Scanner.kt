@@ -1470,6 +1470,12 @@ private fun mergeOneGroup(groupKey: String, grp: List<LibraryEntry>): LibraryEnt
     }
     val cast = LinkedHashSet<com.eleventv.tv.data.model.CastMember>()
     for (e in grp) cast += e.cast
+    // 手动锁定的海报 / 背景图优先于组内其它条目（2.4.1）：与 matchLocked 同语义，
+    // 合并后不能被后来刮到的另一套图覆盖；没有锁定条目则沿用 updated 优先的旧规则。
+    val posterSource = grp.filter { it.posterLocked && !it.posterUrl.isNullOrBlank() }
+        .maxByOrNull { it.scrapedAt }
+    val backdropSource = grp.filter { it.backdropLocked && !it.backdropUrl.isNullOrBlank() }
+        .maxByOrNull { it.scrapedAt }
     return base.copy(
         id = stableIdForMerge("merged|$groupKey"),
         rawTitle = base.rawTitle,
@@ -1482,9 +1488,11 @@ private fun mergeOneGroup(groupKey: String, grp: List<LibraryEntry>): LibraryEnt
         addedAt = grp.minOf { it.addedAt },
         overview = updated.overview ?: base.overview,
         rating = updated.rating ?: base.rating,
-        // updated 已按「锁定优先、否则 scrapedAt 最新」选出，图片直接取它的
-        posterUrl = updated.posterUrl ?: base.posterUrl,
-        backdropUrl = updated.backdropUrl ?: base.backdropUrl,
+        // updated 已按「锁定优先、否则 scrapedAt 最新」选出；手动锁定过图片的优先级更高
+        posterUrl = posterSource?.posterUrl ?: updated.posterUrl ?: base.posterUrl,
+        backdropUrl = backdropSource?.backdropUrl ?: updated.backdropUrl ?: base.backdropUrl,
+        posterLocked = posterSource != null,
+        backdropLocked = backdropSource != null,
         genres = (updated.genres + base.genres).distinct(),
         tags = (updated.tags + base.tags).distinct(),
         // 同名但 character/profileUrl/personId 不同的演员（一条来自 NFO、一条来自 TMDB）

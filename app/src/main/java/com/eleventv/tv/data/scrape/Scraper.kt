@@ -2,6 +2,7 @@ package com.eleventv.tv.data.scrape
 
 import android.util.Log
 import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.ArtworkCandidates
 import com.eleventv.tv.data.model.scrapeInChinese
 import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.TextId
@@ -185,7 +186,14 @@ class Scraper(private val settings: AppSettings) {
             fromHit(hit)
         }
 
-        return applyResult(entry, result).copy(matchLocked = true, matchUnlocked = false)
+        // 改选到另一部作品：旧作品的手动海报/背景图不再适用，先清掉图片锁，
+        // 让新候选带来的海报/背景图写回（与解除匹配锁定时同一语义）。
+        val base = if (entry.posterLocked || entry.backdropLocked) {
+            entry.copy(posterLocked = false, backdropLocked = false)
+        } else {
+            entry
+        }
+        return applyResult(base, result).copy(matchLocked = true, matchUnlocked = false)
     }
 
     /**
@@ -217,6 +225,32 @@ class Scraper(private val settings: AppSettings) {
             }
         }
         return orderCandidates(merged, entry.tmdbId, limit)
+    }
+
+    /**
+     * 拉取当前条目的候选海报 / 背景图（2.4.1「更换图片」弹窗）。
+     *
+     * 仅查询 TMDB 图片接口，不改写任何条目、不保存图片文件；当前已选图片始终补到列表最前。
+     * 条目没有 TMDB id（未刮削 / 仅豆瓣匹配）时不发请求，只返回当前图片；
+     * 请求失败返回 [ArtworkCandidates.fetchFailed] = true，由弹窗提示重试。
+     */
+    suspend fun artworkCandidates(entry: LibraryEntry): ArtworkCandidates {
+        val base = ArtworkCandidates(
+            posterUrl = entry.posterUrl,
+            backdropUrl = entry.backdropUrl,
+            posterLocked = entry.posterLocked,
+            backdropLocked = entry.backdropLocked,
+            posters = withCurrentArtwork(entry.posterUrl, emptyList()),
+            backdrops = withCurrentArtwork(entry.backdropUrl, emptyList()),
+        )
+        val tmdbId = entry.tmdbId ?: return base
+        val fetched = runCatchingCancellable {
+            TmdbSource.images(tmdbId, isMovie = entry.kind == MediaKind.MOVIE, settings)
+        }.getOrNull() ?: return base.copy(fetchFailed = true)
+        return base.copy(
+            posters = withCurrentArtwork(entry.posterUrl, fetched.posters),
+            backdrops = withCurrentArtwork(entry.backdropUrl, fetched.backdrops),
+        )
     }
 
     /**
@@ -456,6 +490,7 @@ class Scraper(private val settings: AppSettings) {
         // 的根因就是旧的 `ifEmpty { entry.seasonOverviews }` 回填。搜索兜底/豆瓣降级
         // 没带本地化字段，仍沿用「只填空」，否则一次详情抖动就会把已有简介抹掉。
         val strict = r.fromDetail
+        val (posterUrl, backdropUrl) = mergeArtworkUrls(entry, r, settings.scrapePoster, settings.scrapeBackdrop)
         val files = entry.files.map { file ->
             if (!settings.scrapeEpisodeOverview) return@map file
             val scraped = r.episodes["${file.seasonNumber}-${file.episodeNumber}"]
@@ -480,8 +515,8 @@ class Scraper(private val settings: AppSettings) {
             year = r.year ?: entry.year,
             overview = mergeLocalizedText(entry.overview, r.overview, strict),
             rating = r.rating ?: entry.rating,
-            posterUrl = if (settings.scrapePoster) r.posterUrl ?: entry.posterUrl else entry.posterUrl,
-            backdropUrl = if (settings.scrapeBackdrop) r.backdropUrl ?: entry.backdropUrl else entry.backdropUrl,
+            posterUrl = posterUrl,
+            backdropUrl = backdropUrl,
             // 类型名/演员角色名/系列名都是 TMDB 按 language 返回的本地化文案：
             // 严格模式下本次没给就是空，别把旧语言的名字留下来混排。
             genres = if (strict) r.genres else r.genres.ifEmpty { entry.genres },
@@ -565,6 +600,31 @@ class Scraper(private val settings: AppSettings) {
  *
  * 空白串一律视为「没有」：TMDB 经常用 `""` 表示缺翻译，不能让它盖掉旧值或留在库里。
  */
+/**
+ * 刮削写回时海报 / 背景图的取值（2.4.1 纯函数）：
+ * - 手动锁定（[LibraryEntry.posterLocked] / [LibraryEntry.backdropLocked]）时保留当前值，
+ *   即使本次强制重刮拿到了新图片也不覆盖；
+ * - 未锁定仍按原有开关与「只填空」语义：新值优先，拿不到保留旧值。
+ */
+internal fun mergeArtworkUrls(
+    entry: LibraryEntry,
+    result: ScrapeResult,
+    scrapePoster: Boolean,
+    scrapeBackdrop: Boolean,
+): Pair<String?, String?> {
+    val poster = when {
+        entry.posterLocked -> entry.posterUrl
+        scrapePoster -> result.posterUrl ?: entry.posterUrl
+        else -> entry.posterUrl
+    }
+    val backdrop = when {
+        entry.backdropLocked -> entry.backdropUrl
+        scrapeBackdrop -> result.backdropUrl ?: entry.backdropUrl
+        else -> entry.backdropUrl
+    }
+    return poster to backdrop
+}
+
 internal fun mergeLocalizedText(previous: String?, fresh: String?, strict: Boolean): String? {
     val cleanFresh = fresh?.takeIf { it.isNotBlank() }
     return if (strict) cleanFresh else cleanFresh ?: previous

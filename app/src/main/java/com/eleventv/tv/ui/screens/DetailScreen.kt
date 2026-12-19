@@ -107,6 +107,8 @@ fun DetailScreen(
     onPlay: (LibraryEntry, MediaFile) -> Unit,
     /** 重新匹配：打开候选选择弹窗，手动挑正确的条目并锁定（错配纠正入口） */
     onRematch: () -> Unit = {},
+    /** 更换图片：打开候选海报/背景图弹窗，手动选择并锁定（2.4.1） */
+    onOpenArtwork: () -> Unit = {},
     onOpenGenre: (String) -> Unit,
     onOpenCast: (String) -> Unit,
     /**
@@ -275,6 +277,7 @@ fun DetailScreen(
                         resumeLabel = resumeLabel,
                         onPlay = { resumeFileOf(entry, record)?.let { onPlay(entry, it) } },
                         onRematch = onRematch,
+                        onOpenArtwork = onOpenArtwork,
                         onBack = onBack,
                         onOpenGenre = onOpenGenre,
                     )
@@ -668,6 +671,7 @@ private fun InfoColumn(
     resumeLabel: String,
     onPlay: () -> Unit,
     onRematch: () -> Unit,
+    onOpenArtwork: () -> Unit,
     onBack: () -> Unit,
     onOpenGenre: (String) -> Unit,
     /**
@@ -784,6 +788,20 @@ private fun InfoColumn(
                     )
                 }
             }
+            if (entry.posterLocked || entry.backdropLocked) {
+                // 手动选过海报/背景图并锁定：提示该图片不会被自动刮削或 NFO 覆盖（2.4.1）
+                Box(
+                    modifier = Modifier
+                        .background(C.Mint.copy(alpha = 0.16f), RoundedCornerShape(D.RadiusTag))
+                        .padding(horizontal = D.Sm, vertical = 2.dp),
+                ) {
+                    TvText(
+                        stringResource(R.string.detail_artwork_locked),
+                        style = T.Micro,
+                        color = C.Mint,
+                    )
+                }
+            }
         }
 
         // 类型标签：刮削时按数据源的类型生成（科幻 / 奇幻 / 爱情 …）。
@@ -852,6 +870,12 @@ private fun InfoColumn(
                 onClick = onRematch,
                 label = stringResource(R.string.detail_rematch),
                 icon = R.drawable.ic_refresh,
+                variant = TvButtonVariant.Ghost,
+            )
+            TvButton(
+                onClick = onOpenArtwork,
+                label = stringResource(R.string.detail_artwork),
+                icon = R.drawable.ic_image,
                 variant = TvButtonVariant.Ghost,
             )
             TvButton(

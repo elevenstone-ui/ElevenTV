@@ -25,6 +25,8 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import com.eleventv.tv.R
 import com.eleventv.tv.data.iptv.LiveChannel
+import com.eleventv.tv.data.model.ArtworkCandidates
+import com.eleventv.tv.data.model.ArtworkKind
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.MediaKind
@@ -37,6 +39,7 @@ import com.eleventv.tv.data.scrape.ScrapeHit
 import com.eleventv.tv.ui.components.ConfirmDialog
 import com.eleventv.tv.ui.components.KeyHintBar
 import com.eleventv.tv.ui.components.NavItem
+import com.eleventv.tv.ui.components.ArtworkDialog
 import com.eleventv.tv.ui.components.RematchDialog
 import com.eleventv.tv.ui.components.TvNavBar
 import com.eleventv.tv.ui.design.C
@@ -253,6 +256,60 @@ fun AppRoot(
      */
     var rematchJob by remember { mutableStateOf<Job?>(null) }
     var rematchSeq by remember { mutableStateOf(0) }
+
+    /**
+     * 更换图片（2.4.1）弹窗状态。
+     *
+     * 与重新匹配同款代际号 + 可取消 Job：关闭/重试时旧候选响应晚到必须丢弃，
+     * 否则会把上一份列表写进当前条目的弹窗（用户点选后锁错图片）。
+     */
+    var artworkFor by remember { mutableStateOf<String?>(null) }
+    var artworkCandidates by remember { mutableStateOf<ArtworkCandidates?>(null) }
+    var artworkLoading by remember { mutableStateOf(false) }
+    var artworkJob by remember { mutableStateOf<Job?>(null) }
+    var artworkSeq by remember { mutableStateOf(0) }
+
+    fun startArtworkFetch(entryId: String) {
+        artworkJob?.cancel()
+        val seq = ++artworkSeq
+        artworkLoading = true
+        artworkJob = scope.launch {
+            val loaded = try {
+                repo.artworkCandidates(entryId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 网络/解析异常按拉取失败处理，由弹窗给出重试入口
+                ArtworkCandidates(fetchFailed = true)
+            }
+            if (seq != artworkSeq || artworkFor != entryId) return@launch
+            artworkCandidates = loaded
+            artworkLoading = false
+            if (repo.entry(entryId) == null) artworkFor = null
+        }
+    }
+
+    fun openArtwork(entryId: String) {
+        artworkFor = entryId
+        artworkCandidates = null
+        startArtworkFetch(entryId)
+    }
+
+    fun closeArtwork() {
+        artworkSeq++
+        artworkJob?.cancel()
+        artworkJob = null
+        artworkFor = null
+        artworkCandidates = null
+        artworkLoading = false
+    }
+
+    fun chooseArtwork(entryId: String, kind: ArtworkKind, url: String?) {
+        scope.launch {
+            repo.chooseArtwork(entryId, kind, url)
+            closeArtwork()
+        }
+    }
 
     fun startRematchFetch(entryId: String, fetch: suspend () -> List<ScrapeHit>) {
         rematchJob?.cancel()
@@ -664,6 +721,7 @@ fun AppRoot(
                             onBack = { stack = stack.dropLast(1) },
                             onPlay = { entry, file -> onPlayFile(entry, file) },
                             onRematch = { openRematch(current.entryId) },
+                            onOpenArtwork = { openArtwork(current.entryId) },
                             onOpenGenre = { genre ->
                                 val source = repo.entry(current.entryId)
                                 collectionGroupMovies = source?.kind == MediaKind.MOVIE
@@ -861,6 +919,20 @@ fun AppRoot(
                     onSearchKeyword = { kw -> searchRematch(rematchTarget.entryId, kw) },
                     onRefresh = { openRematch(rematchTarget.entryId) },
                     onUnlock = { unlockRematch(rematchTarget.entryId) },
+                )
+            }
+        }
+
+        artworkFor?.let { artworkEntryId ->
+            val artworkEntry = repo.entry(artworkEntryId)
+            if (artworkEntry != null) {
+                ArtworkDialog(
+                    entry = artworkEntry,
+                    candidates = artworkCandidates,
+                    loading = artworkLoading,
+                    onChoose = { kind, url -> chooseArtwork(artworkEntryId, kind, url) },
+                    onRetry = { startArtworkFetch(artworkEntryId) },
+                    onDismiss = { closeArtwork() },
                 )
             }
         }

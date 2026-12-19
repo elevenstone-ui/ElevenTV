@@ -1001,4 +1001,20 @@
     <string name="player_failure_outcome_decoder">Decoder fallback</string>
     <string name="player_failure_outcome_failed">Not recovered</string>
     <string name="storage_health_counts_fmt">%1$d ok · %2$d failed</string>
+    <string name="detail_artwork">Change art</string>
+    <string name="detail_artwork_locked">Art locked</string>
+    <string name="artwork_title_fmt">Change art for %1$s</string>
+    <string name="artwork_tab_poster_fmt">Posters (%1$d)</string>
+    <string name="artwork_tab_backdrop_fmt">Backdrops (%1$d)</string>
+    <string name="artwork_loading">Loading artwork options…</string>
+    <string name="artwork_failed">Could not load artwork options. Check network, image proxy or scrape credentials, then retry.</string>
+    <string name="artwork_retry">Retry</string>
+    <string name="artwork_no_candidates">No more artwork options yet. Scrape or rematch the title first, then try again.</string>
+    <string name="artwork_locked_hint">Current art is manually locked; auto scraping and NFO import will not overwrite it. Pick an option to replace and keep it locked.</string>
+    <string name="artwork_unlocked_hint">Current art follows automatic scraping. Pick an option to apply and lock it.</string>
+    <string name="artwork_unlock_poster">Unlock poster</string>
+    <string name="artwork_unlock_backdrop">Unlock backdrop</string>
+    <string name="artwork_current">Current</string>
+    <string name="artwork_choose_hint">Applies immediately; only that image is skipped by automatic scraping.</string>
+    <string name="artwork_close">Close</string>
 </resources>

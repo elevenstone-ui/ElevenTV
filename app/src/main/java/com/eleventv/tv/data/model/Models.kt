@@ -556,6 +556,21 @@ data class LibraryEntry(
      */
     val matchUnlocked: Boolean = false,
     /**
+     * 手动选定并锁定的海报（2.4.1）。
+     *
+     * 用户在详情页「更换图片」里挑了某张海报后置 true：后续自动刮削（含强制重刮）、
+     * NFO 导入、扫描继承/合并都保留 [posterUrl]，不再覆盖。背景图同理见 [backdropLocked]。
+     * 想恢复自动：详情页「更换图片」里点「解除海报锁定」（只清锁，保留当前图片）；
+     * 重新匹配到另一部作品或「解除匹配锁定」时，图片锁一并清掉——换了作品，旧图不再适用。
+     * 带默认值 false：老库反序列化自动补 false，行为不变。
+     */
+    val posterLocked: Boolean = false,
+    /**
+     * 手动选定并锁定的背景图（2.4.1），语义同 [posterLocked]。
+     * 带默认值 false：老库反序列化自动补 false，行为不变。
+     */
+    val backdropLocked: Boolean = false,
+    /**
      * 该条目的元数据来自扫描时读取的本地 NFO（movie.nfo / tvshow.nfo / 单集 NFO）。
      *
      * 有 NFO 的条目在扫描时就被填好并标记为已刮削，自动刮削会跳过它，
