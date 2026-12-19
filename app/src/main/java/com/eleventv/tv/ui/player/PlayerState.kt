@@ -1893,11 +1893,29 @@ class PlayerState(
         if (recoverable && !autoRetried && !released && !davTlsFailure) {
             autoRetried = true
             val generation = playGeneration
+            // 2.3.7（审查 P1-4 / 2.2.37 P1-5）：进入自动重试前先清掉「缓冲超时」错误态。
+            // 以前这里不动 error，而延迟回调要求 `error == null`，导致缓冲超时留下错误页后
+            // 播放器真报可恢复 IO 错误时重试永不执行，用户停在旧超时提示上。清 error /
+            // errorFromStall 并把 isBuffering 置 true，与 retry() 的前置状态一致——
+            // 这 1 秒里界面显示缓冲转圈，而不是错误页。
+            error = null
+            errorFromStall = false
+            isBuffering = true
             Log.w(TAG, "取流失败，1 秒后自动重试一次：${e.message}")
             handler.postDelayed({
                 // 静置期内用户可能已换集或切了解码器（start 会让 generation 递增），
                 // 此时不能再拿新的 file / position 去 retry，否则打断用户刚发起的操作。
-                if (!released && error == null && generation == playGeneration) retry()
+                // 判定收在纯函数 [shouldRunAutoRetry] 里：errorFromStall 时仍执行重试
+                // （延迟期内若又出现缓冲超时提示，不能把这次恢复机会吞掉）。
+                if (shouldRunAutoRetry(
+                        released = released,
+                        errorIsNull = error == null,
+                        errorFromStall = errorFromStall,
+                        generationMatches = generation == playGeneration,
+                    )
+                ) {
+                    retry()
+                }
             }, AUTO_RETRY_DELAY_MS)
             return
         }
@@ -2066,3 +2084,21 @@ fun subtitleToneOf(rangeLabel: String?, trackWide: Boolean): SubtitleTone = when
     trackWide || rangeLabel != null -> SubtitleTone.HDR
     else -> SubtitleTone.SDR
 }
+
+/**
+ * 取流失败后延迟自动重试的回调判定（2.3.7 / 审查 P1-4）。
+ *
+ * 单独抽成纯函数是为了用 JVM 单测钉住这个曾经的真实缺陷：
+ * - [released]：播放器已释放（退出）→ 不重试；
+ * - [generationMatches]：静置期内用户换集/切解码器/手动重试（`playGeneration` 已递增）
+ *   → 不能拿新 file/position 去 retry，否则打断用户刚发起的操作；
+ * - 错误条件：`error == null`（正常缓冲）**或** [errorFromStall]（缓冲超时推断出来的
+ *   提示，可自动恢复）都允许重试。修复前只认 `error == null`，而 `onPlayerError`
+ *   进入重试分支时又没有清掉超时错误，导致自动重试被静默吞掉。
+ */
+internal fun shouldRunAutoRetry(
+    released: Boolean,
+    errorIsNull: Boolean,
+    errorFromStall: Boolean,
+    generationMatches: Boolean,
+): Boolean = !released && (errorIsNull || errorFromStall) && generationMatches
