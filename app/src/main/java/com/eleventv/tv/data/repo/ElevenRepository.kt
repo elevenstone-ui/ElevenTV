@@ -40,6 +40,12 @@ interface ElevenRepository {
     val scrapeJob: StateFlow<JobState>
 
     /**
+     * 媒体库存储是否异常（2.3.8 / 审查 P2-5）：SQLite 打不开或持续写入失败已降级到
+     * 旧 JSON 存储时为 true，设置页「媒体库状态」据此提示用户。
+     */
+    val libraryStorageFault: StateFlow<Boolean>
+
+    /**
      * 上一轮刮削里每条失败的「人话原因」（entryId → 原因），成功条目不在表里。
      * 只存在内存、不落盘：给设置页「未命中清单」逐条显示，避免只报一个 top 原因
      * 时把 429、详情失败、搜不到混在一起看不出分布。

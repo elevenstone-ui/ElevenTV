@@ -136,6 +136,7 @@ fun AppRoot(
     val scanJob by repo.scanJob.collectAsState()
     val scrapeJob by repo.scrapeJob.collectAsState()
     val scrapeFailures by repo.scrapeFailures.collectAsState()
+    val libraryStorageFault by repo.libraryStorageFault.collectAsState()
 
     val scope = rememberCoroutineScope()
     var stack by remember { mutableStateOf<List<Screen>>(emptyList()) }
@@ -747,6 +748,7 @@ fun AppRoot(
                         settings = settings,
                         scanJob = scanJob,
                         scrapeJob = scrapeJob,
+                        libraryStorageFault = libraryStorageFault,
                         entryCount = library.entries.size,
                         scrapedCount = library.entries.count { it.scraped },
                         unmatched = library.entries.filterNot { it.scraped }

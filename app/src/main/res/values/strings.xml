@@ -170,6 +170,9 @@
     <string name="settings_library_entries">已识别条目</string>
     <string name="settings_library_entries_value_fmt">%1$d 部</string>
     <string name="settings_library_scraped">已刮削</string>
+    <string name="settings_library_storage">存储方式</string>
+    <string name="settings_library_storage_sqlite">SQLite（增量模式）</string>
+    <string name="settings_library_storage_fallback">兼容模式（数据库异常，已降级）</string>
     <string name="settings_job_scan">扫描</string>
     <string name="settings_job_scrape">刮削</string>
     <string name="settings_job_files_fmt">%1$d 个文件</string>

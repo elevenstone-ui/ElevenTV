@@ -15,6 +15,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CancellationException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
@@ -710,6 +711,8 @@ internal class PipelinedRpcConnection(
     private val socket: Socket,
     private val readTimeoutMs: Int,
     private val maxInFlight: Int,
+    /** 在途名额排队等待上限（2.3.8 / 审查 P2-4）；实际等待取 min(readTimeoutMs, queueTimeoutMs) */
+    private val queueTimeoutMs: Int = QUEUE_TIMEOUT_MS,
 ) : RpcTransport {
 
     private val input = BufferedInputStream(socket.getInputStream())
@@ -753,11 +756,20 @@ internal class PipelinedRpcConnection(
     ): XdrReader {
         if (closed.get() || broken.get()) throw closedError()
 
-        // 在途上限：拿不到名额的调用在此排队（可中断），不占 socket 资源
-        if (!inFlight.tryAcquire(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)) {
+        // 在途上限：拿不到名额的调用在此排队（可中断），不占 socket 资源。
+        // 2.3.8（审查 P2-4）：排队超时单独限制在 queueTimeoutMs（≤5s），不能在名额上白等
+        // 完整 readTimeout（30s）——名额里只要有一路慢 READ，其它扫描调用会成串干等。
+        val queueWaitMs = minOf(readTimeoutMs, queueTimeoutMs).coerceAtLeast(1)
+        val acquired = try {
+            inFlight.tryAcquire(queueWaitMs.toLong(), TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw CancellationException("$opLabel interrupted while waiting for an in-flight slot")
+        }
+        if (!acquired) {
             throw NfsException(
-                "$opLabel no in-flight slot after ${readTimeoutMs}ms",
-                text = text(TextId.NFS_TIMEOUT, readTimeoutMs, opLabel),
+                "$opLabel no in-flight slot after ${queueWaitMs}ms",
+                text = text(TextId.NFS_TIMEOUT, queueWaitMs, opLabel),
             )
         }
 
@@ -769,15 +781,30 @@ internal class PipelinedRpcConnection(
             pending[id] = PendingCall(future, prog, vers, proc, opLabel)
 
             val message = RpcConnection.buildCallMessage(id, prog, vers, proc, authBody, args)
-            synchronized(writeLock) {
-                if (closed.get() || broken.get()) throw closedError()
-                val header = (0x8000_0000.toInt()) or message.size
-                output.write((header ushr 24) and 0xFF)
-                output.write((header ushr 16) and 0xFF)
-                output.write((header ushr 8) and 0xFF)
-                output.write(header and 0xFF)
-                output.write(message)
-                output.flush()
+            try {
+                synchronized(writeLock) {
+                    if (closed.get() || broken.get()) throw closedError()
+                    val header = (0x8000_0000.toInt()) or message.size
+                    output.write((header ushr 24) and 0xFF)
+                    output.write((header ushr 16) and 0xFF)
+                    output.write((header ushr 8) and 0xFF)
+                    output.write(header and 0xFF)
+                    output.write(message)
+                    output.flush()
+                }
+            } catch (e: NfsException) {
+                throw e
+            } catch (e: IOException) {
+                // 2.3.8（审查 P2-4）：写路径失败（close 并发关 socket / 对端 RST）时协议流可能
+                // 只写了半条 record，连接不可复用——判死唤醒其他等待者，并统一包装成带用户
+                // 文案的 NfsException，避免裸 IOException 绕过上层的重试/降级判断。
+                val err = NfsException(
+                    "$opLabel write failed: ${e.message ?: e.javaClass.simpleName}",
+                    e,
+                    text = text(TextId.NFS_IO_FAILED, opLabel, e.message ?: e.javaClass.simpleName),
+                )
+                breakAndFailAll(err)
+                throw err
             }
 
             val reply = try {
@@ -799,9 +826,11 @@ internal class PipelinedRpcConnection(
                     text = text(TextId.NFS_IO_FAILED, opLabel, cause?.message ?: e.javaClass.simpleName),
                 )
             } catch (e: InterruptedException) {
+                // 2.3.8（审查 P2-4）：取消/中断不是「连接关闭」——恢复中断标志并抛
+                // CancellationException，让上层区分取消与故障；连接仍可用，只作废本请求。
                 Thread.currentThread().interrupt()
                 pending.remove(id)
-                throw closedError()
+                throw CancellationException("$opLabel interrupted while waiting for reply")
             }
 
             if (reply.size > maxReplyBytes) {
@@ -938,7 +967,14 @@ internal class PipelinedRpcConnection(
     private fun closedError() = NfsException("NFS connection closed", text = text(TextId.NFS_CLOSED))
 
     companion object {
-        const val DEFAULT_MAX_IN_FLIGHT = 2
+        /**
+         * 默认在途上限（2.3.8 / 审查 P2-4）：2 → 4。
+         * 扫描并发通常是 4 路，2 路在途会让 GETATTR/LOOKUP 在信号量上排队；放宽到 4 才吃得下。
+         */
+        const val DEFAULT_MAX_IN_FLIGHT = 4
+
+        /** 在途名额排队等待上限（2.3.8 / 审查 P2-4）：与 30s 读超时解耦的独立短超时 */
+        const val QUEUE_TIMEOUT_MS = 5_000
 
         fun open(
             host: String,
@@ -947,13 +983,14 @@ internal class PipelinedRpcConnection(
             readTimeoutMs: Int,
             label: String,
             maxInFlight: Int = DEFAULT_MAX_IN_FLIGHT,
+            queueTimeoutMs: Int = QUEUE_TIMEOUT_MS,
         ): PipelinedRpcConnection {
             val socket = Socket()
             try {
                 socket.tcpNoDelay = true
                 socket.soTimeout = readTimeoutMs
                 socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
-                return PipelinedRpcConnection(socket, readTimeoutMs, maxInFlight)
+                return PipelinedRpcConnection(socket, readTimeoutMs, maxInFlight, queueTimeoutMs)
             } catch (e: Exception) {
                 runCatching { socket.close() }
                 throw NfsException(

@@ -47,6 +47,7 @@ fun LibrarySettings(
     settings: AppSettings,
     scanJob: JobState,
     scrapeJob: JobState,
+    libraryStorageFault: Boolean,
     entryCount: Int,
     scrapedCount: Int,
     unmatched: List<String>,
@@ -101,6 +102,16 @@ fun LibrarySettings(
                 InfoRow(
                     label = stringResource(R.string.settings_library_scraped),
                     value = "$scrapedCount / $entryCount",
+                )
+                InfoRow(
+                    label = stringResource(R.string.settings_library_storage),
+                    value = stringResource(
+                        if (libraryStorageFault) {
+                            R.string.settings_library_storage_fallback
+                        } else {
+                            R.string.settings_library_storage_sqlite
+                        },
+                    ),
                 )
 
                 VSpace(D.Md)

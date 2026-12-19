@@ -165,6 +165,9 @@
     <string name="settings_library_entries">已辨識項目</string>
     <string name="settings_library_entries_value_fmt">%1$d 部</string>
     <string name="settings_library_scraped">已刮削</string>
+    <string name="settings_library_storage">儲存方式</string>
+    <string name="settings_library_storage_sqlite">SQLite（增量模式）</string>
+    <string name="settings_library_storage_fallback">相容模式（資料庫異常，已降級）</string>
     <string name="settings_job_scan">掃描</string>
     <string name="settings_job_scrape">刮削</string>
     <string name="settings_job_files_fmt">%1$d 個檔案</string>

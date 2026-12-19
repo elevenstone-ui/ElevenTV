@@ -25,6 +25,120 @@ private const val KEY_LIB_UPSERT = "library.rows.upserted"
 private const val KEY_LIB_DELETE = "library.rows.deleted"
 private const val KEY_LIB_REWRITE = "library.rewrite"
 
+/** PerfStats 键：ord 真正被改写的行数（2.3.8 / 审查 P2-3） */
+private const val KEY_LIB_REORDERED = "library.rows.reordered"
+
+/** PerfStats 键：library.db 写入失败次数与降级旧 JSON 次数（2.3.8 / 审查 P2-5） */
+private const val KEY_LIB_WRITE_FAIL = "library.write.failures"
+private const val KEY_LIB_FALLBACK = "library.write.fallback"
+
+/** 连续写入失败多少次后判定持久化异常（2.3.8 / 审查 P2-5）：先重开连接再试，仍失败降级旧 JSON */
+private const val MAX_CONSECUTIVE_WRITE_FAILURES = 3
+
+/** ord 调整计划（2.3.8 / 审查 P2-3）：[updates] 只含真正需要改 ord 的旧行，[inserts] 为新行及其 ord。 */
+internal data class OrdPlan(
+    val inserts: List<Pair<String, Long>>,
+    val updates: List<Pair<String, Long>>,
+)
+
+/**
+ * 计算最小 ord 调整方案（2.3.8 / 审查 P2-3）。
+ *
+ * [existing] 是库中现有行 id → 当前 ord（不在表里的 id 视为本次新增）；[order] 是期望的
+ * 新顺序（按入库时间倒序，新片常常插到最前，老片整体后移）。
+ *
+ * 策略：
+ * 1. 现有行在 [order] 中的相对顺序若仍按旧 ord 递增 → 保留它们的 ord 不动，新行插入到
+ *    相邻旧行之间的空隙（前插用更小的负数，追加用更大的数）；只有空隙不够才退回重编号；
+ * 2. 否则（相对顺序被打乱，如删除服务器/大规模合并）→ 按 [order] 下标重编号，只更新
+ *    真正变了的行。
+ *
+ * 这样「新增一部片 + 老库」的常见场景是 **0 条 ord UPDATE**（新行直接拿到正确 ord），
+ * 而不是像以前那样每加一部片就对全表 N 行各发一条 UPDATE。
+ */
+internal fun planOrdAssignment(existing: Map<String, Long>, order: List<String>): OrdPlan {
+    val inserts = ArrayList<Pair<String, Long>>()
+    val updates = ArrayList<Pair<String, Long>>()
+    if (order.isEmpty()) return OrdPlan(inserts, updates)
+
+    val existingInOrder = order.filter { it in existing }
+    var monotonic = true
+    var prevOrd = Long.MIN_VALUE
+    for (id in existingInOrder) {
+        val o = existing.getValue(id)
+        if (prevOrd != Long.MIN_VALUE && o <= prevOrd) {
+            monotonic = false
+            break
+        }
+        prevOrd = o
+    }
+
+    if (monotonic) {
+        val newOrds = HashMap<String, Long>()
+        var feasible = true
+        var i = 0
+        val n = order.size
+
+        // 1) 开头连续新行（前插）：放到第一个旧行 ord 之前
+        while (i < n && order[i] !in existing) i++
+        if (i > 0) {
+            if (i < n) {
+                val firstOldOrd = existing.getValue(order[i])
+                var ord = firstOldOrd - i
+                for (j in 0 until i) newOrds[order[j]] = ord++
+            } else {
+                // 全是新行：直接 0..n-1
+                for (j in 0 until n) newOrds[order[j]] = j.toLong()
+                i = n
+            }
+        }
+
+        // 2) 扫描剩余项：旧行锚点之间（或尾部）为新行分配 ord
+        var anchorOrd: Long? = null
+        while (i < n) {
+            val id = order[i]
+            if (id in existing) {
+                anchorOrd = existing.getValue(id)
+                i++
+                continue
+            }
+            var j = i
+            while (j < n && order[j] !in existing) j++
+            val count = (j - i).toLong()
+            val prev = anchorOrd
+            if (prev == null) {
+                feasible = false
+                break
+            }
+            val next = if (j < n) existing.getValue(order[j]) else null
+            // 需要 count 个严格位于 (prev, next) 或 (prev, +∞) 的整数
+            if (next != null && next - prev <= count) {
+                feasible = false
+                break
+            }
+            var ord = prev + 1
+            for (k in i until j) newOrds[order[k]] = ord++
+            anchorOrd = newOrds[order[j - 1]]
+            i = j
+        }
+        if (feasible) {
+            for (id in order) if (id !in existing) inserts += id to newOrds.getValue(id)
+            return OrdPlan(inserts, updates)
+        }
+    }
+
+    // 兜底：按新顺序下标重编号
+    order.forEachIndexed { idx, id ->
+        val target = idx.toLong()
+        if (id in existing) {
+            if (existing.getValue(id) != target) updates += id to target
+        } else {
+            inserts += id to target
+        }
+    }
+    return OrdPlan(inserts, updates)
+}
+
 /**
  * 媒体库的底层持久化抽象（2.3.0 / L1）。
  *
@@ -130,21 +244,46 @@ internal class SqliteLibraryPersistence(file: File) : LibraryPersistence {
         db.beginTransaction()
         try {
             for (id in deletes) db.delete("entries", "id=?", arrayOf(id))
+            val newRows = ArrayList<Pair<String, String>>()
             for ((id, data) in upserts) {
                 val values = ContentValues().apply { put("data", data) }
                 val updated = db.update("entries", values, "id=?", arrayOf(id))
-                if (updated == 0) {
-                    // 新行先放到末尾；若顺序变化由下面统一重排
+                if (updated == 0) newRows += id to data
+            }
+            if (order == null) {
+                // 顺序不变：新行按 MAX(ord)+1 追加到末尾（与旧实现一致）
+                for ((id, data) in newRows) {
                     db.execSQL(
                         "INSERT INTO entries(id, ord, data) " +
                             "VALUES(?, (SELECT COALESCE(MAX(ord), -1) + 1 FROM entries), ?)",
                         arrayOf<Any?>(id, data),
                     )
                 }
-            }
-            if (order != null) {
-                order.forEachIndexed { idx, id ->
-                    db.execSQL("UPDATE entries SET ord=? WHERE id=?", arrayOf<Any?>(idx, id))
+            } else {
+                // 2.3.8（审查 P2-3）：读当前 ord 算最小调整方案——只改真正移动的旧行、
+                // 新行直接拿到目标 ord；「新增前置/追加」场景 0 条 ord UPDATE。
+                val existingOrd = HashMap<String, Long>()
+                db.rawQuery("SELECT id, ord FROM entries", null).use { c ->
+                    while (c.moveToNext()) existingOrd[c.getString(0)] = c.getLong(1)
+                }
+                val plan = planOrdAssignment(existingOrd, order)
+                for ((id, ord) in plan.updates) {
+                    db.execSQL("UPDATE entries SET ord=? WHERE id=?", arrayOf<Any?>(ord, id))
+                }
+                if (plan.updates.isNotEmpty()) {
+                    PerfStats.add(KEY_LIB_REORDERED, plan.updates.size.toLong())
+                }
+                val dataById = if (newRows.size <= 1) {
+                    newRows.associate { it.first to it.second }
+                } else {
+                    newRows.toMap()
+                }
+                for ((id, ord) in plan.inserts) {
+                    val data = dataById[id] ?: continue
+                    db.execSQL(
+                        "INSERT INTO entries(id, ord, data) VALUES(?, ?, ?)",
+                        arrayOf<Any?>(id, ord, data),
+                    )
                 }
             }
             db.setTransactionSuccessful()
@@ -321,6 +460,12 @@ class LibraryStore internal constructor(
     private var lastPersisted: Map<String, LibraryEntry>? = null
     private var lastOrder: List<String> = emptyList()
 
+    /** 2.3.8（审查 P2-5）：SQLite 连续写入失败计数 */
+    private var consecutiveWriteFailures = 0
+
+    /** 2.3.8（审查 P2-5）：是否处于「存储异常/已降级」状态，供设置页库状态展示 */
+    private var storageFault = false
+
     /** 读出全部媒体库条目。首次会触发迁移；数据库不可用时自动回退旧 JSON。 */
     fun readAll(): List<LibraryEntry> = synchronized(lock) { loadLocked() }
 
@@ -328,18 +473,24 @@ class LibraryStore internal constructor(
      * 落盘整份媒体库。
      *
      * 有 SQLite 时只写 diff；回退模式与旧实现一致（整个 `library.json`）。
-     * 失败返回 false 且不推进 [lastPersisted]，调用方下次保存会把差异补上。
+     * 单次失败返回 false 且不推进 [lastPersisted]，调用方下次保存会把差异补上；
+     * 连续失败达到阈值（2.3.8 / 审查 P2-5）先重开连接重试一次，仍失败则降级到
+     * `library.json` 并置 [isStorageFault]，避免内存与磁盘静默分叉到重启才发现丢数据。
      */
     fun writeAll(entries: List<LibraryEntry>): Boolean = synchronized(lock) {
+        writeAllLocked(entries, allowReopen = true)
+    }
+
+    private fun writeAllLocked(entries: List<LibraryEntry>, allowReopen: Boolean): Boolean {
         val p = ensurePersistenceLocked()
         if (p == null || legacyMode) {
-            return@synchronized legacyStore.write(entriesSerializer, entries)
+            return legacyStore.write(entriesSerializer, entries)
         }
         if (lastPersisted == null) {
             // 还没读过：先加载（可能触发迁移），diff 基线必须是磁盘上的真实内容
             loadLocked()
             if (legacyMode || persistence == null) {
-                return@synchronized legacyStore.write(entriesSerializer, entries)
+                return legacyStore.write(entriesSerializer, entries)
             }
         }
         val old = lastPersisted ?: emptyMap()
@@ -355,7 +506,7 @@ class LibraryStore internal constructor(
         }
         val deletes = old.keys.filter { it !in newById }
         val orderChanged = newOrder != oldOrder
-        if (upserts.isEmpty() && deletes.isEmpty() && !orderChanged) return@synchronized true
+        if (upserts.isEmpty() && deletes.isEmpty() && !orderChanged) return true
 
         val startedNs = System.nanoTime()
         val fullRewrite = old.isEmpty()
@@ -381,9 +532,26 @@ class LibraryStore internal constructor(
         }
         val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
         if (!ok) {
-            warn("library.db 写入失败（upserts=${upserts.size} deletes=${deletes.size}），下次保存重试")
-            return@synchronized false
+            consecutiveWriteFailures++
+            PerfStats.add(KEY_LIB_WRITE_FAIL, 1L)
+            warn(
+                "library.db 写入失败（第 $consecutiveWriteFailures 次，upserts=${upserts.size} " +
+                    "deletes=${deletes.size}）",
+            )
+            if (consecutiveWriteFailures >= MAX_CONSECUTIVE_WRITE_FAILURES) {
+                // 持续失败：先关闭重开连接再试一次（自愈瞬时锁/句柄问题）
+                if (allowReopen && reopenPersistenceLocked()) {
+                    loadLocked()
+                    if (!legacyMode && persistence != null) {
+                        return writeAllLocked(entries, allowReopen = false)
+                    }
+                }
+                // 重开仍失败 / 再次写失败：降级旧 JSON 存储，数据继续可写（下次启动重新迁移回 SQLite）
+                return fallbackToLegacyLocked(entries)
+            }
+            return false
         }
+        consecutiveWriteFailures = 0
         lastPersisted = LinkedHashMap(newById)
         lastOrder = newOrder
         PerfStats.recordWrite(bytes, elapsedMs)
@@ -393,7 +561,30 @@ class LibraryStore internal constructor(
             if (upserts.isNotEmpty()) PerfStats.add(KEY_LIB_UPSERT, upserts.size.toLong())
             if (deletes.isNotEmpty()) PerfStats.add(KEY_LIB_DELETE, deletes.size.toLong())
         }
-        true
+        return true
+    }
+
+    /** 2.3.8（审查 P2-5）：关闭并重开持久化连接；返回是否拿到可用的 SQLite 连接。 */
+    private fun reopenPersistenceLocked(): Boolean {
+        runCatching { persistence?.close() }
+        persistence = null
+        opened = false
+        legacyMode = false
+        lastPersisted = null
+        lastOrder = emptyList()
+        val p = ensurePersistenceLocked()
+        return p != null && !legacyMode
+    }
+
+    /** 2.3.8（审查 P2-5）：持续写失败 → 切换旧 JSON 存储并落盘本次数据，记录存储异常状态。 */
+    private fun fallbackToLegacyLocked(entries: List<LibraryEntry>): Boolean {
+        switchToLegacyLocked()
+        if (!storageFault) {
+            storageFault = true
+            PerfStats.add(KEY_LIB_FALLBACK, 1L)
+            warn("library.db 持续写入失败，已降级到 library.json 存储（下次启动会重新迁移回 SQLite）")
+        }
+        return legacyStore.write(entriesSerializer, entries)
     }
 
     /**
@@ -441,10 +632,15 @@ class LibraryStore internal constructor(
         legacyMode = false
         lastPersisted = null
         lastOrder = emptyList()
+        consecutiveWriteFailures = 0
+        storageFault = false
     }
 
     /** 当前是否运行在旧的 JSON 回退模式（单测/诊断用） */
     internal fun isLegacyMode(): Boolean = synchronized(lock) { legacyMode }
+
+    /** 是否发生了存储异常（数据库打不开或持续写入失败已降级），供设置页「媒体库状态」展示 */
+    fun isStorageFault(): Boolean = synchronized(lock) { storageFault }
 
     // ---------------- 内部：加载 / 迁移 ----------------
 
@@ -503,6 +699,7 @@ class LibraryStore internal constructor(
         persistence = p
         if (p == null) {
             legacyMode = true
+            storageFault = true
             warn("SQLite 不可用，回退到 library.json 存储")
         } else {
             legacyMode = false

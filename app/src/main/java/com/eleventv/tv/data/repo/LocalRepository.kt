@@ -142,6 +142,9 @@ class LocalRepository(
     private val _playback = MutableStateFlow<List<PlaybackRecord>>(emptyList())
     private val _trackPrefs = MutableStateFlow<List<TrackPref>>(emptyList())
     private val _scanJob = MutableStateFlow(JobState())
+
+    /** 2.3.8（审查 P2-5）：媒体库存储异常/降级状态，来自 [LibraryStore.isStorageFault] */
+    private val _libraryStorageFault = MutableStateFlow(false)
     private val _scrapeJob = MutableStateFlow(JobState())
     private val _scrapeFailures = MutableStateFlow<Map<String, ScrapeFailure>>(emptyMap())
     private val _ready = MutableStateFlow(false)
@@ -207,6 +210,7 @@ class LocalRepository(
     override val playback: StateFlow<List<PlaybackRecord>> = _playback.asStateFlow()
     override val scanJob: StateFlow<JobState> = _scanJob.asStateFlow()
     override val scrapeJob: StateFlow<JobState> = _scrapeJob.asStateFlow()
+    override val libraryStorageFault: StateFlow<Boolean> = _libraryStorageFault.asStateFlow()
     override val scrapeFailures: StateFlow<Map<String, ScrapeFailure>> = _scrapeFailures.asStateFlow()
     override val ready: StateFlow<Boolean> = _ready.asStateFlow()
     override val iptvDomestic: StateFlow<List<LiveChannel>> = _iptvDomestic.asStateFlow()
@@ -288,6 +292,7 @@ class LocalRepository(
             }
             _settings.value = settingsStore.read(AppSettings.serializer(), defaultSettings())
             publishLibrary(libraryStore.readAll())
+            syncLibraryStorageFault()
             _playback.value = playbackStore.read(playbackSerializer, emptyList())
             _trackPrefs.value = trackPrefStore.read(trackPrefSerializer, emptyList())
             // 首屏（首页海报墙 / 设置 / 播放记录）到这里已经齐了，立即放行启动层。
@@ -1460,8 +1465,15 @@ class LocalRepository(
             // 返回 false 只代表「这次真的写失败了」，磁盘上仍是旧内容；版本号没推进，
             // 下一次任意保存都会把最新整份快照补上。这里留痕，便于从日志看出重启回退的根因。
             val ok = libraryGate.write(version) { libraryStore.writeAll(entries) }
+            syncLibraryStorageFault()
             if (!ok) Log.w(TAG, "媒体库落盘失败（版本 $version），下次保存会重试")
         }
+    }
+
+    /** 2.3.8（审查 P2-5）：把 LibraryStore 的存储异常状态同步给界面 */
+    private fun syncLibraryStorageFault() {
+        val fault = libraryStore.isStorageFault()
+        if (_libraryStorageFault.value != fault) _libraryStorageFault.value = fault
     }
 
     private fun savePlayback(): Job {
@@ -1943,6 +1955,7 @@ class LocalRepository(
                     liveProbeService.invalidate()
                     _liveProbe.value = emptyMap()
                 }
+                syncLibraryStorageFault()
                 result
             }
         }
@@ -1964,6 +1977,7 @@ class LocalRepository(
         }) }
         runCatching { settingsStore.write(com.eleventv.tv.data.model.AppSettings.serializer(), _settings.value) }
         runCatching { libraryStore.writeAll(_library.value.entries) }
+        syncLibraryStorageFault()
         runCatching { playbackStore.write(playbackSerializer, _playback.value) }
         runCatching { trackPrefStore.write(trackPrefSerializer, _trackPrefs.value) }
         runCatching { liveFavoritesStore.write(liveFavoritesSerializer, _liveFavorites.value) }

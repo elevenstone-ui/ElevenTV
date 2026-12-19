@@ -169,6 +169,9 @@
     <string name="settings_library_entries">Titles found</string>
     <string name="settings_library_entries_value_fmt">%1$d</string>
     <string name="settings_library_scraped">Scraped</string>
+    <string name="settings_library_storage">Storage</string>
+    <string name="settings_library_storage_sqlite">SQLite (incremental)</string>
+    <string name="settings_library_storage_fallback">Compatibility mode (DB error, degraded)</string>
     <string name="settings_job_scan">Scan</string>
     <string name="settings_job_scrape">Scrape</string>
     <string name="settings_job_files_fmt">%1$d files</string>

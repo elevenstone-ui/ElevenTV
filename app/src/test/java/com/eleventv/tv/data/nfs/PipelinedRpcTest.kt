@@ -9,6 +9,8 @@ import java.net.Socket
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -237,6 +239,151 @@ class PipelinedRpcTest {
             assertTrue("后续调用必须快速失败，实际 ${elapsed2}ms", elapsed2 < 300)
         } finally {
             release.countDown()
+            runCatching { conn.close() }
+            runCatching { server.close() }
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun `排队等待使用独立短超时且不破坏原有请求`() {
+        // 2.3.8（审查 P2-4）：名额被占满时排队超时上限 5s（且不超过 readTimeout），
+        // 不能拿完整 30s 读超时来等名额；排队超时也不应影响已发出的请求。
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val gotFirst = CountDownLatch(1)
+        val serverThread = thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { s ->
+                    val input = BufferedInputStream(s.getInputStream())
+                    val output = BufferedOutputStream(s.getOutputStream())
+                    val c1 = readCall(input) ?: return@use
+                    gotFirst.countDown()
+                    Thread.sleep(500)
+                    writeRecord(output, reply(c1.first, 111))
+                    Thread.sleep(300)
+                }
+            }
+        }
+        val conn = PipelinedRpcConnection.open(
+            "127.0.0.1", server.localPort, 2_000, 3_000, "test",
+            maxInFlight = 1, queueTimeoutMs = 200,
+        )
+        try {
+            val r1 = AtomicReference<Int?>(null)
+            val err1 = AtomicReference<Throwable?>(null)
+            val t1 = thread(isDaemon = true) {
+                try { r1.set(callResult(conn, 1)) } catch (e: Throwable) { err1.set(e) }
+            }
+            assertTrue(gotFirst.await(2, TimeUnit.SECONDS))
+            val begin = System.nanoTime()
+            try {
+                callResult(conn, 2)
+                fail("名额被占满时应排队超时")
+            } catch (e: NfsException) {
+                assertNotNull("排队超时应带用户文案", e.text)
+            }
+            val elapsed = (System.nanoTime() - begin) / 1_000_000
+            assertTrue("排队超时应按短超时(≈200ms)而非 readTimeout(3000ms)，实际 ${elapsed}ms", elapsed in 150..1_200)
+            t1.join(2_000)
+            assertTrue("原请求不应受影响，实际异常: ${err1.get()}", err1.get() == null)
+            assertEquals(111, r1.get())
+            assertTrue("排队超时不应判死连接", conn.isOpen())
+        } finally {
+            runCatching { conn.close() }
+            runCatching { server.close() }
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun `等待应答被中断抛 CancellationException 并恢复中断标志`() {
+        // 2.3.8（审查 P2-4）：线程中断/协程取消不再误报 NFS_CLOSED。
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val gotCall = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val serverThread = thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { s ->
+                    val input = BufferedInputStream(s.getInputStream())
+                    val output = BufferedOutputStream(s.getOutputStream())
+                    val c = readCall(input) ?: return@use
+                    gotCall.countDown()
+                    release.await(2, TimeUnit.SECONDS)
+                    runCatching { writeRecord(output, reply(c.first, 1)) }
+                }
+            }
+        }
+        val conn = PipelinedRpcConnection.open(
+            "127.0.0.1", server.localPort, 2_000, 3_000, "test", maxInFlight = 2,
+        )
+        try {
+            val err = AtomicReference<Throwable?>(null)
+            val flagRestored = AtomicBoolean(false)
+            val t = thread(isDaemon = true) {
+                try {
+                    callResult(conn, 1)
+                } catch (e: Throwable) {
+                    err.set(e)
+                    flagRestored.set(Thread.currentThread().isInterrupted)
+                }
+            }
+            assertTrue(gotCall.await(2, TimeUnit.SECONDS))
+            t.interrupt()
+            t.join(2_000)
+            assertFalse("被中断的调用应尽快返回", t.isAlive)
+            assertTrue(
+                "中断应抛 CancellationException，实际: ${err.get()}",
+                err.get() is CancellationException,
+            )
+            assertTrue("必须恢复线程中断标志", flagRestored.get())
+            assertTrue("单请求取消不应判死连接", conn.isOpen())
+        } finally {
+            release.countDown()
+            runCatching { conn.close() }
+            runCatching { server.close() }
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun `默认在途上限为4且四个请求可同时完成`() {
+        // 2.3.8（审查 P2-4）：默认在途上限 2 → 4，匹配扫描 4 路并发
+        assertEquals(4, PipelinedRpcConnection.DEFAULT_MAX_IN_FLIGHT)
+        val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val ready = CountDownLatch(4)
+        val serverThread = thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { s ->
+                    val input = BufferedInputStream(s.getInputStream())
+                    val output = BufferedOutputStream(s.getOutputStream())
+                    val reqs = ArrayList<Pair<Int, Int>>()
+                    repeat(4) {
+                        val c = readCall(input) ?: return@use
+                        reqs += c
+                        ready.countDown()
+                    }
+                    for (c in reqs) writeRecord(output, reply(c.first, c.second * 10))
+                    Thread.sleep(200)
+                }
+            }
+        }
+        // 不传 maxInFlight：走默认值 4
+        val conn = PipelinedRpcConnection.open(
+            "127.0.0.1", server.localPort, 2_000, 3_000, "test",
+        )
+        try {
+            val results = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+            val errors = ConcurrentLinkedQueue<Throwable>()
+            val threads = (1..4).map { seq ->
+                thread(isDaemon = true) {
+                    try { results[seq] = callResult(conn, seq) } catch (e: Throwable) { errors += e }
+                }
+            }
+            assertTrue("4 个请求应能同时在途到达服务端", ready.await(2, TimeUnit.SECONDS))
+            threads.forEach { it.join(3_000) }
+            assertTrue("不应有失败: $errors", errors.isEmpty())
+            (1..4).forEach { seq -> assertEquals(seq * 10, results[seq]) }
+        } finally {
             runCatching { conn.close() }
             runCatching { server.close() }
             serverThread.join(1_000)

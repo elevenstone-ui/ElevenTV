@@ -420,6 +420,119 @@ class LibraryStoreTest {
         assertFalse(checkpointComplete(1, 120, 0))
     }
 
+    // ---- 2.3.8：ord 最小调整计划（审查 P2-3） ----
+
+    @Test
+    fun `planOrdAssignment keeps existing rows untouched for prepend and append`() {
+        val existing = linkedMapOf("a" to 0L, "b" to 1L)
+        val append = planOrdAssignment(existing, listOf("a", "b", "c", "d"))
+        assertTrue("追加场景旧行不应有 ord UPDATE", append.updates.isEmpty())
+        assertEquals(listOf("c" to 2L, "d" to 3L), append.inserts)
+
+        // 前插（按 addedAt 倒序新增最新片）：新行用更小的 ord，老行完全不动
+        val prepend = planOrdAssignment(existing, listOf("x", "y", "a", "b"))
+        assertTrue("前插场景旧行不应有 ord UPDATE", prepend.updates.isEmpty())
+        assertEquals(listOf("x" to -2L, "y" to -1L), prepend.inserts)
+    }
+
+    @Test
+    fun `planOrdAssignment places new rows in gaps when possible`() {
+        val existing = linkedMapOf("a" to 0L, "b" to 10L)
+        val plan = planOrdAssignment(existing, listOf("a", "x", "b"))
+        assertTrue(plan.updates.isEmpty())
+        assertEquals(listOf("x" to 1L), plan.inserts)
+        val all = mapOf("a" to 0L, "b" to 10L, "x" to 1L)
+        val seq = listOf("a", "x", "b").map { all.getValue(it) }
+        assertEquals("结果 ord 必须严格递增", seq.sorted(), seq)
+    }
+
+    @Test
+    fun `planOrdAssignment falls back to renumber when gaps exhausted or order changes`() {
+        // 空隙不足：a=0,b=1 之间插 x → 重排 b→2，x→1
+        val tight = planOrdAssignment(linkedMapOf("a" to 0L, "b" to 1L), listOf("a", "x", "b"))
+        assertEquals(listOf("x" to 1L), tight.inserts)
+        assertEquals(listOf("b" to 2L), tight.updates)
+
+        // 真实重排：c,a,b → 按下标重编号，只更新变化的行
+        val reorder = planOrdAssignment(
+            linkedMapOf("a" to 0L, "b" to 1L, "c" to 2L),
+            listOf("c", "a", "b"),
+        )
+        assertTrue(reorder.inserts.isEmpty())
+        assertEquals(setOf("a" to 1L, "b" to 2L, "c" to 0L), reorder.updates.toSet())
+
+        // 纯删除（顺序保持）：无需任何 ord UPDATE
+        val deleted = planOrdAssignment(
+            linkedMapOf("a" to 0L, "b" to 1L, "c" to 2L),
+            listOf("a", "c"),
+        )
+        assertTrue(deleted.inserts.isEmpty())
+        assertTrue(deleted.updates.isEmpty())
+
+        // 空库全新增：按下标 0..n-1
+        val fresh = planOrdAssignment(emptyMap(), listOf("a", "b"))
+        assertEquals(listOf("a" to 0L, "b" to 1L), fresh.inserts)
+        assertTrue(fresh.updates.isEmpty())
+    }
+
+    // ---- 2.3.8：连续写失败重开/降级（审查 P2-5） ----
+
+    @Test
+    fun `persistent write failures recover by reopening the database`() {
+        val failing = FakePersistence()
+        val initial = listOf(entry("a", "A"))
+        assertTrue(LibraryStore(dir) { failing }.writeAll(initial))
+
+        val healthy = FakePersistence().apply {
+            initialized = true
+            meta["initialized"] = "1"
+            rows.putAll(failing.rows)
+        }
+        var current: LibraryPersistence = failing
+        val store = LibraryStore(dir) { current }
+        assertEquals(initial, store.readAll())
+
+        failing.failApply = true
+        val changed = listOf(entry("a", "A2"))
+        assertFalse(store.writeAll(changed))
+        assertFalse(store.writeAll(changed))
+        assertFalse("前两次失败不应降级", store.isLegacyMode())
+        // 第 3 次失败触发 close + 重开：换到健康连接后本次写入成功
+        current = healthy
+        assertTrue("重开连接后重试应成功", store.writeAll(changed))
+        assertTrue("旧连接应被关闭", failing.closed)
+        assertFalse(store.isLegacyMode())
+        assertFalse(store.isStorageFault())
+        assertTrue(healthy.rows.values.any { it.contains("A2") })
+        assertFalse("未降级时不应生成 library.json", File(dir, "library.json").exists())
+    }
+
+    @Test
+    fun `persistent write failures fall back to legacy json and expose storage fault`() {
+        val fake = FakePersistence()
+        val store = LibraryStore(dir) { fake }
+        assertTrue(store.writeAll(listOf(entry("a", "A"))))
+        fake.failApply = true
+        val changed = listOf(entry("a", "A2"), entry("b", "B"))
+
+        val before = PerfStats.snapshot()
+        assertFalse(store.writeAll(changed))
+        assertFalse(store.writeAll(changed))
+        assertTrue("第三次失败重开仍失败 → 降级旧 JSON 并成功落盘", store.writeAll(changed))
+
+        assertTrue("应降级到 legacy 模式", store.isLegacyMode())
+        assertTrue("应暴露存储异常", store.isStorageFault())
+        val legacy = File(dir, "library.json")
+        assertTrue("数据必须写到 library.json，避免内存/磁盘静默分叉", legacy.isFile)
+        assertTrue(legacy.readText().contains("A2"))
+        val delta = PerfStats.delta(before)
+        assertTrue("应记录连续失败指标：$delta", delta.contains("library.write.failures=4"))
+        assertTrue("应记录降级指标：$delta", delta.contains("library.write.fallback=1"))
+        // 降级后的后续写入继续走旧 JSON，不再尝试 SQLite
+        assertTrue(store.writeAll(listOf(entry("a", "A3"))))
+        assertTrue(legacy.readText().contains("A3"))
+    }
+
     @Test
     fun `close then reopen re-migrates when the database was reset for a legacy restore`() {
         val entries = listOf(entry("a", "恢复回来的旧库"))
