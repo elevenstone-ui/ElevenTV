@@ -70,24 +70,64 @@ object SecretBox {
      * 失败后返回 null（用户需重填一次密码）。这类值不可能自然出现，
      * 要彻底消掉得改存储格式（JSON 包装），那属于迁移而不是修 bug。
      */
-    fun tryOpen(stored: String): String? {
-        if (!stored.startsWith(PREFIX)) return stored
-        val raw = runCatching {
-            Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
-        }.getOrNull()
-        // IV(12) + 至少 1 字节密文 + GCM tag(16) 才可能是一段真密文
-        if (raw == null || raw.size <= IV_BYTES) {
+    fun tryOpen(stored: String): String? = when (
+        val result = openSecret(
+            stored = stored,
+            decode = { text -> runCatching { Base64.decode(text, Base64.NO_WRAP) }.getOrNull() },
+            decrypt = { raw ->
+                runCatching {
+                    val cipher = Cipher.getInstance(TRANSFORM)
+                    cipher.init(
+                        Cipher.DECRYPT_MODE,
+                        key(),
+                        GCMParameterSpec(TAG_BITS, raw.copyOfRange(0, IV_BYTES)),
+                    )
+                    String(cipher.doFinal(raw.copyOfRange(IV_BYTES, raw.size)), Charsets.UTF_8)
+                }
+            },
+        )
+    ) {
+        is SecretOpen.Plain -> result.value
+        is SecretOpen.Malformed -> {
             Log.w(TAG, "字段以 $PREFIX 开头但不是合法密文（长度/编码不符），按明文处理")
-            return stored
+            result.value
         }
-        return runCatching {
-            val cipher = Cipher.getInstance(TRANSFORM)
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, raw.copyOfRange(0, IV_BYTES)))
-            String(cipher.doFinal(raw.copyOfRange(IV_BYTES, raw.size)), Charsets.UTF_8)
-        }.getOrElse { e ->
-            Log.w(TAG, "凭证解密失败（Keystore 可能被重置），需要重新填写密码", e)
+        is SecretOpen.Decrypted -> result.value
+        is SecretOpen.Failed -> {
+            Log.w(TAG, "凭证解密失败（Keystore 可能被重置），需要重新填写密码", result.error)
             null
         }
+    }
+
+    /** [openSecret] 的结果分类：把纯逻辑与 Android Log/Keystore 解耦，JVM 单测覆盖全部分支。 */
+    internal sealed class SecretOpen {
+        data class Plain(val value: String) : SecretOpen()
+        data class Malformed(val value: String) : SecretOpen()
+        data class Decrypted(val value: String) : SecretOpen()
+        data class Failed(val error: Throwable) : SecretOpen()
+    }
+
+    /**
+     * 尝试打开凭证的纯逻辑（2.3.11 / F-25）：
+     * - 无 `enc1:` 前缀 → 旧版明文原样返回；
+     * - Base64 解不开，或解码后长度 ≤ IV(12) + GCM tag(16) = 28 字节 → 明显不是合法密文，
+     *   按明文原样返回（[seal] 对空串不加密，合法密文至少还带 1 字节密文，即 29 字节起）；
+     * - 长度合法才调用 [decrypt]：成功返回明文，失败判为真密文解不开（Keystore 重置）。
+     */
+    internal fun openSecret(
+        stored: String,
+        decode: (String) -> ByteArray?,
+        decrypt: (ByteArray) -> Result<String>,
+    ): SecretOpen {
+        if (!stored.startsWith(PREFIX)) return SecretOpen.Plain(stored)
+        val raw = decode(stored.removePrefix(PREFIX))
+        if (raw == null || raw.size <= IV_BYTES + TAG_BITS / 8) {
+            return SecretOpen.Malformed(stored)
+        }
+        return decrypt(raw).fold(
+            onSuccess = { SecretOpen.Decrypted(it) },
+            onFailure = { SecretOpen.Failed(it) },
+        )
     }
 
     /** 兼容旧调用：解不开时返回空串。需要保护密文的路径请用 [tryOpen]。 */
