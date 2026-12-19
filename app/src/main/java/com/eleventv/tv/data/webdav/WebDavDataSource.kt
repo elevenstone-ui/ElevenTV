@@ -34,6 +34,15 @@ import okhttp3.OkHttpClient
  * - 显式 `Accept-Encoding: identity`，不透明解压，保证偏移与长度语义正确；
  * - 跟随同协议重定向（OkHttp `followRedirects=true`、`followSslRedirects=false`）；
  * - 只支持播放链路用到的 GET。
+ *
+ * ## 预读缓冲与读取统计（2.3.4 / 方案一）
+ *
+ * ExoPlayer 解封装每次只要几 KB，直接透传会让「已读 X MB / N 次（均 2KB/次）」里的
+ * 「次」变成 DataSource.read() 调用次数，既误导排查又与 SMB/NFS 的块读口径不一致。
+ * 现在经 [PrefetchReader] 按 256KB 预读块供给：小块命中内存缓冲，缓冲耗尽时一次向
+ * 网络填充一块并调一次 `bytesTransferred(filled)`——统计里的「次」与 SMB/NFS 一样
+ * 表示「实际向存储读块的次数」，均摊值回到块大小量级；同时补上了 WebDAV 之前没有的
+ * 读前预取。
  */
 @UnstableApi
 class WebDavDataSource internal constructor(
@@ -44,6 +53,16 @@ class WebDavDataSource internal constructor(
 
     private val requestProperties = HttpDataSource.RequestProperties()
     private val reader = WebDavHttpReader(client, defaultRequestProperties, userAgent)
+
+    /**
+     * 预读缓冲：小块请求命中内存缓冲，缓冲耗尽时一次向网络填充一块。
+     * 每次填充通过 `bytesTransferred(filled)` 上报一次——TransferListener（HttpIoStats）
+     * 因此按「块读次数」计数，与 SMB/NFS 口径一致（2.3.4 / 方案一）。
+     */
+    private val prefetch = PrefetchReader(
+        source = { dst, off, len -> reader.read(dst, off, len) },
+        onFill = { filled -> bytesTransferred(filled) },
+    )
 
     private var currentSpec: DataSpec? = null
     private var currentUri: Uri? = null
@@ -118,6 +137,8 @@ class WebDavDataSource internal constructor(
         currentUri = Uri.parse(reader.finalUrl.ifEmpty { dataSpec.uri.toString() })
         currentResponseHeaders = reader.responseHeaders
         currentResponseCode = reader.responseCode
+        // 预读缓冲从 DataSpec.position 起算（200 忽略 Range 时 reader 已跳过偏移，实际起点仍是 position）
+        prefetch.reset(dataSpec.position)
         transferStarted(dataSpec)
         transferStartedFlag = true
         return remaining
@@ -126,7 +147,7 @@ class WebDavDataSource internal constructor(
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         val read = try {
-            reader.read(buffer, offset, length)
+            prefetch.read(buffer, offset, length)
         } catch (e: java.io.IOException) {
             val spec = currentSpec ?: throw e
             throw HttpDataSource.HttpDataSourceException.createForIOException(
@@ -134,7 +155,6 @@ class WebDavDataSource internal constructor(
             )
         }
         if (read == -1) return C.RESULT_END_OF_INPUT
-        bytesTransferred(read)
         return read
     }
 
@@ -147,6 +167,7 @@ class WebDavDataSource internal constructor(
     override fun close() {
         val needEnd = transferStartedFlag
         transferStartedFlag = false
+        prefetch.reset(0L)
         reader.close()
         currentUri = null
         currentResponseHeaders = emptyMap()

@@ -111,6 +111,10 @@ object SmbIoStats {
  * 之前恒等于「0 字节」，会把正在慢速下载的大文件误报成读取超时。
  * 这里挂一个 TransferListener 把每次 bytesTransferred 累进同一套对象，
  * 让 12 秒超时、缓冲提示在两条协议下走同一段逻辑。
+ *
+ * 2.3.4 起 `WebDavDataSource` 经预读缓冲（256KB/块）供给数据，只在该块从网络填充完成时
+ * 调一次 `bytesTransferred(filled)`——所以本对象 `readCalls` 与 [SmbIoStats] /
+ * `NfsIoStats` 一样表示「实际向存储读块的次数」，不再是 ExoPlayer `read()` 调用次数。
  */
 object HttpIoStats {
 
