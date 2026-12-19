@@ -37,6 +37,12 @@ internal class DavGate(
     private val giveUpAfterMs: Long = 45_000L,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val sleepMs: (Long) -> Unit = { Thread.sleep(it) },
+    /**
+     * 探测请求的最长在途时间（P0-1）。超过仍没收到 `onSuccess/onFailure/onCancelled`
+     * 就视为探测位丢失，由下一个等待者接管探测，避免后续请求在 50ms 轮询里永久自旋。
+     * 默认 60s > 单次 WebDAV 请求的最坏耗时（connect 10s + read 30s + callTimeout 40s）。
+     */
+    private val probeTimeoutMs: Long = DEFAULT_PROBE_TIMEOUT_MS,
 ) {
     private val lock = Any()
     private var consecutiveFailures = 0
@@ -47,6 +53,8 @@ internal class DavGate(
     /** 首败时间；`-1` = 当前没有未复位的失败（用 -1 而不是 0，假时钟从 0 起步也能判定） */
     private var firstFailureAt = -1L
     private var probing = false
+    /** 本次探测被放行的时间（P0-1 探测超时判定用）；`0` = 当前没有探测在途 */
+    private var probingSince = 0L
     private var lastFailureMessage = ""
     private var lastFailureText: AppText? = null
 
@@ -77,9 +85,26 @@ internal class DavGate(
                         }
                         sleep = blockedUntil - now
                     }
-                    open && probing -> sleep = PROBE_POLL_MS
+                    open && probing -> {
+                        // P0-1：探测位可能因为 block() 抛出未归类异常（XmlPullParserException /
+                        // IllegalArgumentException 等）或探测线程异常退出而没人归还。没有超时的话
+                        // 这里会永远 50ms 轮询下去，扫描直接卡死。超过上限就由当前调用者接管探测。
+                        if (probingSince <= 0L || now - probingSince > probeTimeoutMs) {
+                            probingSince = now
+                            return
+                        }
+                        // 持续失败超过上限：等待者快速失败，不再空转（探测本身仍会自己收尾）
+                        if (givenUp) {
+                            throw DavException(
+                                "WebDAV 连续失败，已放弃等待：$lastFailureMessage",
+                                text = lastFailureText,
+                            )
+                        }
+                        sleep = PROBE_POLL_MS
+                    }
                     open -> {
                         probing = true
+                        probingSince = now
                         return
                     }
                     else -> return
@@ -103,6 +128,7 @@ internal class DavGate(
             lastFailureMessage = message
             lastFailureText = text
             probing = false
+            probingSince = 0L
             if (consecutiveFailures >= openAfterFailures) {
                 open = true
                 openCooldown = if (openCooldown == 0L) {
@@ -128,6 +154,7 @@ internal class DavGate(
             blockedUntil = 0L
             firstFailureAt = -1L
             probing = false
+            probingSince = 0L
             lastFailureMessage = ""
             lastFailureText = null
         }
@@ -135,11 +162,17 @@ internal class DavGate(
 
     /** 已放行的探测请求被取消：释放探测位，让下一个请求可以继续探测（不改变冷却状态） */
     fun onCancelled() {
-        synchronized(lock) { probing = false }
+        synchronized(lock) {
+            probing = false
+            probingSince = 0L
+        }
     }
 
     private companion object {
         /** 探测在途时其他等待者的轮询间隔 */
         const val PROBE_POLL_MS = 50L
+
+        /** 探测在途的兜底超时（P0-1）：远大于单次请求的 connect + read 上限 */
+        const val DEFAULT_PROBE_TIMEOUT_MS = 60_000L
     }
 }

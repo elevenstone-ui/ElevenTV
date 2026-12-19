@@ -10,6 +10,7 @@ import com.eleventv.tv.data.model.text
 import com.eleventv.tv.data.storage.RemoteEntry
 import com.eleventv.tv.data.storage.RemoteStorage
 import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserException
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
@@ -216,13 +217,13 @@ class WebDavStorage internal constructor(
             } catch (e: DavException) {
                 if (!e.retryable || attempt >= MAX_ATTEMPTS - 1) throw e
                 attempt++
-                Log.w(TAG, "PROPFIND 重试（第 $attempt 次）：$url（${e.message?.take(80)}）")
+                runCatching { Log.w(TAG, "PROPFIND 重试（第 $attempt 次）：$url（${e.message?.take(80)}）") }
             } catch (e: IOException) {
                 // 协程取消（runInterruptible 打断线程）不算 NAS 故障，不重试
                 if (Thread.currentThread().isInterrupted) throw e
                 if (attempt >= MAX_ATTEMPTS - 1) throw e
                 attempt++
-                Log.w(TAG, "PROPFIND 重试（第 $attempt 次）：$url（${e.message?.take(80)}）")
+                runCatching { Log.w(TAG, "PROPFIND 重试（第 $attempt 次）：$url（${e.message?.take(80)}）") }
             }
         }
     }
@@ -254,6 +255,17 @@ class WebDavStorage internal constructor(
                 gate.onCancelled()
             } else {
                 gate.onFailure(e.message ?: "IOException", null)
+            }
+            throw e
+        } catch (e: Throwable) {
+            // P0-1：block() 抛出的未归类异常（XmlPullParserException / IllegalArgumentException 等）
+            // 也必须更新闸门、归还探测位。否则熔断后的探测位会被永久占住，后续请求在
+            // awaitReadyBlocking 的 50ms 轮询里无限自旋（扫描卡死）。先让闸门进入退避/复位，
+            // 再把原异常原样上抛，不改变调用方看到的异常类型。
+            if (Thread.currentThread().isInterrupted) {
+                gate.onCancelled()
+            } else {
+                gate.onFailure(e.message ?: e.javaClass.simpleName, null)
             }
             throw e
         }
@@ -632,13 +644,6 @@ class WebDavStorage internal constructor(
         // 两种形态都比一次，避免把「目录自己」当成子项 —— 漏判会让 walk 一路递归到深度上限。
         val selfRawPath = runCatching { URI(requestUrl).rawPath.orEmpty().trimEnd('/') }.getOrDefault("")
 
-        val parser = newXmlParser()
-        // 开命名空间：各家 NAS 的前缀五花八门（`D:`、`d:`、`lp1:`、无前缀），
-        // 关掉的话 `parser.name` 会带回前缀，逐个前缀去匹配是不可能的。
-        // 打开后拿到的就是本地名（`resourcetype`）。
-        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
-        parser.setInput(input, null)
-
         val out = ArrayList<RemoteEntry>()
         var href: String? = null
         var isDir = false
@@ -647,49 +652,68 @@ class WebDavStorage internal constructor(
         var created = 0L
         var inResponse = false
 
-        var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT) {
-            when (event) {
-                XmlPullParser.START_TAG -> when (parser.name.lowercase()) {
-                    "response" -> {
-                        inResponse = true
-                        href = null
-                        isDir = false
-                        size = 0L
-                        modified = 0L
-                        created = 0L
+        // P0-1：畸形/截断的 PROPFIND 响应会让 XmlPullParser 抛 XmlPullParserException
+        // （受检异常，不是 IOException）。不归类的话它会直接穿透 list() 与 withGate 的
+        // 捕获分支；这里统一转成可重试的 DavException，由退避闸门与 list() 的重试接管。
+        try {
+            val parser = newXmlParser()
+            // 开命名空间：各家 NAS 的前缀五花八门（`D:`、`d:`、`lp1:`、无前缀），
+            // 关掉的话 `parser.name` 会带回前缀，逐个前缀去匹配是不可能的。
+            // 打开后拿到的就是本地名（`resourcetype`）。
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+            parser.setInput(input, null)
+
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> when (parser.name.lowercase()) {
+                        "response" -> {
+                            inResponse = true
+                            href = null
+                            isDir = false
+                            size = 0L
+                            modified = 0L
+                            created = 0L
+                        }
+                        "href" -> if (inResponse) href = parser.nextText().trim()
+                        "collection" -> if (inResponse) isDir = true
+                        "getcontentlength" -> if (inResponse) size = parser.nextText().trim().toLongOrNull() ?: 0L
+                        "getlastmodified" -> if (inResponse) modified = parseHttpDate(parser.nextText().trim())
+                        "creationdate" -> if (inResponse) created = parseIsoDate(parser.nextText().trim())
                     }
-                    "href" -> if (inResponse) href = parser.nextText().trim()
-                    "collection" -> if (inResponse) isDir = true
-                    "getcontentlength" -> if (inResponse) size = parser.nextText().trim().toLongOrNull() ?: 0L
-                    "getlastmodified" -> if (inResponse) modified = parseHttpDate(parser.nextText().trim())
-                    "creationdate" -> if (inResponse) created = parseIsoDate(parser.nextText().trim())
-                }
-                XmlPullParser.END_TAG -> if (parser.name.lowercase() == "response" && inResponse) {
-                    inResponse = false
-                    val link = href
-                    if (link != null) {
-                        val path = decodedPath(link, requestUrl)
-                        // 第一项永远是目录自己（Depth:1 的语义），它不是「子项」
-                        val normalized = path.trimEnd('/')
-                        val linkRaw = runCatching { URI(link).rawPath.orEmpty().trimEnd('/') }
-                            .getOrDefault("")
-                        val isSelf = normalized == selfPath ||
-                            (linkRaw.isNotEmpty() && linkRaw == selfRawPath)
-                        val name = normalized.substringAfterLast('/')
-                        if (!isSelf && name.isNotEmpty()) {
-                            out += RemoteEntry(
-                                name = name,
-                                isDirectory = isDir || path.endsWith("/"),
-                                sizeBytes = size,
-                                modifiedAt = modified,
-                                createdAt = created,
-                            )
+                    XmlPullParser.END_TAG -> if (parser.name.lowercase() == "response" && inResponse) {
+                        inResponse = false
+                        val link = href
+                        if (link != null) {
+                            val path = decodedPath(link, requestUrl)
+                            // 第一项永远是目录自己（Depth:1 的语义），它不是「子项」
+                            val normalized = path.trimEnd('/')
+                            val linkRaw = runCatching { URI(link).rawPath.orEmpty().trimEnd('/') }
+                                .getOrDefault("")
+                            val isSelf = normalized == selfPath ||
+                                (linkRaw.isNotEmpty() && linkRaw == selfRawPath)
+                            val name = normalized.substringAfterLast('/')
+                            if (!isSelf && name.isNotEmpty()) {
+                                out += RemoteEntry(
+                                    name = name,
+                                    isDirectory = isDir || path.endsWith("/"),
+                                    sizeBytes = size,
+                                    modifiedAt = modified,
+                                    createdAt = created,
+                                )
+                            }
                         }
                     }
                 }
+                event = parser.next()
             }
-            event = parser.next()
+        } catch (e: XmlPullParserException) {
+            throw DavException(
+                "malformed PROPFIND XML: ${e.message} ${requestUrl.safeForLog()}",
+                e,
+                retryable = true,
+                text = text(TextId.DAV_INTERRUPTED, e.message ?: "PROPFIND XML", requestUrl.safeForLog()),
+            )
         }
         return out
     }

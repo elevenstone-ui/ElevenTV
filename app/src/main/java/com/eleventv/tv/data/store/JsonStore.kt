@@ -101,9 +101,26 @@ class JsonStore(
      */
     fun backup(): Boolean = synchronized(lock) {
         if (!file.exists()) return false
-        runCatching { file.copyTo(File(file.parentFile, "$BACKUP_SUFFIX"), overwrite = true) }
-            .onFailure { Log.w(TAG, "备份 ${file.name} 失败", it) }
-            .isSuccess
+        val bak = File(file.parentFile, "$BACKUP_SUFFIX")
+        // P1-6：备份也必须是「写临时文件 → fsync → 原子替换」。旧实现直接 copyTo 覆盖
+        // 目标：拷贝中途断电会把 .bak 截断；此后主文件一旦损坏，restoreFromBackup 读不出
+        // 这份「唯一备份」，直接回退到空数据。与主文件写入走同一套原子替换逻辑。
+        val tmp = File(file.parentFile, "$BACKUP_SUFFIX.tmp")
+        val ok = runCatching {
+            file.inputStream().use { input ->
+                FileOutputStream(tmp).use { out ->
+                    input.copyTo(out, COPY_BUFFER_BYTES)
+                    out.flush()
+                    out.fd.sync()
+                }
+            }
+            replace(tmp, bak)
+        }.getOrElse { e ->
+            runCatching { Log.w(TAG, "备份 ${file.name} 失败", e) }
+            false
+        }
+        if (!ok) runCatching { if (tmp.exists()) tmp.delete() }
+        ok
     }
 
     /** 主文件坏了：用备份顶上，并把它写回主文件，避免下次再走这条路 */
@@ -114,10 +131,10 @@ class JsonStore(
         if (text.isNullOrBlank()) return null
         val value = runCatching { json.decodeFromString(deserializer, text) }.getOrNull()
         if (value == null) {
-            Log.w(TAG, "${bak.name} 也读不出来，只能从空数据开始")
+            logW("${bak.name} 也读不出来，只能从空数据开始")
             return null
         }
-        Log.w(TAG, "${file.name} 已从 ${bak.name} 恢复")
+        logW("${file.name} 已从 ${bak.name} 恢复")
         // 回写必须走 write()：只有它带 tmp + fd.sync() + ATOMIC_MOVE。
         // 原来的 bak.copyTo(file) 是普通覆盖，而此刻 quarantine 已经把损坏的主文件挪走，
         // 磁盘上唯一的新主文件就是这个非原子写入 —— 恢复过程中再断一次电就得到半截 JSON，
@@ -126,9 +143,9 @@ class JsonStore(
         @Suppress("UNCHECKED_CAST")
         val serializer = deserializer as? SerializationStrategy<T>
         if (serializer == null) {
-            Log.w(TAG, "${file.name} 的反序列化器不支持序列化，跳过原子回写")
+            logW("${file.name} 的反序列化器不支持序列化，跳过原子回写")
         } else if (!write(serializer, value)) {
-            Log.w(TAG, "${file.name} 回写失败，下次启动仍会走恢复流程")
+            logW("${file.name} 回写失败，下次启动仍会走恢复流程")
         }
         return value
     }
@@ -154,8 +171,16 @@ class JsonStore(
         }.getOrDefault(System.currentTimeMillis().toString())
         val backup = File(file.parentFile, "${file.name}.$stamp.corrupt")
         val moved = runCatching { file.renameTo(backup) }.getOrDefault(false)
-        Log.w(TAG, "${file.name} 已损坏（$reason），备份到 ${backup.name}：$moved")
+        logW("${file.name} 已损坏（$reason），备份到 ${backup.name}：$moved")
         pruneCorrupt()
+    }
+
+    /**
+     * 记日志失败不能影响主流程：JVM 单测里 android.util.Log 是抛异常的桩（与 Http.logW 同因）。
+     * 之前恢复/隔离路径里的 Log.w 是裸调用，单测一走到损坏恢复就会抛 RuntimeException。
+     */
+    private fun logW(msg: String) {
+        runCatching { Log.w(TAG, msg) }
     }
 
     /** 只留最近 [CORRUPT_KEEP] 份 `.corrupt`，其余删掉。失败静默——清理不该影响主流程 */
@@ -273,5 +298,8 @@ class JsonStore(
 
         /** 流式写盘的缓冲区大小：32KB 够摊平系统调用，又不至于在大库上占内存 */
         const val WRITE_BUFFER_BYTES = 32 * 1024
+
+        /** 备份拷贝缓冲区（与写盘一致） */
+        const val COPY_BUFFER_BYTES = 32 * 1024
     }
 }

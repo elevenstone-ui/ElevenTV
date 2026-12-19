@@ -239,30 +239,55 @@ fun AppRoot(
     var rematchCandidates by remember { mutableStateOf<List<ScrapeHit>>(emptyList()) }
     var rematchLoading by remember { mutableStateOf(false) }
 
-    fun openRematch(entryId: String) {
-        rematchFor = Screen.Detail(entryId)
-        rematchCandidates = emptyList()
+    /**
+     * 候选请求 Job 与代际号（P1-2）。
+     *
+     * 关闭弹窗 / 改选条目 / 连续输入关键词时旧请求必须取消，且晚到的响应按代际丢弃：
+     * 旧实现每次请求都直接 `scope.launch`，A 的响应晚于 B 返回时会把 A 的候选写进
+     * B 的弹窗，用户点选后 `lockMatch(B, A的hit)` 把 B 锁定到错误作品上（且 matchLocked
+     * 之后自动刮削不再纠正）。关键词搜索同理，旧词的响应会覆盖新词的结果。
+     */
+    var rematchJob by remember { mutableStateOf<Job?>(null) }
+    var rematchSeq by remember { mutableStateOf(0) }
+
+    fun startRematchFetch(entryId: String, fetch: suspend () -> List<ScrapeHit>) {
+        rematchJob?.cancel()
+        val seq = ++rematchSeq
         rematchLoading = true
-        scope.launch {
-            rematchCandidates = repo.matchCandidates(entryId)
+        rematchJob = scope.launch {
+            val hits = try {
+                fetch()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 网络/解析异常一律按「没有候选」处理，别让 loading 永久卡住或把页面带崩
+                emptyList()
+            }
+            // 已被关闭 / 被更新的请求顶替 / 弹窗已切到别的条目：本次结果作废
+            if (seq != rematchSeq || rematchFor?.entryId != entryId) return@launch
+            rematchCandidates = hits
             rematchLoading = false
             // 拉候选时用户可能已经离开详情页；条目没了就关掉弹窗，避免悬空
             if (repo.entry(entryId) == null) rematchFor = null
         }
     }
 
+    fun openRematch(entryId: String) {
+        rematchFor = Screen.Detail(entryId)
+        rematchCandidates = emptyList()
+        startRematchFetch(entryId) { repo.matchCandidates(entryId) }
+    }
+
     /** 重新匹配弹窗里的关键词搜索：阶梯词覆盖不了中英跨语言（三体 → Three-Body） */
     fun searchRematch(entryId: String, keyword: String) {
-        rematchLoading = true
         rematchCandidates = emptyList()
-        scope.launch {
-            rematchCandidates = repo.searchHits(entryId, keyword)
-            rematchLoading = false
-            if (repo.entry(entryId) == null) rematchFor = null
-        }
+        startRematchFetch(entryId) { repo.searchHits(entryId, keyword) }
     }
 
     fun closeRematch() {
+        rematchSeq++
+        rematchJob?.cancel()
+        rematchJob = null
         rematchFor = null
         rematchCandidates = emptyList()
         rematchLoading = false

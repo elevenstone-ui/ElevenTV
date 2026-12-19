@@ -84,6 +84,28 @@ class WebDavStreamListTest {
         assertEquals(listOf("ShowA", "S01E01.mkv"), entries.map { it.name })
     }
 
+    /**
+     * P0-1：畸形/截断的 PROPFIND 响应会让解析器抛 XmlPullParserException。必须归类成
+     * 可重试的 DavException，交给退避闸门与 list() 的重试；不能以未归类异常穿透，
+     * 否则闸门的探测位不会被归还，后续请求会永久自旋。
+     */
+    @Test(timeout = 10_000)
+    fun `list 遇到畸形 XML 归类为可重试错误并在重试后抛出`() {
+        val bad = "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/media/TV/&bogus;</d:href></d:response></d:multistatus>"
+        val response = "HTTP/1.1 207 Multi-Status\r\n" +
+            "Content-Type: application/xml\r\n" +
+            "Content-Length: ${bad.toByteArray().size}\r\n" +
+            "Connection: close\r\n\r\n$bad"
+        // MAX_ATTEMPTS = 3：每次都可重试，全部失败后抛出最后一次的 DavException
+        val port = serve(listOf(response, response, response))
+        val err = runCatching { dav(port).use { it.list("TV") } }.exceptionOrNull()
+
+        assertTrue("畸形 XML 应归类为 DavException，实际 $err", err is DavException)
+        val dav = err as DavException
+        assertTrue("畸形 XML 应标为可重试（交给退避闸门/重试）", dav.retryable)
+        assertFalse("不是 404", dav.notFound)
+    }
+
     /** 被测对象：注入 kxml2 解析器（生产默认用 android.util.Xml） */
     private fun dav(port: Int) = WebDavStorage(
         server = server(port),

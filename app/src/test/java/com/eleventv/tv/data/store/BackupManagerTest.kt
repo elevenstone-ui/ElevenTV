@@ -138,7 +138,7 @@ class BackupManagerTest {
         val entries = java.util.zip.ZipFile(zipFile).use { z ->
             z.entries().toList().associate { e -> e.name to z.getInputStream(e).readBytes() }
         }
-        val futureManifest = String(entries["manifest.json"]!!).replace("\"format\":1", "\"format\":99")
+        val futureManifest = String(entries["manifest.json"]!!).replace("\"format\":2", "\"format\":99")
         val replaced = entries.toMutableMap()
         replaced["manifest.json"] = futureManifest.toByteArray()
         zipFile.delete()
@@ -471,6 +471,202 @@ class BackupManagerTest {
         val r = bm.delete(dir.name)
         assertTrue(r is DeleteResult.Failure)
         assertTrue("目录应保留", dir.isDirectory)
+    }
+
+    // ---- 备份 v2（2.3.0 / L1：library.db） ----
+
+    private fun zipEntries(file: File): Map<String, ByteArray> =
+        java.util.zip.ZipFile(file).use { z ->
+            z.entries().toList().associate { e -> e.name to z.getInputStream(e).readBytes() }
+        }
+
+    private fun manifestOf(zip: File): String = String(zipEntries(zip)["manifest.json"]!!, Charsets.UTF_8)
+
+    @Test
+    fun `备份 v2 优先打包 library_db 并使用 overrides 提供的一致快照`() {
+        val (bm, data) = manager()
+        seed(data, "settings.json", "{}")
+        seed(data, "library.db", "DB_MAIN")
+        seed(data, "library.json", "JSON_STALE_READONLY")
+        val snap = File(tmp.root, "library.db.export.tmp").apply { writeText("DB_SNAPSHOT") }
+
+        val exported = bm.export("20261219-030000", mapOf(BackupManager.LIBRARY_DB to snap))
+        assertTrue(exported is ExportResult.Success)
+        val name = (exported as ExportResult.Success).name
+        val zip = bm.backupPath(name)
+        val entries = zipEntries(zip)
+
+        assertTrue("v2 包应有 library.db", entries.containsKey("library.db"))
+        assertFalse("有 library.db 时不能再带 library.json", entries.containsKey("library.json"))
+        assertEquals("压缩包内容应来自 overrides 快照", "DB_SNAPSHOT", String(entries.getValue("library.db")))
+        assertTrue("manifest 应为 format 2：${manifestOf(zip)}", manifestOf(zip).contains("\"format\":2"))
+        assertEquals("overrides 源文件只读不改", "DB_MAIN", File(data, "library.db").readText())
+
+        val inspected = bm.inspect(name)
+        assertTrue(inspected is InspectResult.Ok)
+        inspected as InspectResult.Ok
+        assertEquals(2, inspected.format)
+        assertTrue(inspected.names.contains("library.db"))
+        assertFalse(inspected.names.contains("library.json"))
+    }
+
+    @Test
+    fun `恢复 v2 备份替换 library_db 并清理旧的 wal 与 shm`() {
+        val (srcBm, source) = manager()
+        seed(source, "settings.json", "{\"a\":1}")
+        seed(source, "library.db", "NEW_DB")
+        val name = (srcBm.export("20261219-030100") as ExportResult.Success).name
+
+        val target = tmp.newFolder("v2-target-${System.nanoTime()}")
+        seed(target, "library.db", "OLD_DB")
+        seed(target, "library.db-wal", "STALE_WAL")
+        seed(target, "library.db-shm", "STALE_SHM")
+        seed(target, "library.json", "STALE_LOCAL_READONLY")
+        val bm = BackupManager(target, srcBm.backupPath("placeholder").parentFile!!)
+
+        val result = bm.restore(name)
+
+        assertTrue("v2 包应恢复成功", result is RestoreResult.Success)
+        assertEquals("NEW_DB", File(target, "library.db").readText())
+        assertEquals("{\"a\":1}", File(target, "settings.json").readText())
+        assertFalse("旧 -wal 必须清理，否则会被当成新库的 WAL 重放", File(target, "library.db-wal").exists())
+        assertFalse("旧 -shm 必须清理", File(target, "library.db-shm").exists())
+        assertFalse(
+            "本机旧 library.json 只读副本必须删除，否则指纹检查会用旧 JSON 盖掉刚恢复的库",
+            File(target, "library.json").exists(),
+        )
+    }
+
+    @Test
+    fun `没有 library_db 时 v2 仍按 library_json 导出并可恢复`() {
+        val (bm, data) = manager()
+        seed(data, "settings.json", "{}")
+        seed(data, "library.json", "[{\"id\":\"a\"}]")
+
+        val name = (bm.export("20261219-030200") as ExportResult.Success).name
+        val zip = bm.backupPath(name)
+        assertTrue(manifestOf(zip).contains("\"format\":2"))
+        assertTrue(zipEntries(zip).containsKey("library.json"))
+        assertFalse(zipEntries(zip).containsKey("library.db"))
+        val inspected = bm.inspect(name)
+        assertTrue(inspected is InspectResult.Ok)
+        inspected as InspectResult.Ok
+        assertEquals(setOf("settings.json", "library.json"), inspected.names.toSet())
+
+        seed(data, "library.json", "[]")
+        assertTrue(bm.restore(name) is RestoreResult.Success)
+        assertEquals("[{\"id\":\"a\"}]", File(data, "library.json").readText())
+    }
+
+    @Test
+    fun `恢复旧版 v1 备份后丢弃现有 library_db 与 sidecar 以便重新迁移`() {
+        val (bm, data) = manager()
+        val backupDir = bm.backupPath("placeholder").parentFile!!
+        val payload = "[{\"id\":\"restored\"}]"
+        val v1 = File(backupDir, "eleventv-backup-20261219-030300.zip")
+        ZipOutputStream(v1.outputStream()).use { z ->
+            z.putNextEntry(ZipEntry("manifest.json"))
+            z.write(
+                ("{\"format\":1,\"created\":\"20261219-030300\",\"files\":[" +
+                    "{\"name\":\"library.json\",\"size\":${payload.length},\"sha256\":\"${sha256(payload)}\"}]}").toByteArray(),
+            )
+            z.closeEntry()
+            z.putNextEntry(ZipEntry("library.json"))
+            z.write(payload.toByteArray())
+            z.closeEntry()
+        }
+        seed(data, "library.db", "CURRENT_DB")
+        seed(data, "library.db-wal", "CURRENT_WAL")
+        seed(data, "library.db-shm", "CURRENT_SHM")
+
+        val result = bm.restore("eleventv-backup-20261219-030300.zip")
+
+        assertTrue("旧版 v1 包应能恢复", result is RestoreResult.Success)
+        assertEquals(payload, File(data, "library.json").readText())
+        assertFalse("恢复旧 JSON 包后旧 library.db 必须丢弃，否则旧库会盖过恢复结果", File(data, "library.db").exists())
+        assertFalse(File(data, "library.db-wal").exists())
+        assertFalse(File(data, "library.db-shm").exists())
+    }
+
+    @Test
+    fun `v2 包同时包含 library_db 和 library_json 被拒绝`() {
+        val (bm, data) = manager()
+        val backupDir = bm.backupPath("placeholder").parentFile!!
+        val dbPayload = "DB"
+        val jsonPayload = "[]"
+        val zip = File(backupDir, "eleventv-backup-both.zip")
+        ZipOutputStream(zip.outputStream()).use { z ->
+            z.putNextEntry(ZipEntry("manifest.json"))
+            z.write(
+                ("{\"format\":2,\"created\":\"20261219-030400\",\"files\":[" +
+                    "{\"name\":\"library.db\",\"size\":${dbPayload.length},\"sha256\":\"${sha256(dbPayload)}\"}," +
+                    "{\"name\":\"library.json\",\"size\":${jsonPayload.length},\"sha256\":\"${sha256(jsonPayload)}\"}]}").toByteArray(),
+            )
+            z.closeEntry()
+            z.putNextEntry(ZipEntry("library.db")); z.write(dbPayload.toByteArray()); z.closeEntry()
+            z.putNextEntry(ZipEntry("library.json")); z.write(jsonPayload.toByteArray()); z.closeEntry()
+        }
+        seed(data, "library.db", "KEEP_DB")
+
+        val inspected = bm.inspect("eleventv-backup-both.zip")
+        assertTrue(inspected is InspectResult.Bad)
+        assertTrue(
+            "同一逻辑库两套条目应判 manifest 非法",
+            TextId.BACKUP_MANIFEST_CORRUPT in (inspected as InspectResult.Bad).reason.ids(),
+        )
+        assertTrue(bm.restore("eleventv-backup-both.zip") is RestoreResult.Failure)
+        assertEquals("原数据不能被改动", "KEEP_DB", File(data, "library.db").readText())
+    }
+
+    @Test
+    fun `v1 包不能携带 library_db 条目`() {
+        val (bm, _) = manager()
+        val backupDir = bm.backupPath("placeholder").parentFile!!
+        val payload = "DB"
+        val zip = File(backupDir, "eleventv-backup-v1db.zip")
+        ZipOutputStream(zip.outputStream()).use { z ->
+            z.putNextEntry(ZipEntry("manifest.json"))
+            z.write(
+                ("{\"format\":1,\"created\":\"20261219-030500\",\"files\":[" +
+                    "{\"name\":\"library.db\",\"size\":2,\"sha256\":\"${sha256(payload)}\"}]}").toByteArray(),
+            )
+            z.closeEntry()
+            z.putNextEntry(ZipEntry("library.db")); z.write(payload.toByteArray()); z.closeEntry()
+        }
+        val inspected = bm.inspect("eleventv-backup-v1db.zip")
+        assertTrue(inspected is InspectResult.Bad)
+        assertTrue(
+            TextId.BACKUP_UNKNOWN_ENTRY in (inspected as InspectResult.Bad).reason.ids(),
+        )
+    }
+
+    @Test
+    fun `恢复 v2 中途失败时回滚 library_db 并清理 sidecar`() {
+        val backupDir = tmp.newFolder("backup-v2rollback-${System.nanoTime()}")
+        val source = tmp.newFolder("data-v2source-${System.nanoTime()}")
+        seed(source, "settings.json", "NEW_SETTINGS")
+        seed(source, "library.db", "NEW_DB")
+        seed(source, "playback.json", "NEW_PLAYBACK")
+        val name = (BackupManager(source, backupDir).export("20261219-030600") as ExportResult.Success).name
+
+        val target = tmp.newFolder("data-v2target-${System.nanoTime()}")
+        seed(target, "library.db", "OLD_DB")
+        seed(target, "playback.json", "OLD_PLAYBACK")
+        seed(target, "library.db-wal", "OLD_WAL")
+        seed(target, "library.db-shm", "OLD_SHM")
+        val bm = BackupManager(target, backupDir)
+        // 提交顺序：settings → library.db → playback；让 playback 失败触发回滚
+        bm.failBeforeReplace = { it == "playback.json" }
+
+        val result = bm.restore(name)
+
+        assertTrue("应报告失败", result is RestoreResult.Failure)
+        assertEquals("已替换的 library.db 必须回滚为旧库", "OLD_DB", File(target, "library.db").readText())
+        assertEquals("未动过的 playback 保持原样", "OLD_PLAYBACK", File(target, "playback.json").readText())
+        assertFalse("本次新建的 settings.json 应删除", File(target, "settings.json").exists())
+        assertFalse("回滚后旧 -wal 不能残留", File(target, "library.db-wal").exists())
+        assertFalse("回滚后旧 -shm 不能残留", File(target, "library.db-shm").exists())
+        assertFalse("快照与恢复日志应清掉", bm.hasPendingRollback())
     }
 
     private fun sha256(text: String): String =

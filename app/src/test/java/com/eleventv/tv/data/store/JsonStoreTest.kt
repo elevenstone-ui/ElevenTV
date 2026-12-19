@@ -133,4 +133,32 @@ class JsonStoreTest {
         assertEquals(1L, PerfStats.count(PerfStats.KEY_WRITE_FAIL))
         assertEquals(0L, PerfStats.count(PerfStats.KEY_WRITE_COUNT))
     }
+
+    /**
+     * P1-6：备份必须「写临时文件 → fsync → 原子替换」，且不留 .tmp；主文件损坏时能从
+     * 最新一份 .bak 恢复。
+     */
+    @Test
+    fun `备份原子落盘且不留临时文件 主文件损坏后可恢复`() {
+        val dir = tmp.newFolder("data-backup")
+        val file = File(dir, "playback.json")
+        val store = JsonStore(file)
+        val bak = File(dir, "playback.json.bak")
+
+        assertTrue(store.write(strings, listOf("v1")))
+        assertTrue(store.backup())
+        assertEquals("""["v1"]""", bak.readText())
+        assertFalse("备份不应残留 .tmp", File(dir, "playback.json.bak.tmp").exists())
+
+        // 再写一版再备份：.bak 被替换为最新内容
+        assertTrue(store.write(strings, listOf("v2")))
+        assertTrue(store.backup())
+        assertEquals("""["v2"]""", bak.readText())
+        assertFalse(File(dir, "playback.json.bak.tmp").exists())
+
+        // 主文件损坏（截断/乱码）：read 走 quarantine + 从 .bak 恢复并原子回写主文件
+        file.writeText("not-json")
+        assertEquals(listOf("v2"), store.read(strings, emptyList<String>()))
+        assertEquals("""["v2"]""", file.readText())
+    }
 }

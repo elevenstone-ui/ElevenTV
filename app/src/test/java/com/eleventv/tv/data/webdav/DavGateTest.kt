@@ -164,4 +164,67 @@ class DavGateTest {
         t.join(2_000)
         assertTrue("被中断应抛 InterruptedIOException：${err.get()}", err.get() is InterruptedIOException)
     }
+
+    /**
+     * P0-1：探测请求没归还探测位（例如 block() 抛出 XmlPullParserException 等未归类异常）
+     * 时，等待者不能无限 50ms 轮询。超过 probeTimeoutMs 后由当前调用者接管探测。
+     */
+    @Test(timeout = 5_000)
+    fun `探测位超时未归还会被后续请求接管`() {
+        val clock = FakeClock()
+        val g = DavGate(
+            baseBackoffMs = 100,
+            maxBackoffMs = 400,
+            openAfterFailures = 3,
+            openCooldownMs = 1_000,
+            maxOpenCooldownMs = 2_000,
+            giveUpAfterMs = 600_000,
+            nowMs = { clock.now },
+            sleepMs = { clock.sleep(it) },
+            probeTimeoutMs = 500,
+        )
+        repeat(3) { g.onFailure("f$it", null) }
+        g.awaitReadyBlocking() // 冷却 1000ms 后成为探测请求
+        assertEquals(1_000L, clock.now)
+        clock.sleeps.clear() // 只观察探测位丢失后的轮询
+
+        // 探测位丢失：等待者先按 50ms 轮询，超过 500ms 后接管探测并立即返回（不再无限自旋）
+        g.awaitReadyBlocking()
+        assertTrue("等待应只按 50ms 轮询：${clock.sleeps}", clock.sleeps.all { it == 50L })
+        assertTrue("应在超时后接管而不是无限等待：now=${clock.now}", clock.now <= 1_000L + 500L + 50L)
+        assertTrue("确实经历了轮询：${clock.sleeps.size}", clock.sleeps.size >= 10)
+
+        // 接管后探测成功即复位，后续请求不再等待
+        g.onSuccess()
+        val at = clock.now
+        g.awaitReadyBlocking()
+        assertEquals("成功后不再等待", at, clock.now)
+    }
+
+    /** P0-1：探测在途且持续失败超过 giveUpAfterMs 时，等待者快速失败而不是空转 */
+    @Test(timeout = 5_000)
+    fun `探测在途且已超放弃阈值时等待者快速失败`() {
+        val clock = FakeClock()
+        val g = DavGate(
+            baseBackoffMs = 100,
+            maxBackoffMs = 400,
+            openAfterFailures = 3,
+            openCooldownMs = 1_000,
+            maxOpenCooldownMs = 2_000,
+            giveUpAfterMs = 500,
+            nowMs = { clock.now },
+            sleepMs = { clock.sleep(it) },
+            probeTimeoutMs = 60_000,
+        )
+        repeat(3) { g.onFailure("f$it", null) }
+        g.awaitReadyBlocking() // 成为探测：now = 1000，首败时间=0
+        clock.now = 1_001
+        // 仍在探测位（未超 60s）且已超过放弃阈值：等待者直接失败
+        try {
+            g.awaitReadyBlocking()
+            fail("已超过 giveUpAfterMs 时应快速失败")
+        } catch (e: DavException) {
+            assertFalse("快速失败不应可重试", e.retryable)
+        }
+    }
 }

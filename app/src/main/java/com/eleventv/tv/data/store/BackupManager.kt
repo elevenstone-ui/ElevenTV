@@ -48,6 +48,19 @@ import java.util.zip.ZipOutputStream
  * 不再出现「失败后残留一半新文件」。进程在提交中途被杀时，下次启动
  * [recoverInterruptedRestore] 会按恢复日志把状态拉回导入前。
  *
+ * ## 备份 v2（2.3.0 / L1）
+ *
+ * 媒体库改用 SQLite(WAL) 后（见 [LibraryStore]），备份包里的媒体库条目从 `library.json`
+ * 换成 `library.db`，manifest 的 `format` 升到 2：
+ * - 导出：调用方用 [export] 的 `overrides` 传入 checkpoint 后的一致快照（避免把正在写的
+ *   WAL 主文件直接打进去）；找不到 `library.db` 时（旧 JSON 回退模式 / 旧数据目录）
+ *   仍按 `library.json` 导出，manifest 同样记 format=2。
+ * - 校验：format=1 的旧包仍只认旧白名单（含 `library.json`）；format>=2 认 `library.db`，
+ *   也兼容只含 `library.json` 的包，但两者不能同时出现（同一逻辑库两套数据会互相覆盖）。
+ * - 恢复：v2 的 `library.db` 按普通受管文件原子替换并清理旧 `-wal`/`-shm`；恢复 v1 包
+ *   （或含 `library.json` 的包）成功后丢弃现有 `library.db` 三件套，让启动时从恢复的
+ *   `library.json` 重新迁移——旧版本备份可恢复，且不会残留旧库盖过恢复结果。
+ *
  * 本类不依赖 Android Context，只操作传入的目录，便于 JVM 单测用临时目录跑全流程。
  */
 class BackupManager internal constructor(
@@ -70,8 +83,8 @@ class BackupManager internal constructor(
         val maxTotalBytes: Long = DEFAULT_MAX_TOTAL_BYTES,
     )
 
-    /** 会被备份的数据文件。顺序固定，manifest 与 zip 条目都按此顺序写，便于比对。 */
-    val dataFiles: List<String> = DATA_FILES
+    /** 会被备份的数据文件（v2 逻辑清单：媒体库走 library.db）。顺序固定，manifest 与 zip 条目都按此顺序写。 */
+    val dataFiles: List<String> = DATA_FILES_V2
 
     /** 列出备份目录里已有的 zip，按文件名倒序（最新在前） */
     fun listBackups(): List<BackupFile> = backupDir.listFiles { f ->
@@ -128,12 +141,30 @@ class BackupManager internal constructor(
      * 旧实现先 `readBytes()` 整文件算摘要、再读一遍写 zip，既多一次 I/O 又产生与文件
      * 等大的 `ByteArray`（审查 P3）；ZipFile 按名字取条目，manifest 放最后不影响兼容。
      *
+     * @param overrides 条目名 → 替代源文件（例如导出前已 checkpoint 的 `library.db` 快照）。
+     *   压缩包里的条目名与 manifest 仍用逻辑条目名，源文件只是被读取，不会写回数据目录。
      * @return 备份文件名；没有任何数据文件时返回 null（不产出空包）
      */
-    fun export(stamp: String): ExportResult {
+    fun export(stamp: String, overrides: Map<String, File> = emptyMap()): ExportResult {
         dataDir.mkdirs()
         backupDir.mkdirs()
-        val present = DATA_FILES.map { File(dataDir, it) }.filter { it.exists() }
+        // 2.3.0（备份 v2）：媒体库优先打包 library.db（SQLite，由调用方经 overrides 传入一致快照）；
+        // 没有 library.db 时（旧 JSON 回退模式 / 旧数据目录）按 library.json 导出。
+        val present = ArrayList<Pair<String, File>>()
+        for (dataFile in DATA_FILES) {
+            if (dataFile == LIBRARY_JSON) {
+                val dbSource = overrides[LIBRARY_DB] ?: File(dataDir, LIBRARY_DB)
+                if (dbSource.isFile) {
+                    present += LIBRARY_DB to dbSource
+                } else {
+                    val jsonSource = overrides[LIBRARY_JSON] ?: File(dataDir, LIBRARY_JSON)
+                    if (jsonSource.isFile) present += LIBRARY_JSON to jsonSource
+                }
+            } else {
+                val source = overrides[dataFile] ?: File(dataDir, dataFile)
+                if (source.isFile) present += dataFile to source
+            }
+        }
         if (present.isEmpty()) return ExportResult.Empty
 
         val manifestItems = StringBuilder()
@@ -142,8 +173,8 @@ class BackupManager internal constructor(
         val tmp = File(backupDir, "$name.tmp")
         runCatching {
             ZipOutputStream(FileOutputStream(tmp)).use { zip ->
-                present.forEachIndexed { idx, f ->
-                    zip.putNextEntry(ZipEntry(f.name))
+                present.forEachIndexed { idx, (entryName, f) ->
+                    zip.putNextEntry(ZipEntry(entryName))
                     val md = MessageDigest.getInstance("SHA-256")
                     val buf = ByteArray(BUFFER_BYTES)
                     var size = 0L
@@ -158,7 +189,7 @@ class BackupManager internal constructor(
                     }
                     zip.closeEntry()
                     if (idx > 0) manifestItems.append(',')
-                    manifestItems.append("{\"name\":\"").append(escape(f.name))
+                    manifestItems.append("{\"name\":\"").append(escape(entryName))
                         .append("\",\"size\":").append(size)
                         .append(",\"sha256\":\"").append(hex(md.digest())).append("\"}")
                 }
@@ -235,7 +266,7 @@ class BackupManager internal constructor(
                 if (problems.isNotEmpty()) {
                     InspectResult.Bad(AppText.Join(problems, TextId.SENTENCE_SEP))
                 } else {
-                    InspectResult.Ok(parsed.created, parsed.files.map { it.name })
+                    InspectResult.Ok(parsed.created, parsed.files.map { it.name }, parsed.format)
                 }
             }
         }.getOrElse { InspectResult.Bad(it.asText(TextId.BACKUP_READ_FAILED)) }
@@ -257,7 +288,7 @@ class BackupManager internal constructor(
         }
         // 再校验一次条目名：这是「写文件」的唯一入口，不能指望调用方先调过 inspect()。
         // 见 validateNames 的注释（P1-4：构造 manifest 里的 "../../x" 可越界写）。
-        validateNames(inspected.names)?.let { return RestoreResult.Failure(it) }
+        validateNames(inspected.names, inspected.format)?.let { return RestoreResult.Failure(it) }
 
         dataDir.mkdirs()
 
@@ -313,6 +344,7 @@ class BackupManager internal constructor(
             // 提交点：先删恢复日志（此后视为导入成功），再清掉 .preimport 快照
             File(dataDir, JOURNAL).delete()
             states.forEach { it.snapshot?.delete() }
+            cleanupLibraryAfterRestore(manifest.files.map { it.name })
             return RestoreResult.Success(staged.size)
         } catch (e: Throwable) {
             // 回滚：已改动的目标恢复原样；原来不存在的删掉；未动过的目标保持原样
@@ -320,6 +352,8 @@ class BackupManager internal constructor(
             if (rolled == manifest.files.size) {
                 File(dataDir, JOURNAL).delete()
             }
+            // 本次恢复过 library.db 但被回滚：旧的 -wal/-shm 与新恢复回来的主文件不匹配，清掉
+            if (manifest.files.any { it.name == LIBRARY_DB }) deleteLibraryDbSidecars()
             staged.forEach { if (it.tmp.exists()) it.tmp.delete() }
             return RestoreResult.Failure(
                 text(
@@ -361,7 +395,34 @@ class BackupManager internal constructor(
         entries.forEach { (name, _) -> File(dataDir, name + PRE_IMPORT_SUFFIX).delete() }
         runCatching { File(dataDir, JOURNAL + TMP_SUFFIX).delete() }
         journal.delete()
+        // 回滚到导入前的 library.db 后，残留的 -wal/-shm 对应的是被回滚掉的那份，不能留着
+        if (entries.any { it.first == LIBRARY_DB }) deleteLibraryDbSidecars()
         return true
+    }
+
+    /**
+     * 恢复成功提交后对媒体库文件的兼容清理（2.3.0 / 备份 v2）。
+     *
+     * - 恢复了 `library.db`：删掉旧的 `library.db-wal` / `-shm`（它们属于导入前的库，
+     *   留着会被 SQLite 当作新库的 WAL 重放）；同时删掉本机残留的旧 `library.json`
+     *   只读副本——不同设备/不同时间的旧副本指纹与恢复库里的记录对不上，留着会被
+     *   启动时的指纹检查误判为「旧版本刚改写过」而重新导入、反过来盖掉刚恢复的库；
+     * - 恢复了 `library.json`（v1 旧包或旧 JSON 回退包）：丢弃现有 `library.db` 三件套，
+     *   让下次启动按恢复出的 `library.json` 重新迁移——否则旧库会盖过恢复结果。
+     */
+    private fun cleanupLibraryAfterRestore(restoredNames: List<String>) {
+        if (LIBRARY_DB in restoredNames) {
+            deleteLibraryDbSidecars()
+            if (LIBRARY_JSON !in restoredNames) runCatching { File(dataDir, LIBRARY_JSON).delete() }
+        } else if (LIBRARY_JSON in restoredNames) {
+            runCatching { File(dataDir, LIBRARY_DB).delete() }
+            deleteLibraryDbSidecars()
+        }
+    }
+
+    private fun deleteLibraryDbSidecars() {
+        runCatching { File(dataDir, LIBRARY_DB_WAL).delete() }
+        runCatching { File(dataDir, LIBRARY_DB_SHM).delete() }
     }
 
     /** 是否存在上次导入失败留下的 `.preimport` 快照或恢复日志 */
@@ -389,12 +450,29 @@ class BackupManager internal constructor(
      * 3. `canonicalFile` 的父目录必须**正好**是数据目录本身——防止符号链接、
      *    以及「文件名本身合法但解析后跑出去」这类情况。
      */
-    private fun validateNames(names: List<String>): AppText? {
+    private fun validateNames(names: List<String>, format: Int): AppText? {
         val dataRoot = runCatching { dataDir.canonicalFile }.getOrNull()
             ?: return text(TextId.BACKUP_DIR_UNAVAILABLE)
+        // v1 包沿用旧白名单（含 library.json，不含 library.db）；v2 认 library.db，也兼容
+        // 只含 library.json 的包（旧 JSON 回退模式导出），但同一个包里两者不能同时出现。
+        val hasDb = LIBRARY_DB in names
+        val hasLegacyJson = LIBRARY_JSON in names
+        if (format >= 2 && hasDb && hasLegacyJson) {
+            return text(TextId.BACKUP_MANIFEST_CORRUPT)
+        }
+        val listed = if (format >= 2) DATA_FILES_V2.joinToString("/") else DATA_FILES.joinToString("/")
         for (n in names) {
-            if (n !in DATA_FILES) {
-                return text(TextId.BACKUP_UNKNOWN_ENTRY, n, DATA_FILES.joinToString("/"))
+            val known = if (format <= 1) {
+                n in DATA_FILES
+            } else {
+                when (n) {
+                    LIBRARY_DB -> true
+                    LIBRARY_JSON -> !hasDb
+                    else -> n in DATA_FILES_V2
+                }
+            }
+            if (!known) {
+                return text(TextId.BACKUP_UNKNOWN_ENTRY, n, listed)
             }
             if (n.contains('/') || n.contains('\\') || n.contains("..")) {
                 return text(TextId.BACKUP_BAD_NAME, n)
@@ -423,7 +501,7 @@ class BackupManager internal constructor(
             throw BackupFailure(text(TextId.BACKUP_FORMAT_NEWER, parsed.format, FORMAT_VERSION))
         }
         val names = parsed.files.map { it.name }
-        validateNames(names)?.let { throw BackupFailure(it) }
+        validateNames(names, parsed.format)?.let { throw BackupFailure(it) }
         if (names.toSet().size != names.size) {
             throw BackupFailure(text(TextId.BACKUP_MANIFEST_CORRUPT))
         }
@@ -590,7 +668,8 @@ class BackupManager internal constructor(
             val parts = line.split('\t')
             if (parts.size != 2) return null
             val name = parts[0]
-            if (name !in DATA_FILES || !seen.add(name)) return null
+            val managed = name in DATA_FILES || name == LIBRARY_DB
+            if (!managed || !seen.add(name)) return null
             val existed = when (parts[1]) {
                 "1" -> true
                 "0" -> false
@@ -689,10 +768,26 @@ class BackupManager internal constructor(
          * 导出备份前由 exportLegacySnapshot 把全部源合并写回受管的 iptv_cache.json，
          * 恢复时再把该整表迁回分源布局——备份格式与旧版本兼容性都不变。
          */
+        private const val LIBRARY_JSON = "library.json"
+        /** 备份 v2 的媒体库条目名（SQLite 一致快照，见 [LibraryStore]） */
+        const val LIBRARY_DB = "library.db"
+        private const val LIBRARY_DB_WAL = "library.db-wal"
+        private const val LIBRARY_DB_SHM = "library.db-shm"
+
+        /**
+         * v1 受管数据文件（旧备份格式，仍用于读取/恢复旧包）。
+         *
+         * 不含 live_probe.wal：它是 LiveProbeService 探测期间的增量日志（运行时文件），
+         * 正常结束就会合并进 live_probe.json 并删除；崩溃残留由下次启动重放后清理。
+         *
+         * 不含 iptv_index.json 与 iptv/：它们是 IptvService 运行期的分源缓存（2.2.36 / M1）；
+         * 导出备份前由 exportLegacySnapshot 把全部源合并写回受管的 iptv_cache.json，
+         * 恢复时再把该整表迁回分源布局——备份格式与旧版本兼容性都不变。
+         */
         private val DATA_FILES = listOf(
             "servers.json",
             "settings.json",
-            "library.json",
+            LIBRARY_JSON,
             "playback.json",
             "track_prefs.json",
             "iptv_cache.json",
@@ -701,7 +796,11 @@ class BackupManager internal constructor(
             "live_probe.json",
         )
 
-        private const val FORMAT_VERSION = 1
+        /** v2 受管数据文件：媒体库由 library.db 取代 library.json（2.3.0 / 备份 v2） */
+        private val DATA_FILES_V2 = DATA_FILES.map { if (it == LIBRARY_JSON) LIBRARY_DB else it }
+
+        /** 备份格式版本：2 = 媒体库 library.db（2.3.0 / L1） */
+        private const val FORMAT_VERSION = 2
         private const val MANIFEST = "manifest.json"
         private const val PREFIX = "eleventv-backup-"
         private const val SUFFIX = ".zip"
@@ -729,7 +828,8 @@ sealed interface ExportResult {
 }
 
 sealed interface InspectResult {
-    data class Ok(val created: String, val names: List<String>) : InspectResult
+    /** [format] 为 manifest 的备份格式版本（1 = 旧包，2 = 备份 v2） */
+    data class Ok(val created: String, val names: List<String>, val format: Int = 1) : InspectResult
     data class Bad(val reason: AppText) : InspectResult
 }
 

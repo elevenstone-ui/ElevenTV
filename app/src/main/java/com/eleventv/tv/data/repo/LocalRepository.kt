@@ -57,7 +57,10 @@ import com.eleventv.tv.data.webdav.DavHttp
 import com.eleventv.tv.data.webdav.DavResponse
 import com.eleventv.tv.data.webdav.davRequestHeaders
 import com.eleventv.tv.data.store.BackupManager
+import com.eleventv.tv.data.store.ExportResult
 import com.eleventv.tv.data.store.JsonStore
+import com.eleventv.tv.data.store.LibraryExportSnapshot
+import com.eleventv.tv.data.store.LibraryStore
 import com.eleventv.tv.data.store.SaveGate
 import com.eleventv.tv.data.store.SecretBox
 import com.eleventv.tv.data.webdav.DavException
@@ -101,7 +104,11 @@ class LocalRepository(
     private val backupManager = BackupManager(dir, backupDir)
     private val serverStore = JsonStore(File(dir, "servers.json"))
     private val settingsStore = JsonStore(File(dir, "settings.json"))
-    private val libraryStore = JsonStore(File(dir, "library.json"))
+    /**
+     * 媒体库存储（2.3.0 / L1）：SQLite(WAL) + 旧 `library.json` 迁移源/只读副本。
+     * 打不开或迁移失败时 [LibraryStore] 自动回退到旧 JsonStore，读写语义不变。
+     */
+    private val libraryStore = LibraryStore(dir)
     private val playbackStore = JsonStore(File(dir, "playback.json"))
     private val trackPrefStore = JsonStore(File(dir, "track_prefs.json"))
     private val iptvCacheStore = JsonStore(File(dir, "iptv_cache.json"))
@@ -111,7 +118,6 @@ class LocalRepository(
     private val scanSnapshotStore = JsonStore(File(dir, "scan_snapshot.json"))
 
     private val serversSerializer = ListSerializer(SmbServer.serializer())
-    private val entriesSerializer = ListSerializer(LibraryEntry.serializer())
     private val playbackSerializer = ListSerializer(PlaybackRecord.serializer())
     private val trackPrefSerializer = ListSerializer(TrackPref.serializer())
     private val liveFavoritesSerializer = ListSerializer(LiveChannel.serializer())
@@ -279,7 +285,7 @@ class LocalRepository(
                 }
             }
             _settings.value = settingsStore.read(AppSettings.serializer(), defaultSettings())
-            publishLibrary(libraryStore.read(entriesSerializer, emptyList()))
+            publishLibrary(libraryStore.readAll())
             _playback.value = playbackStore.read(playbackSerializer, emptyList())
             _trackPrefs.value = trackPrefStore.read(trackPrefSerializer, emptyList())
             // 首屏（首页海报墙 / 设置 / 播放记录）到这里已经齐了，立即放行启动层。
@@ -669,13 +675,14 @@ class LocalRepository(
         // 详情页会显示「继续观看」却找不到那一集
         val aliveEntryIds = remaining.mapTo(HashSet()) { it.id }
         val aliveFileIds = remaining.flatMapTo(HashSet()) { e -> e.files.map { it.id } }
-        val prunedPlayback = _playback.value.filter { rec ->
-            rec.entryId in aliveEntryIds && rec.fileId in aliveFileIds
-        }
 
         publishLibrary(remaining)
-        _playback.value = prunedPlayback
-        _trackPrefs.value = _trackPrefs.value.filter { it.fileId in aliveFileIds }
+        // P1-1：必须走 update{}（CAS）。删服务器时播放器/设置页可能正在并发写进度或轨道偏好，
+        // 「读 value → 过滤 → 直接赋值」会把期间写入的新记录整份覆盖掉。
+        _playback.update { list ->
+            list.filter { rec -> rec.entryId in aliveEntryIds && rec.fileId in aliveFileIds }
+        }
+        _trackPrefs.update { list -> list.filter { it.fileId in aliveFileIds } }
         saveLibrary()
         savePlayback()
         saveTrackPrefs()
@@ -1339,35 +1346,28 @@ class LocalRepository(
      * 找不到归属且条目也没了，说明文件真的不在库里了，这条记录才作废。
      */
     private fun remapPlayback(entries: List<LibraryEntry>) {
-        val owner = HashMap<String, String>()
-        for (e in entries) for (f in e.files) owner[f.id] = e.id
-        val entryIds = entries.mapTo(HashSet()) { it.id }
-        val current = _playback.value
-        val next = current.mapNotNull { rec ->
-            val newEntryId = owner[rec.fileId]
-            when {
-                newEntryId != null && newEntryId != rec.entryId -> rec.copy(entryId = newEntryId)
-                newEntryId != null -> rec
-                // 文件这次没读到（目录临时不可用），条目还在：先留着，下次扫描再对
-                rec.entryId in entryIds -> rec
-                else -> null
-            }
+        // P1-1：必须走 update{}（CAS）。本方法在扫描收尾的 IO 协程里跑，而播放器 ticker 的
+        // saveProgress（主线程）随时可能并发写入新进度；「读 value → 算 next → 直接赋值」会
+        // 把这段窗口里的进度与 watchedFiles 累积整份覆盖掉（续播回退 / 已观看标记消失）。
+        var changed = false
+        _playback.update { current ->
+            val next = remapPlaybackRecords(current, entries)
+            changed = next != current
+            next
         }
-        if (next != current) {
-            _playback.value = next
-            savePlayback()
-        }
+        if (changed) savePlayback()
     }
 
     /** 轨道偏好只按 fileId 存：文件没了偏好跟着作废，条目 id 变化不影响它。 */
     private fun remapTrackPrefs(entries: List<LibraryEntry>) {
-        val aliveFileIds = entries.flatMapTo(HashSet()) { e -> e.files.map { it.id } }
-        val current = _trackPrefs.value
-        val next = current.filter { it.fileId in aliveFileIds }
-        if (next != current) {
-            _trackPrefs.value = next
-            saveTrackPrefs()
+        // 同 remapPlayback：CAS 更新，避免覆盖并发写入的新偏好。
+        var changed = false
+        _trackPrefs.update { current ->
+            val next = remapTrackPrefsList(current, entries)
+            changed = next != current
+            next
         }
+        if (changed) saveTrackPrefs()
     }
 
     /**
@@ -1449,7 +1449,7 @@ class LocalRepository(
         return scope.launch(Dispatchers.IO) {
             // 返回 false 只代表「这次真的写失败了」，磁盘上仍是旧内容；版本号没推进，
             // 下一次任意保存都会把最新整份快照补上。这里留痕，便于从日志看出重启回退的根因。
-            val ok = libraryGate.write(version) { libraryStore.write(entriesSerializer, entries) }
+            val ok = libraryGate.write(version) { libraryStore.writeAll(entries) }
             if (!ok) Log.w(TAG, "媒体库落盘失败（版本 $version），下次保存会重试")
         }
     }
@@ -1867,7 +1867,7 @@ class LocalRepository(
 
     override fun listBackups() = backupManager.listBackups()
 
-    override suspend fun exportBackup(stamp: String) = withContext(Dispatchers.IO) {
+    override suspend fun exportBackup(stamp: String): ExportResult = withContext(Dispatchers.IO) {
         // 导出前把内存里的最新状态落盘：刮削/播放进度可能在内存里还没写进 JSON，
         // 直接打包会导出一份"旧"数据。用 updateSettings 的 transform 只刷新 settings 不够，
         // 这里显式 flush 关键文件（实现见下方 flushForBackup）。
@@ -1875,7 +1875,18 @@ class LocalRepository(
         // 直播源缓存平时按源分文件存（iptv/ + 索引，不进备份白名单）：导出前合并成一份
         // 最新整表写回 iptv_cache.json，备份包仍只含旧文件名，恢复链路对新旧版本都通。
         runCatching { iptvService.exportLegacySnapshot() }
-        backupManager.export(stamp)
+        // 2.3.0（L1 / 备份 v2）：媒体库在 SQLite 里，先 checkpoint 并复制一份一致快照给
+        // 备份（包内条目名 library.db）；旧 JSON 回退模式仍按 library.json 导出。
+        when (val snapshot = libraryStore.exportSnapshot()) {
+            is LibraryExportSnapshot.Failed ->
+                ExportResult.Failure(text(TextId.BACKUP_EXPORT_FAILED))
+            is LibraryExportSnapshot.LegacyJson -> backupManager.export(stamp)
+            is LibraryExportSnapshot.Ready -> try {
+                backupManager.export(stamp, mapOf(BackupManager.LIBRARY_DB to snapshot.file))
+            } finally {
+                snapshot.file.delete()
+            }
+        }
     }
 
     override fun inspectBackup(name: String) = backupManager.inspect(name)
@@ -1893,14 +1904,31 @@ class LocalRepository(
      *   （连 live_probe.wal 增量日志一起清，避免恢复前的旧日志重放回来顶掉恢复值）。
      */
     override suspend fun restoreBackup(name: String) = withContext(Dispatchers.IO) {
-        val result = backupManager.restore(name)
-        if (result is com.eleventv.tv.data.store.RestoreResult.Success) {
-            init()
-            iptvService.invalidate()
-            liveProbeService.invalidate()
-            _liveProbe.value = emptyMap()
+        // P1-3：与扫描 / 刮削互斥。恢复期间若有扫描或刮削在跑，它们收尾时的
+        // publishLibrary + saveLibrary 会在 restore 之后把恢复回来的媒体库覆盖掉（甚至写回
+        // 磁盘），表现为「恢复后设置是新的、媒体库还是旧的/混合的」。这里等它们结束再恢复。
+        // 锁顺序与 exportNfo 一致：scanMutex → scrapeMutex；scan() 内部对 scrapeMutex 只
+        // 用 tryLock，不会反向阻塞。
+        scanMutex.withLock {
+            scrapeMutex.withLock {
+                // 2.3.0（L1）：恢复会替换 library.db 或写回 library.json 触发重新迁移。
+                // 先关掉 SQLite 连接（连接关闭时 WAL 自动 checkpoint/清理），避免旧连接继续
+                // 指向已被替换的文件；恢复成功后的 init() -> readAll() 会按恢复内容重新打开/迁移。
+                libraryStore.close()
+                val result = backupManager.restore(name)
+                if (result is com.eleventv.tv.data.store.RestoreResult.Success) {
+                    // 备份不含 scan_snapshot.json：恢复后旧快照可能与恢复出来的库/服务器组合
+                    // 错位（下一轮增量扫描按旧快照回放文件列表）。作废它，强制下一轮全量重建。
+                    runCatching { scanSnapshotStore.write(scanSnapshotSerializer, ScanSnapshot()) }
+                        .onFailure { Log.w(TAG, "恢复备份后作废扫描快照失败：${it.message}") }
+                    init()
+                    iptvService.invalidate()
+                    liveProbeService.invalidate()
+                    _liveProbe.value = emptyMap()
+                }
+                result
+            }
         }
-        result
     }
 
     override fun backupDir(): String = backupManager.dir().absolutePath
@@ -1918,7 +1946,7 @@ class LocalRepository(
             if (srv.id in passwordNeedsRefill) srv else srv.copy(password = SecretBox.seal(srv.password))
         }) }
         runCatching { settingsStore.write(com.eleventv.tv.data.model.AppSettings.serializer(), _settings.value) }
-        runCatching { libraryStore.write(entriesSerializer, _library.value.entries) }
+        runCatching { libraryStore.writeAll(_library.value.entries) }
         runCatching { playbackStore.write(playbackSerializer, _playback.value) }
         runCatching { trackPrefStore.write(trackPrefSerializer, _trackPrefs.value) }
         runCatching { liveFavoritesStore.write(liveFavoritesSerializer, _liveFavorites.value) }
@@ -2064,6 +2092,50 @@ internal fun playbackWithProgress(
     // 同一条目只留最新那条记录（filterNot + 追加 = 「替换或插入」），
     // 其它条目的记录原样保留——这正是并发下最容易被整体覆盖掉的部分
     return current.filterNot { it.entryId == entryId } + record
+}
+
+/**
+ * 「扫描后把播放记录按文件路径挂回当前条目 id」的纯函数（P1-1）——
+ * [LocalRepository.remapPlayback] 里 `_playback.update { }` 的变换体。
+ *
+ * 抽成纯函数的理由与 [playbackWithProgress] 相同：这段逻辑只能在并发下暴露问题。
+ * 旧实现是「读 `_playback.value` → 算 next → 直接赋值」，扫描收尾（IO 协程）与播放器
+ * ticker 的 `saveProgress`（主线程）并发时，期间写入的新进度 / `watchedFiles` 会被旧快照
+ * 整份覆盖。改成 `update {}` 后，变换体每次拿到的是 CAS 循环里的最新列表。
+ *
+ * 归属规则：
+ * - 文件还在（`owner[fileId]` 有值）→ 挂到它当前所属条目的 id 上；
+ * - 文件这次没读到（目录临时不可用）但条目还在 → 原样保留，下次扫描再对；
+ * - 条目与文件都不在 → 丢弃。
+ */
+internal fun remapPlaybackRecords(
+    current: List<PlaybackRecord>,
+    entries: List<LibraryEntry>,
+): List<PlaybackRecord> {
+    val owner = HashMap<String, String>()
+    for (e in entries) for (f in e.files) owner[f.id] = e.id
+    val entryIds = entries.mapTo(HashSet()) { it.id }
+    return current.mapNotNull { rec ->
+        val newEntryId = owner[rec.fileId]
+        when {
+            newEntryId != null && newEntryId != rec.entryId -> rec.copy(entryId = newEntryId)
+            newEntryId != null -> rec
+            rec.entryId in entryIds -> rec
+            else -> null
+        }
+    }
+}
+
+/**
+ * 「扫描后裁掉已不存在文件的轨道偏好」的纯函数（P1-1）——
+ * [LocalRepository.remapTrackPrefs] 里 `_trackPrefs.update { }` 的变换体。
+ */
+internal fun remapTrackPrefsList(
+    current: List<TrackPref>,
+    entries: List<LibraryEntry>,
+): List<TrackPref> {
+    val aliveFileIds = entries.flatMapTo(HashSet()) { e -> e.files.map { it.id } }
+    return current.filter { it.fileId in aliveFileIds }
 }
 
 /**
