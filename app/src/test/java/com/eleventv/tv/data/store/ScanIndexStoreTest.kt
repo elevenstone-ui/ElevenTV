@@ -174,6 +174,65 @@ class ScanIndexStoreTest {
     }
 
     @Test
+    fun `pure verifiedAt refresh within interval writes nothing on stable index`() {
+        // 复现真机每轮扫描的行为：内容与 stableRounds 都不变，只有叶子 verifiedAt 刷成当前时间
+        val fake = FakePersistence()
+        val s = store(fake)
+        val t0 = 1_000_000_000_000L
+        val first = snapshot("a" to dir("fp-a", verifiedAt = t0), "b" to dir("fp-b", verifiedAt = t0))
+        assertTrue(s.write(first, fullCheckAt = t0))
+        val applyBefore = fake.applyCalls
+
+        // 5 分钟后：verifiedAt 全部刷新 +0.3s，但都在 12h 阈值内 → 零写盘
+        val refreshed = snapshot(
+            "a" to dir("fp-a", verifiedAt = t0 + 5 * 60 * 1000L),
+            "b" to dir("fp-b", verifiedAt = t0 + 5 * 60 * 1000L),
+        )
+        assertTrue("阈值内纯刷新应零写盘", s.write(refreshed, fullCheckAt = null))
+        assertEquals("不得触发 applyChange", applyBefore, fake.applyCalls)
+        assertEquals("不得触发 rewriteAll", 1, fake.rewriteCalls)
+
+        // 跨过 12h 阈值：一次 applyChange 把两行新鲜度刷新落盘
+        val stale = snapshot(
+            "a" to dir("fp-a", verifiedAt = t0 + 12L * 3600 * 1000),
+            "b" to dir("fp-b", verifiedAt = t0 + 12L * 3600 * 1000),
+        )
+        assertTrue(s.write(stale, fullCheckAt = null))
+        assertEquals("跨阈值刷新一次", applyBefore + 1, fake.applyCalls)
+        assertEquals(setOf("a", "b"), fake.lastUpserts.map { it.first }.toSet())
+        assertTrue(fake.lastDeletes.isEmpty())
+    }
+
+    @Test
+    fun `content change always writes even when verifiedAt refresh is merged`() {
+        val fake = FakePersistence()
+        val s = store(fake)
+        val t0 = 1_000_000_000_000L
+        s.write(
+            snapshot(
+                "a" to dir("fp-a", verifiedAt = t0),
+                "b" to dir("fp-b", verifiedAt = t0),
+                "c" to dir("fp-c", verifiedAt = t0),
+            ),
+            fullCheckAt = t0,
+        )
+        val applyBefore = fake.applyCalls
+        // 只有 b 内容变化；a/c 只刷新 verifiedAt（阈值内）→ 只 upsert b
+        assertTrue(
+            s.write(
+                snapshot(
+                    "a" to dir("fp-a", verifiedAt = t0 + 60_000L),
+                    "b" to dir("fp-b2", verifiedAt = t0 + 60_000L),
+                    "c" to dir("fp-c", verifiedAt = t0 + 60_000L),
+                ),
+                fullCheckAt = null,
+            ),
+        )
+        assertEquals(applyBefore + 1, fake.applyCalls)
+        assertEquals("只写内容变化的目录", listOf("b"), fake.lastUpserts.map { it.first })
+    }
+
+    @Test
     fun `disappeared dirs are deleted in incremental write`() {
         val fake = FakePersistence()
         val s = store(fake)

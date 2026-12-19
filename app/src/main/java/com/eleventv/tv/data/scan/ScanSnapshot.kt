@@ -60,8 +60,12 @@ data class ScanSnapshot(
          * 连续多少轮扫描该目录指纹与上一轮一致（M4）。
          *
          * 首次/指纹变化归零；每命中一轮 +1（封顶 [MAX_STABLE_ROUNDS]）。
-         * 深层 TTL 回放要求子树根至少连续 [DEEP_STABLE_ROUNDS] 轮未变化，
+         * 深层 TTL 回放要求子树根至少连续 [DEEP_REPLAY_STABLE_ROUNDS] 轮未变化，
          * 避免刚改完的目录立刻被 TTL 跳过。
+         *
+         * 2.3.3 / L3 写放大治理：封顶值取回放所需轮数（2），不再继续累加。
+         * 之前累加到 1000 会让未变更目录的 stableRounds 每轮 +1 → 索引行每轮都
+         * 「变了」→ 真机上增量 diff 永远命中全表 upsert（零写盘形同虚设）。
          */
         val stableRounds: Int = 0,
     )
@@ -89,8 +93,13 @@ data class ScanSnapshot(
          */
         const val VERSION = 3
 
-        /** 相邻两轮都未变化的目录最多记到多少轮（防 Int 溢出，也不影响 TTL 判定） */
-        const val MAX_STABLE_ROUNDS = 1000
+        /**
+         * 相邻两轮都未变化的目录最多记到多少轮。
+         *
+         * 取深层 TTL 回放要求的轮数（`DEEP_REPLAY_STABLE_ROUNDS = 2`）：达到即可回放，
+         * 再往上累加对判定毫无意义，只会让索引行每轮变化、破坏 L3 增量写（2.3.3）。
+         */
+        const val MAX_STABLE_ROUNDS = 2
         private const val HEX = "0123456789abcdef"
 
         /** 一个文件的签名：name:size:mtime。任一变化都算不同。 */

@@ -65,19 +65,20 @@ class ScanIndexTest {
 
     @Test
     fun `diff detects changes in every DirSnapshot field`() {
-        // 任一字段变化都算内容变化——回放内容依赖全部字段，漏一个就会读到陈旧快照
-        val base = dir("fp", verifiedAt = 100L, stableRounds = 2)
+        // 内容/回放前提字段任一变化都必须落盘；verifiedAt 只有跨过刷新阈值才算变化（2.3.3）
+        val t0 = 1_000_000_000_000L
+        val base = dir("fp", verifiedAt = t0, stableRounds = 2)
         val variants = listOf(
-            dir("fp2", verifiedAt = 100L, stableRounds = 2),
-            dir("fp", verifiedAt = 200L, stableRounds = 2),
-            dir("fp", verifiedAt = 100L, stableRounds = 3),
-            dir("fp", verifiedAt = 100L, stableRounds = 2).copy(
+            dir("fp2", verifiedAt = t0, stableRounds = 2),
+            dir("fp", verifiedAt = t0 + VERIFIED_AT_REFRESH_INTERVAL_MS, stableRounds = 2),
+            dir("fp", verifiedAt = t0, stableRounds = 1),
+            dir("fp", verifiedAt = t0, stableRounds = 2).copy(
                 files = listOf(ScanSnapshot.SnapFile("e01.mkv", 1L, 1L)),
             ),
-            dir("fp", verifiedAt = 100L, stableRounds = 2).copy(
+            dir("fp", verifiedAt = t0, stableRounds = 2).copy(
                 subDirs = listOf(ScanSnapshot.SnapDir("Season 1", 9L)),
             ),
-            dir("fp", verifiedAt = 100L, stableRounds = 2).copy(
+            dir("fp", verifiedAt = t0, stableRounds = 2).copy(
                 nfoFiles = listOf(ScanSnapshot.SnapFile("e01.nfo", 1L, 1L)),
             ),
         )
@@ -85,6 +86,55 @@ class ScanIndexTest {
             val change = diffScanDirs(linkedMapOf("k" to base), linkedMapOf("k" to v))
             assertEquals("变体 $idx 应被识别为变化", listOf("k"), change.upserts.map { it.first })
         }
+    }
+
+    @Test
+    fun `pure verifiedAt refresh within interval is merged into no upsert`() {
+        // 真机每轮扫描都会把叶子 verifiedAt 刷成当前时间；阈值内合并 → 零写盘（2.3.3 核心）
+        val t0 = 1_000_000_000_000L
+        val old = linkedMapOf("k" to dir("fp", verifiedAt = t0, stableRounds = 2))
+        for (delta in listOf(1L, 5 * 60 * 1000L, VERIFIED_AT_REFRESH_INTERVAL_MS - 1)) {
+            val new = linkedMapOf("k" to dir("fp", verifiedAt = t0 + delta, stableRounds = 2))
+            val change = diffScanDirs(old, new)
+            assertTrue("verifiedAt 刷新 $delta ms 在阈值内应零写盘", change.isEmpty)
+        }
+    }
+
+    @Test
+    fun `verifiedAt refresh at or beyond interval triggers one upsert`() {
+        val t0 = 1_000_000_000_000L
+        val old = linkedMapOf("k" to dir("fp", verifiedAt = t0, stableRounds = 2))
+        for (delta in listOf(VERIFIED_AT_REFRESH_INTERVAL_MS, VERIFIED_AT_REFRESH_INTERVAL_MS + 1, 30L * 3600 * 1000)) {
+            val new = linkedMapOf("k" to dir("fp", verifiedAt = t0 + delta, stableRounds = 2))
+            val change = diffScanDirs(old, new)
+            assertEquals("跨过阈值 $delta ms 必须刷新落盘一次", listOf("k"), change.upserts.map { it.first })
+        }
+    }
+
+    @Test
+    fun `verifiedAt clock rollback always upserts`() {
+        // 持久化了「未来时间」会让 deepSubtreeReplayable 的 verifiedAt > now 判定永远失败，必须立刻覆盖
+        val t0 = 1_000_000_000_000L
+        val old = linkedMapOf("k" to dir("fp", verifiedAt = t0, stableRounds = 2))
+        val new = linkedMapOf("k" to dir("fp", verifiedAt = t0 - 1L, stableRounds = 2))
+        assertEquals(listOf("k"), diffScanDirs(old, new).upserts.map { it.first })
+    }
+
+    @Test
+    fun `verifiedAt from zero always upserts even for tiny delta`() {
+        // 旧快照没有 verifiedAt（0 = 从未完整校验）→ 必须立刻落盘把基线立起来
+        val old = linkedMapOf("k" to dir("fp", verifiedAt = 0L, stableRounds = 2))
+        val new = linkedMapOf("k" to dir("fp", verifiedAt = 1L, stableRounds = 2))
+        assertEquals(listOf("k"), diffScanDirs(old, new).upserts.map { it.first })
+    }
+
+    @Test
+    fun `custom refresh interval is honored by diff`() {
+        val t0 = 1_000_000_000_000L
+        val old = linkedMapOf("k" to dir("fp", verifiedAt = t0, stableRounds = 2))
+        val new = linkedMapOf("k" to dir("fp", verifiedAt = t0 + 500L, stableRounds = 2))
+        assertTrue(diffScanDirs(old, new, refreshIntervalMs = 1_000L).isEmpty)
+        assertFalse(diffScanDirs(old, new, refreshIntervalMs = 400L).isEmpty)
     }
 
     @Test

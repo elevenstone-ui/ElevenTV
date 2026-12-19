@@ -247,8 +247,8 @@ class ScannerDeepParallelTest {
             snap4.dirs.getValue("s|sh|R/Cat/Show").verifiedAt,
         )
         assertEquals(
-            "被回放子树累计一轮未变",
-            3,
+            "被回放子树累计一轮未变，但 2.3.3 起封顶在回放所需轮数（2），避免每轮变化破坏增量写",
+            2,
             snap4.dirs.getValue("s|sh|R/Cat/Show").stableRounds,
         )
         assertEquals(
@@ -267,7 +267,11 @@ class ScannerDeepParallelTest {
             expiredAt,
             r5.newSnapshot.dirs.getValue("s|sh|R/Cat/Show").verifiedAt,
         )
-        assertEquals(4, r5.newSnapshot.dirs.getValue("s|sh|R/Cat/Show").stableRounds)
+        assertEquals(
+            "实扫后连续未变轮次仍封顶 2",
+            ScanSnapshot.MAX_STABLE_ROUNDS,
+            r5.newSnapshot.dirs.getValue("s|sh|R/Cat/Show").stableRounds,
+        )
     }
 
     @Test
