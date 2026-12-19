@@ -329,7 +329,7 @@ class Scanner internal constructor(
                         limiter, reuseNfo, concurrency,
                     )
                 }
-                // NFS：一次扫描一条会话，结束时 UMNT
+                // NFS：一次扫描一条会话，结束时直接关连接（2.3.5 起不再发 UMNT）
                 StorageProtocol.NFS -> NfsStorage(server).use { nfs ->
                     walkRoots(
                         nfs, server, onFile, snap, skippedDeepPaths, onNfo,

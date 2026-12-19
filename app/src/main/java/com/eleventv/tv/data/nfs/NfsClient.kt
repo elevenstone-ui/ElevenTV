@@ -35,7 +35,6 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 重连（由调用方重试）。
  */
 class NfsClient private constructor(
-    private val exportPath: String,
     private val mountConn: RpcTransport,
     private val nfsConn: RpcTransport,
     private val authSys: ByteArray,
@@ -184,19 +183,10 @@ class NfsClient private constructor(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        // UMNT 只是通知，失败不影响本地资源释放
-        runCatching {
-            val w = XdrWriter(128).apply { string(exportPath) }
-            mountConn.call(
-                NfsConst.PROG_MOUNT,
-                NfsConst.VERS_MOUNT,
-                NfsConst.MOUNT_UMNT,
-                authSys,
-                w.raw(),
-                maxReplyBytes = 4096,
-                opLabel = "UMNT",
-            )
-        }
+        // 2.3.5（审查 P1-3 / 2.2.37 P1-4）：不再发 UMNT。
+        // UMNT 只是通知，NFSv3 无状态、服务端会在超时后自行清理；而半死连接（NAS 断电但
+        // TCP 未 RST）下在 mountConn 上等 UMNT 应答会阻塞满整个 ioTimeoutMs（30s）——
+        // 扫描 finally 的 NfsStorage.use 与播放器退出线程都会被卡住。直接关两条连接。
         runCatching { mountConn.close() }
         runCatching { nfsConn.close() }
         fhCache.clear()
@@ -734,7 +724,6 @@ class NfsClient private constructor(
                 val readMax = sizes?.first ?: DEFAULT_XFER
                 val writeMax = sizes?.second ?: DEFAULT_XFER
                 return NfsClient(
-                    exportPath = exportPath,
                     mountConn = mountConn,
                     nfsConn = nfsConn,
                     authSys = auth,

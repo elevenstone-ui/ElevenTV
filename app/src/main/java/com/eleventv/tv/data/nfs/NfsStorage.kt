@@ -7,8 +7,9 @@ import com.eleventv.tv.data.storage.RemoteStorage
 /**
  * 把 NFSv3 会话适配成通用 [RemoteStorage]（扫描、NFO 导入/导出共用）。
  *
- * 每次 `use` 建立一条独立会话并在结束时 UMNT；NFSv3 无状态，不需要像 SMB 那样维护
- * 长连接池。播放走 [NfsDataSource]，自己管理重连。
+ * 每次 `use` 建立一条独立会话并在结束时直接关连接（2.3.5 起不再发 UMNT——NFSv3 无状态、
+ * 服务端超时自清，半死连接下等应答会阻塞 30s）；不需要像 SMB 那样维护长连接池。
+ * 播放走 [NfsDataSource]，自己管理重连。
  */
 class NfsStorage(private val server: SmbServer) : RemoteStorage {
 

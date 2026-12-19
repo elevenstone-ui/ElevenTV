@@ -279,6 +279,21 @@ class NfsClientTest {
     }
 
     @Test
+    fun `关闭连接不再发 UMNT 且立即返回`() {
+        val c = connect()
+        c.list("movies")
+        val begin = System.nanoTime()
+        c.close()
+        val elapsedMs = (System.nanoTime() - begin) / 1_000_000
+        assertTrue("close() 不应等待 UMNT 应答，实际 ${elapsedMs}ms", elapsedMs < 300)
+        assertEquals(
+            "2.3.5 起 close() 不再发 UMNT（半死连接下等应答会阻塞 30s）",
+            0,
+            fake.umntCalls.get(),
+        )
+    }
+
+    @Test
     fun `AUTH_SYS 凭证体按 XDR 编码`() {
         val body = buildAuthSys(1200, 1300)
         val r = XdrReader(body)
@@ -376,6 +391,7 @@ private class FakeNfsServer : Closeable {
     val readdirPlusCalls = AtomicInteger(0)
     val readdirCalls = AtomicInteger(0)
     val lookupCalls = AtomicInteger(0)
+    val umntCalls = AtomicInteger(0)
     val lastUid = AtomicInteger(-1)
     val lastGid = AtomicInteger(-1)
 
@@ -512,7 +528,10 @@ private class FakeNfsServer : Closeable {
         }
         100005 -> when (proc) {
             1 -> mnt(args)
-            3 -> XdrWriter().apply { u32(0) }.raw() // UMNT
+            3 -> {
+                umntCalls.incrementAndGet()
+                XdrWriter().apply { u32(0) }.raw() // UMNT
+            }
             else -> XdrWriter().apply { u32(0) }.raw()
         }
         100003 -> nfs(proc, args)

@@ -691,6 +691,8 @@
     <string name="live_connecting">Connecting to the live stream…</string>
     <string name="live_signal_lost">Live signal lost</string>
     <string name="live_err_unreachable">Cannot reach this channel — the source may be dead. Retry later or switch source.</string>
+    <string name="live_err_timeout">Connection timed out — the source is slow or dead. Retry later or switch source.</string>
+    <string name="live_err_not_found">Channel address not found (404) — the source may be dead. Try another source.</string>
     <string name="live_err_forbidden_fmt">Server refused (%1$s) — this channel may need a different access source</string>
     <string name="live_err_generic_fmt">Playback failed (%1$s) — this channel may be unavailable</string>
     <string name="player_file_changed">The episode changed; playing the default one</string>

@@ -691,6 +691,8 @@
     <string name="live_connecting">正在连接直播流…</string>
     <string name="live_signal_lost">直播信号中断</string>
     <string name="live_err_unreachable">连不上该频道，源可能失效，稍后重试或换个源</string>
+    <string name="live_err_timeout">连接超时，该频道源响应太慢或已失效，稍后重试或换个源</string>
+    <string name="live_err_not_found">该频道地址不存在（404），源可能已失效，换个源试试</string>
     <string name="live_err_forbidden_fmt">服务端拒绝（%1$s），该台可能需要不同的访问来源</string>
     <string name="live_err_generic_fmt">播放失败（%1$s），该台可能暂时不可用</string>
     <string name="player_file_changed">该集已变更，将播放默认集</string>

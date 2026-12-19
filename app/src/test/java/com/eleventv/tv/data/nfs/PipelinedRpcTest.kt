@@ -184,6 +184,66 @@ class PipelinedRpcTest {
     }
 
     @Test
+    fun `半条 record 超时后连接判死并快速失败而非流错位继续读`() {
+        // 审查 P1-1：服务端发 record 头 + 半截 body 后静默超过 readTimeout。
+        // 旧实现把中途超时当空闲超时 continue → 残余字节被当新 record 头，连接永久错位；
+        // 修复后必须判连接不可恢复（isOpen()==false）并唤醒等待者，后续调用快速失败。
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val release = CountDownLatch(1)
+        val serverThread = thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { s ->
+                    val input = BufferedInputStream(s.getInputStream())
+                    val output = BufferedOutputStream(s.getOutputStream())
+                    readCall(input) ?: return@use
+                    val header = (0x8000_0000.toInt()) or 64
+                    output.write((header ushr 24) and 0xFF)
+                    output.write((header ushr 16) and 0xFF)
+                    output.write((header ushr 8) and 0xFF)
+                    output.write(header and 0xFF)
+                    output.write(byteArrayOf(0, 0, 0, 1)) // 半条 body 后静默
+                    output.flush()
+                    release.await(4, TimeUnit.SECONDS)
+                }
+            }
+        }
+        val conn = PipelinedRpcConnection.open(
+            "127.0.0.1", server.localPort, 2_000, 400, "test", maxInFlight = 2,
+        )
+        try {
+            val err = AtomicReference<Throwable?>(null)
+            val begin = System.nanoTime()
+            val t = thread(isDaemon = true) { try { callResult(conn, 1) } catch (e: Throwable) { err.set(e) } }
+            t.join(3_000)
+            val elapsed = (System.nanoTime() - begin) / 1_000_000
+            assertFalse("在途调用不能挂住", t.isAlive)
+            assertTrue("在途调用应以 NfsException 失败，实际: ${err.get()}", err.get() is NfsException)
+            assertTrue("应在超时附近失败(${elapsed}ms)", elapsed < 2_000)
+
+            // 关键：reader 端半条 record 超时后必须把连接判死（旧实现 isOpen 会一直为 true）
+            val deadline = System.currentTimeMillis() + 1_200
+            while (conn.isOpen() && System.currentTimeMillis() < deadline) Thread.sleep(20)
+            assertFalse("半条 record 中途超时必须判连接不可恢复", conn.isOpen())
+
+            // 后续调用必须快速失败，而不是排队/挂满超时
+            val t2 = System.nanoTime()
+            try {
+                callResult(conn, 2)
+                fail("连接已判死，后续调用应失败")
+            } catch (_: NfsException) {
+                // expected
+            }
+            val elapsed2 = (System.nanoTime() - t2) / 1_000_000
+            assertTrue("后续调用必须快速失败，实际 ${elapsed2}ms", elapsed2 < 300)
+        } finally {
+            release.countDown()
+            runCatching { conn.close() }
+            runCatching { server.close() }
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
     fun `在途上限为1时第二个请求排队等第一个完成`() {
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val order = ConcurrentLinkedQueue<Int>()

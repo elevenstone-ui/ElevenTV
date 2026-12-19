@@ -12,6 +12,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -214,12 +215,14 @@ class LivePlayerState(
         // 按错误码整型比对：原先比对的是不存在的常量字符串
         // "ERROR_CODE_IO_NON_200_HTTP_STATUS_CODE"（Media3 实际名为
         // ERROR_CODE_IO_BAD_HTTP_STATUS），403/404/500 永远落不到专用提示分支。
-        error = when (e.errorCode) {
-            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ->
-                context.getString(R.string.live_err_unreachable)
-            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
-                context.getString(R.string.live_err_forbidden_fmt, e.errorCode.toString())
-            else -> context.getString(R.string.live_err_generic_fmt, e.errorCodeName)
+        // 2.3.5（审查 P1-5 / 2.2.37 P1-7）：HTTP 分支取真实响应状态码（403/404/500），
+        // 不再把 Media3 错误码（2004 等）当状态码展示；404 与连接超时给专门文案。
+        // 映射逻辑收在纯函数 [liveErrorCopy] 里，JVM 单测直接钉住分支。
+        val copy = liveErrorCopy(e.errorCode, httpStatusOf(e), e.errorCodeName)
+        error = if (copy.arg != null) {
+            context.getString(copy.resId, copy.arg)
+        } else {
+            context.getString(copy.resId)
         }
         errorSelected = 0
         isBuffering = false
@@ -232,5 +235,51 @@ class LivePlayerState(
                 "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
         private const val HTTP_CONNECT_TIMEOUT_MS = 15_000
         private const val HTTP_READ_TIMEOUT_MS = 30_000
+
+        /**
+         * 从 PlaybackException 的 cause 链里取 HTTP 响应状态码（403/404/500 等）；
+         * 取不到返回 null（调用方回退到 errorCodeName，不展示 Media3 错误码）。
+         * 遍历 cause 链（限深 5 层）以兼容 Media3 不同版本的包装差异。
+         */
+        internal fun httpStatusOf(e: Throwable?): Int? {
+            var cur = e
+            var depth = 0
+            while (cur != null && depth < 5) {
+                if (cur is HttpDataSource.InvalidResponseCodeException) return cur.responseCode
+                cur = cur.cause
+                depth++
+            }
+            return null
+        }
     }
 }
+
+/**
+ * 直播错误的文案映射结果（2.3.5 / 审查 P1-5）：资源 id + 可选格式参数。
+ * 纯数据 + 纯函数，与 Android Context 解耦，便于 JVM 单测钉住每个错误分支。
+ */
+internal data class LiveErrorCopy(val resId: Int, val arg: String? = null)
+
+/**
+ * 直播播放错误 → 文案资源映射。
+ *
+ * - 坏 HTTP 状态：优先展示真实状态码（403/404/5xx）；404 走「频道不存在」专用文案，
+ *   不再把 Media3 错误码（如 2004）当作状态码显示（2.2.37 P1-7 / 审查 P1-5）；
+ * - 连接超时 / 文件不存在：各有专用文案；
+ * - 未知错误：回退到 errorCodeName（Media3 名称，不是数字码）。
+ */
+internal fun liveErrorCopy(errorCode: Int, httpStatus: Int?, errorCodeName: String): LiveErrorCopy =
+    when (errorCode) {
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ->
+            LiveErrorCopy(R.string.live_err_unreachable)
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+            LiveErrorCopy(R.string.live_err_timeout)
+        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
+            LiveErrorCopy(R.string.live_err_not_found)
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> when (httpStatus) {
+            404 -> LiveErrorCopy(R.string.live_err_not_found)
+            403 -> LiveErrorCopy(R.string.live_err_forbidden_fmt, "403")
+            else -> LiveErrorCopy(R.string.live_err_forbidden_fmt, httpStatus?.toString() ?: errorCodeName)
+        }
+        else -> LiveErrorCopy(R.string.live_err_generic_fmt, errorCodeName)
+    }

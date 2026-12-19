@@ -685,6 +685,8 @@
     <string name="live_connecting">正在連線直播串流…</string>
     <string name="live_signal_lost">直播訊號中斷</string>
     <string name="live_err_unreachable">連不上該頻道，源可能失效，稍後重試或換個源</string>
+    <string name="live_err_timeout">連線逾時，該頻道源回應太慢或已失效，稍後重試或換個源</string>
+    <string name="live_err_not_found">該頻道位址不存在（404），源可能已失效，換個源試試</string>
     <string name="live_err_forbidden_fmt">伺服器拒絕（%1$s），該台可能需要不同的存取來源</string>
     <string name="live_err_generic_fmt">播放失敗（%1$s），該台可能暫時無法使用</string>
     <string name="player_file_changed">該集已變更，將播放預設集</string>

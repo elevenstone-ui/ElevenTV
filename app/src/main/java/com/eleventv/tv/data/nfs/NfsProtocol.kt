@@ -395,9 +395,30 @@ internal class RpcConnection(
             return head + args
         }
 
-        /** 读取一条 record-marking 消息：支持分片，限制总大小防恶意大包。 */
+        /**
+         * 读取一条 record-marking 消息：支持分片，限制总大小防恶意大包。
+         *
+         * 2.3.5（审查 P1-1）：拆出「首字节」由调用方先读——管线 reader 用首字节超时
+         * 区分「空闲等待（可安全重试）」与「record 中途失败（流已错位，必须判死）」。
+         */
         fun readRecord(input: BufferedInputStream, maxBytes: Int): ByteArray {
-            val firstH = readU32Fully(input)
+            val b0 = input.read()
+            if (b0 < 0) throw IOException("unexpected EOF in RPC header")
+            return readRecordAfterFirstByte(input, b0, maxBytes)
+        }
+
+        /**
+         * 从已经读到的 record 头第 1 个字节 [b0] 继续读完整条 record。
+         *
+         * 调用方（[PipelinedRpcConnection.readerLoop]）必须保证：一旦字节已从流里消费，
+         * 中途任何 `SocketTimeoutException` / EOF 都不能重试读下一条 record，否则残余字节
+         * 会被当成新的 record 头，协议流永久错位（2.3.5 / 审查 P1-1）。
+         */
+        fun readRecordAfterFirstByte(input: BufferedInputStream, b0: Int, maxBytes: Int): ByteArray {
+            val b1 = readByteFully(input)
+            val b2 = readByteFully(input)
+            val b3 = readByteFully(input)
+            val firstH = (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
             val firstLast = (firstH and 0x8000_0000.toInt()) != 0
             val firstLen = firstH and 0x7FFF_FFFF
             if (firstLen > maxBytes) throw recordTooLarge(firstLen, maxBytes)
@@ -444,12 +465,17 @@ internal class RpcConnection(
             }
         }
 
+        private fun readByteFully(input: BufferedInputStream): Int {
+            val b = input.read()
+            if (b < 0) throw IOException("unexpected EOF in RPC header")
+            return b
+        }
+
         private fun readU32Fully(input: BufferedInputStream): Int {
-            val b0 = input.read()
-            val b1 = input.read()
-            val b2 = input.read()
-            val b3 = input.read()
-            if (b0 < 0 || b1 < 0 || b2 < 0 || b3 < 0) throw IOException("unexpected EOF in RPC header")
+            val b0 = readByteFully(input)
+            val b1 = readByteFully(input)
+            val b2 = readByteFully(input)
+            val b3 = readByteFully(input)
             return (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
         }
 
@@ -791,11 +817,76 @@ internal class PipelinedRpcConnection(
         }
     }
 
-    /** 单 reader 线程：读一条完整 record → 取 xid → 精确分发；不解析业务内容。 */
+    /**
+     * 单 reader 线程：读一条完整 record → 取 xid → 精确分发；不解析业务内容。
+     *
+     * 2.3.5（审查 P1-1）：record 中途超时不能当成空闲超时继续循环。
+     * `readRecord` 先读 4 字节 record 头再读 body，`soTimeout` 是**单次 read 调用**的超时：
+     * 若服务端发了头/半个 body 后静默，超时发生时流里已经消费掉半条 record，继续 `readRecord`
+     * 会把残余字节当新 record 头解析 → 协议流永久错位。这里把首字节读取单独拿出来：
+     * - 首字节**读到之前**超时 = 空闲等待，一个字节都没消费，可以安全 `continue`；
+     * - 首字节读到之后，后续任意读取失败（超时/EOF/IO）都判连接不可恢复并唤醒全部等待者。
+     */
     private fun readerLoop() {
         while (!closed.get() && !broken.get()) {
+            // 1) 空闲等待：读 record 头第 1 个字节；超时可安全重试
+            val first = try {
+                input.read()
+            } catch (e: SocketTimeoutException) {
+                continue
+            } catch (e: IOException) {
+                if (closed.get()) return
+                breakAndFailAll(
+                    NfsException(
+                        "NFS RPC reader io error: ${e.message ?: e.javaClass.simpleName}",
+                        e,
+                        text = text(TextId.NFS_IO_FAILED, "reader", e.message ?: e.javaClass.simpleName),
+                    ),
+                )
+                return
+            }
+            if (first < 0) {
+                if (closed.get()) return
+                breakAndFailAll(
+                    NfsException(
+                        "NFS RPC reader EOF",
+                        text = text(TextId.NFS_IO_FAILED, "reader", "EOF"),
+                    ),
+                )
+                return
+            }
+
+            // 2) 首字节已消费：读取剩余 record；任何失败都意味着流可能已错位 → 判死
+            val reply = try {
+                RpcConnection.readRecordAfterFirstByte(input, first, RpcConnection.MAX_REPLY_BYTES)
+            } catch (e: SocketTimeoutException) {
+                if (closed.get()) return
+                breakAndFailAll(
+                    NfsException(
+                        "NFS RPC reader timeout mid-record: ${e.message ?: e.javaClass.simpleName}",
+                        e,
+                        text = text(TextId.NFS_IO_FAILED, "reader", "mid-record timeout"),
+                    ),
+                )
+                return
+            } catch (e: IOException) {
+                if (closed.get()) return
+                breakAndFailAll(
+                    NfsException(
+                        "NFS RPC reader io error: ${e.message ?: e.javaClass.simpleName}",
+                        e,
+                        text = text(TextId.NFS_IO_FAILED, "reader", e.message ?: e.javaClass.simpleName),
+                    ),
+                )
+                return
+            } catch (e: Throwable) {
+                if (closed.get()) return
+                breakAndFailAll(NfsException("NFS RPC reader crashed: ${e.message}", e))
+                return
+            }
+
+            // 3) 分发（不解析业务内容）
             try {
-                val reply = RpcConnection.readRecord(input, RpcConnection.MAX_REPLY_BYTES)
                 if (reply.size < 4) {
                     breakAndFailAll(NfsException("RPC reply too short", text = text(TextId.NFS_BAD_REPLY, "short reply")))
                     return
@@ -810,19 +901,6 @@ internal class PipelinedRpcConnection(
                     continue
                 }
                 call.future.complete(reply)
-            } catch (e: java.net.SocketTimeoutException) {
-                // reader 空闲超时：连接还活着，继续等下一个应答；各调用的超时由 future 自己管
-                continue
-            } catch (e: IOException) {
-                if (closed.get()) return
-                breakAndFailAll(
-                    NfsException(
-                        "NFS RPC reader io error: ${e.message ?: e.javaClass.simpleName}",
-                        e,
-                        text = text(TextId.NFS_IO_FAILED, "reader", e.message ?: e.javaClass.simpleName),
-                    ),
-                )
-                return
             } catch (e: Throwable) {
                 if (closed.get()) return
                 breakAndFailAll(NfsException("NFS RPC reader crashed: ${e.message}", e))
