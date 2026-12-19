@@ -17,6 +17,7 @@ import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -494,6 +495,134 @@ class PipelinedRpcTest {
             assertNotNull(e.text) // NFS_CLOSED 有用户文案
         } finally {
             runCatching { server.close() }
+        }
+    }
+
+    // ---------------- 2.3.11（F-26）异步提交句柄 ----------------
+
+    private fun submitCall(
+        conn: PipelinedRpcConnection,
+        seq: Int,
+        waitSlot: Boolean = true,
+    ): RpcCallHandle? =
+        conn.submit(100003, 3, 6, null, callArgs(seq), opLabel = "READ#$seq", waitSlot = waitSlot)
+
+    @Test
+    fun `submit 与 await 支持并发在途且乱序应答按 xid 归位`() {
+        // F-26：预取依赖「先提交多个请求、再按顺序各自 await」，且应答可以乱序到达
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val serverThread = thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { s ->
+                    val input = BufferedInputStream(s.getInputStream())
+                    val output = BufferedOutputStream(s.getOutputStream())
+                    val c1 = readCall(input) ?: return@use
+                    val c2 = readCall(input) ?: return@use
+                    // 先回第二个，再回第一个
+                    writeRecord(output, reply(c2.first, c2.second * 10))
+                    writeRecord(output, reply(c1.first, c1.second * 10))
+                    Thread.sleep(150)
+                }
+            }
+        }
+        val conn = PipelinedRpcConnection.open(
+            "127.0.0.1", server.localPort, 2_000, 3_000, "test", maxInFlight = 2,
+        )
+        try {
+            val h1 = submitCall(conn, 1)
+            val h2 = submitCall(conn, 2)
+            assertNotNull("submit 应返回句柄", h1)
+            assertNotNull("submit 应返回句柄", h2)
+            assertEquals(10, h1!!.await().u32())
+            assertEquals(20, h2!!.await().u32())
+            val again = runCatching { h1.await() }.exceptionOrNull()
+            assertTrue("句柄只能消费一次，实际: $again", again is IllegalStateException)
+        } finally {
+            runCatching { conn.close() }
+            runCatching { server.close() }
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun `cancel 释放在途名额且迟到应答被丢弃`() {
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val serverThread = thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { s ->
+                    val input = BufferedInputStream(s.getInputStream())
+                    val output = BufferedOutputStream(s.getOutputStream())
+                    val c1 = readCall(input) ?: return@use
+                    val c2 = readCall(input) ?: return@use
+                    writeRecord(output, reply(c2.first, 222))
+                    // 已取消请求的迟到应答：客户端应丢弃且不影响连接
+                    writeRecord(output, reply(c1.first, 111))
+                    Thread.sleep(150)
+                }
+            }
+        }
+        // maxInFlight=1：若 cancel 不归还名额，第二个调用会排队到 queueTimeout(5s) 失败
+        val conn = PipelinedRpcConnection.open(
+            "127.0.0.1", server.localPort, 2_000, 3_000, "test", maxInFlight = 1,
+        )
+        try {
+            val h1 = submitCall(conn, 1)
+            assertNotNull(h1)
+            h1!!.cancel()
+            val again = runCatching { h1.await() }.exceptionOrNull()
+            assertTrue("取消后的句柄不应再可等待，实际: $again", again is IllegalStateException)
+
+            val begin = System.nanoTime()
+            assertEquals(222, callResult(conn, 2))
+            val elapsed = (System.nanoTime() - begin) / 1_000_000
+            assertTrue("cancel 后应立即释放名额，实际 ${elapsed}ms", elapsed < 2_000)
+            assertTrue("迟到的未知 xid 应答不应判死连接", conn.isOpen())
+        } finally {
+            runCatching { conn.close() }
+            runCatching { server.close() }
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun `无空闲名额时非等待提交返回 null 且不影响在途请求`() {
+        // 预取只尝试占用空闲名额（waitSlot=false）：名额占满时立即返回 null，不排队不阻塞
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val gotFirst = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val serverThread = thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { s ->
+                    val input = BufferedInputStream(s.getInputStream())
+                    val output = BufferedOutputStream(s.getOutputStream())
+                    val c = readCall(input) ?: return@use
+                    gotFirst.countDown()
+                    release.await(3, TimeUnit.SECONDS)
+                    writeRecord(output, reply(c.first, 111))
+                    Thread.sleep(150)
+                }
+            }
+        }
+        val conn = PipelinedRpcConnection.open(
+            "127.0.0.1", server.localPort, 2_000, 3_000, "test", maxInFlight = 1,
+        )
+        try {
+            val h = submitCall(conn, 1)
+            assertNotNull(h)
+            assertTrue(gotFirst.await(2, TimeUnit.SECONDS))
+            val begin = System.nanoTime()
+            val extra = submitCall(conn, 2, waitSlot = false)
+            val elapsed = (System.nanoTime() - begin) / 1_000_000
+            assertNull("名额占满时预取提交应直接返回 null", extra)
+            assertTrue("非等待提交不得排队阻塞，实际 ${elapsed}ms", elapsed < 300)
+            release.countDown()
+            assertEquals(111, h!!.await().u32())
+            assertTrue(conn.isOpen())
+        } finally {
+            release.countDown()
+            runCatching { conn.close() }
+            runCatching { server.close() }
+            serverThread.join(1_000)
         }
     }
 }

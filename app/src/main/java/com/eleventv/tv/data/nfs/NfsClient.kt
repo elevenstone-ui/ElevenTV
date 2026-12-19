@@ -477,7 +477,12 @@ class NfsClient private constructor(
         r.skip(8) // writeverf3
     }
 
-    /** 从 [fileOffset] 读至多 [length] 字节到 [target]，返回实际字节数。内部按 readMax 分块。 */
+    /**
+     * 从 [fileOffset] 读至多 [length] 字节到 [target]，返回实际字节数。内部按 readMax 分块。
+     *
+     * 2.3.11（F-26）：跨块顺序读且传输支持异步提交（管线模式）时，走 [readIntoWithPrefetch]
+     * 预发下一块；串行连接 / 单块读取仍走 [readIntoSerial]，行为与之前完全一致。
+     */
     internal fun readInto(
         fh: ByteArray,
         fileOffset: Long,
@@ -487,6 +492,23 @@ class NfsClient private constructor(
     ): Int {
         ensureOpen()
         if (length <= 0) return 0
+        if (length > readMax) {
+            val first = submitRead(fh, fileOffset, readMax, waitSlot = true)
+            if (first != null) {
+                return readIntoWithPrefetch(fh, first, fileOffset, target, targetOffset, length)
+            }
+        }
+        return readIntoSerial(fh, fileOffset, target, targetOffset, length)
+    }
+
+    /** 串行/同步路径：每块发 READ → 等应答 → 解析，语义与 2.3.10 一致。 */
+    private fun readIntoSerial(
+        fh: ByteArray,
+        fileOffset: Long,
+        target: ByteArray,
+        targetOffset: Int,
+        length: Int,
+    ): Int {
         var filled = 0
         var eof = false
         while (filled < length && !eof) {
@@ -497,30 +519,170 @@ class NfsClient private constructor(
                 u32(want)
             }
             val r = nfsCall(NfsConst.PROC_READ, w.raw(), "READ")
-            val status = r.u32()
-            if (status != NfsConst.OK) throw statusError("READ", "offset=${fileOffset + filled}", status)
-            readPostOpAttr(r) // file_attributes
-            val count = r.u32()
-            eof = r.bool()
-            if (count < 0 || count > want) {
-                throw badReply("READ count=$count want=$want")
-            }
-            val n = minOf(count, length - filled)
-            // 响应数据直接落进目标数组，不再先 opaque() 拷一份临时 ByteArray
-            val dataLen = r.opaqueInto(
-                dst = target,
+            val chunk = parseReadReply(
+                r = r,
+                target = target,
                 dstOffset = targetOffset + filled,
-                copyBytes = n,
-                maxBytes = maxOf(want, readMax) + 16,
+                maxLen = length - filled,
+                want = want,
+                atOffset = fileOffset + filled,
             )
-            if (count > dataLen) {
-                throw badReply("READ count=$count data=$dataLen")
-            }
-            if (n <= 0) break
-            filled += n
-            if (count == 0) break
+            if (chunk.bytes <= 0) break
+            filled += chunk.bytes
+            eof = chunk.eof
         }
         return filled
+    }
+
+    /**
+     * 2.3.11（F-26）：管线模式下的单流预取。
+     *
+     * 在等第 N 块应答之前先把第 N+1 块发出（只预取 1 块、只尝试占用空闲名额
+     * `waitSlot=false`，拿不到名额就不预取），把单流顺序读每块的「发请求 → 等应答」
+     * 往返叠起来，同时不挤占并发扫描/播放的在途名额。
+     *
+     * 边界处理：
+     * - 当前块 EOF / 已读够：预测发出的预取块 [RpcCallHandle.cancel] 作废（迟到应答被
+     *   reader 按未知 xid 丢弃，连接保持可用）；
+     * - 当前块短读且未 EOF：预取块按「满读」预测的偏移不可信，作废后从真实偏移重发；
+     * - 任何异常：finally 注销仍挂着的句柄并归还名额。
+     */
+    private fun readIntoWithPrefetch(
+        fh: ByteArray,
+        first: RpcCallHandle,
+        fileOffset: Long,
+        target: ByteArray,
+        targetOffset: Int,
+        length: Int,
+    ): Int {
+        var filled = 0
+        var eof = false
+        var cur: RpcCallHandle? = first
+        var curWant = readMax
+        var curOff = fileOffset
+        var pre: RpcCallHandle? = null
+        var preWant = 0
+        var preOff = 0L
+        try {
+            while (cur != null && filled < length && !eof) {
+                val handle = cur
+                cur = null
+                // 预发下一块：预测当前块满读，偏移 = curOff + curWant
+                if (filled + curWant < length) {
+                    preWant = minOf(length - (filled + curWant), readMax)
+                    preOff = curOff + curWant
+                    pre = try {
+                        submitRead(fh, preOff, preWant, waitSlot = false)
+                    } catch (t: Throwable) {
+                        // 预取提交失败（连接判死/关闭）时先归还当前块句柄名额再上抛
+                        handle.cancel()
+                        throw t
+                    }
+                }
+                val chunk = parseReadReply(
+                    r = handle.await(),
+                    target = target,
+                    dstOffset = targetOffset + filled,
+                    maxLen = length - filled,
+                    want = curWant,
+                    atOffset = curOff,
+                )
+                if (chunk.bytes <= 0) {
+                    pre?.cancel()
+                    pre = null
+                    break
+                }
+                filled += chunk.bytes
+                eof = chunk.eof
+                if (eof || filled >= length) {
+                    pre?.cancel()
+                    pre = null
+                    break
+                }
+                if (chunk.bytes != curWant) {
+                    // 短读且未 EOF：预取偏移是预测值不可信，作废后按真实偏移重发本块
+                    pre?.cancel()
+                    pre = null
+                    val want = minOf(length - filled, readMax)
+                    cur = submitRead(fh, fileOffset + filled, want, waitSlot = true)
+                        ?: break
+                    curWant = want
+                    curOff = fileOffset + filled
+                    continue
+                }
+                val next = pre
+                if (next != null) {
+                    pre = null
+                    cur = next
+                    curWant = preWant
+                    curOff = preOff
+                } else {
+                    val want = minOf(length - filled, readMax)
+                    cur = submitRead(fh, fileOffset + filled, want, waitSlot = true)
+                        ?: break
+                    curWant = want
+                    curOff = fileOffset + filled
+                }
+            }
+        } finally {
+            cur?.cancel()
+            pre?.cancel()
+        }
+        return filled
+    }
+
+    private class ReadChunk(val bytes: Int, val eof: Boolean)
+
+    private fun parseReadReply(
+        r: XdrReader,
+        target: ByteArray,
+        dstOffset: Int,
+        maxLen: Int,
+        want: Int,
+        atOffset: Long,
+    ): ReadChunk {
+        val status = r.u32()
+        if (status != NfsConst.OK) throw statusError("READ", "offset=$atOffset", status)
+        readPostOpAttr(r) // file_attributes
+        val count = r.u32()
+        val eof = r.bool()
+        if (count < 0 || count > want) {
+            throw badReply("READ count=$count want=$want")
+        }
+        val n = minOf(count, maxLen)
+        // 响应数据直接落进目标数组，不再先 opaque() 拷一份临时 ByteArray
+        val dataLen = r.opaqueInto(
+            dst = target,
+            dstOffset = dstOffset,
+            copyBytes = n,
+            maxBytes = maxOf(want, readMax) + 16,
+        )
+        if (count > dataLen) {
+            throw badReply("READ count=$count data=$dataLen")
+        }
+        return ReadChunk(n, eof)
+    }
+
+    private fun submitRead(
+        fh: ByteArray,
+        offset: Long,
+        want: Int,
+        waitSlot: Boolean,
+    ): RpcCallHandle? {
+        val w = XdrWriter(128).apply {
+            opaque(fh)
+            u64(offset)
+            u32(want)
+        }
+        return nfsConn.submit(
+            NfsConst.PROG_NFS,
+            NfsConst.VERS_NFS,
+            NfsConst.PROC_READ,
+            authSys,
+            w.raw(),
+            opLabel = "READ",
+            waitSlot = waitSlot,
+        )
     }
 
     private fun nfsCall(proc: Int, args: ByteArray, label: String): XdrReader =

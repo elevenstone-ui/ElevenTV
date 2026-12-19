@@ -144,7 +144,7 @@ class NfsClientTest {
     }
 
     @Test
-    fun `管线模式下端到端读写与串行结果一致`() {
+    fun `管线模式端到端读写与串行结果一致`() {
         // 开启 L2 管线后走同一套 NfsClient 逻辑：列目录、读小文件、分块随机读、写文件
         // 都必须与串行路径完全一致，证明接线（RpcTransport 二选一）正确。
         connect(pipelined = true).use { c ->
@@ -166,6 +166,75 @@ class NfsClientTest {
 
             c.writeFile("movies/new.txt", "pipeline".toByteArray())
             assertArrayEquals("pipeline".toByteArray(), c.readSmall("movies/new.txt", 64))
+        }
+    }
+
+    // ---------------- 2.3.11（F-26）NFS 单流预取 ----------------
+
+    @Test
+    fun `管线模式单流跨块读取预取下一块而串行模式不预取`() {
+        fake.concurrentReads = true
+        fake.readDelayMs = 40
+        // 跨 readMax(4096) 的 5000 字节单次读取：管线模式应预发第 2 块
+        connect(pipelined = true).use { c ->
+            c.openFile("movies/b.mkv").use { f ->
+                val buf = ByteArray(sample.size)
+                assertEquals(sample.size, f.read(0, buf, 0, buf.size))
+                assertArrayEquals(sample, buf)
+            }
+        }
+        assertTrue(
+            "管线模式跨块读取应预取下一块（在途 READ 峰值 ${fake.maxReadsInFlight.get()}）",
+            fake.maxReadsInFlight.get() >= 2,
+        )
+
+        fake.maxReadsInFlight.set(0)
+        connect(pipelined = false).use { c ->
+            c.openFile("movies/b.mkv").use { f ->
+                val buf = ByteArray(sample.size)
+                assertEquals(sample.size, f.read(0, buf, 0, buf.size))
+                assertArrayEquals(sample, buf)
+            }
+        }
+        assertEquals("串行模式不应预取（同时最多 1 个 READ 在途）", 1, fake.maxReadsInFlight.get())
+    }
+
+    @Test
+    fun `管线模式预取遇到 EOF 会作废预取块且连接仍可用`() {
+        fake.concurrentReads = true
+        fake.readDelayMs = 20
+        connect(pipelined = true).use { c ->
+            c.openFile("movies/b.mkv").use { f ->
+                // 4500 起读 6000：第 1 块请求 4096 但文件只剩 500（eof），
+                // 预测发出的第 2 块（offset 8596）应被作废
+                val buf = ByteArray(6000)
+                val n = f.read(4500, buf, 0, buf.size)
+                assertEquals(500, n)
+                assertArrayEquals(sample.copyOfRange(4500, 5000), buf.copyOf(n))
+            }
+            // 作废只注销 xid（迟到应答按未知 xid 丢弃），不应判死连接或串扰后续请求
+            assertArrayEquals("hello".toByteArray(), c.readSmall("movies/a.txt", 64))
+            c.openFile("movies/b.mkv").use { f ->
+                val head = ByteArray(300)
+                assertEquals(300, f.read(0, head, 0, head.size))
+                assertArrayEquals(sample.copyOfRange(0, 300), head)
+            }
+        }
+    }
+
+    @Test
+    fun `管线模式非 EOF 短读时按真实偏移重发且数据完整`() {
+        // 服务端每次 READ 只回 1000 字节且不置 EOF：预取按「满读」预测的偏移失效，
+        // 应作废预取块并从真实偏移重发，最终数据逐字节一致
+        fake.concurrentReads = true
+        fake.readCapPerReply = 1000
+        connect(pipelined = true).use { c ->
+            c.openFile("movies/b.mkv").use { f ->
+                val buf = ByteArray(sample.size)
+                assertEquals(sample.size, f.read(0, buf, 0, buf.size))
+                assertArrayEquals(sample, buf)
+            }
+            assertArrayEquals("hello".toByteArray(), c.readSmall("movies/a.txt", 64))
         }
     }
 
@@ -388,6 +457,14 @@ private class FakeNfsServer : Closeable {
     val staleFhs: MutableSet<String> = HashSet()
     var readdirPlusSupported: Boolean = true
     var mntStatus: Int = 0
+    /** 2.3.11（F-26）：并发处理同一连接上的 READ（模拟真实 nfsd 多线程），用于验证预取重叠 */
+    var concurrentReads: Boolean = false
+    /** 每次 READ 处理前的人为延迟，让并发在途可观测 */
+    var readDelayMs: Long = 0
+    /** 单次 READ 应答最多返回的字节数（模拟非 EOF 短读；默认不限制） */
+    var readCapPerReply: Int = Int.MAX_VALUE
+    val readsInFlight = AtomicInteger(0)
+    val maxReadsInFlight = AtomicInteger(0)
     val readdirPlusCalls = AtomicInteger(0)
     val readdirCalls = AtomicInteger(0)
     val lookupCalls = AtomicInteger(0)
@@ -445,22 +522,40 @@ private class FakeNfsServer : Closeable {
             try {
                 while (true) {
                     val rec = readRecord(input) ?: break
-                    val resp = handleCall(rec)
-                    val out = ByteArrayOutputStream(resp.size + 4)
-                    val header = 0x8000_0000.toInt() or resp.size
-                    out.write((header ushr 24) and 0xFF)
-                    out.write((header ushr 16) and 0xFF)
-                    out.write((header ushr 8) and 0xFF)
-                    out.write(header and 0xFF)
-                    out.write(resp)
-                    output.write(out.toByteArray())
-                    output.flush()
+                    if (concurrentReads && isReadCall(rec)) {
+                        pool.execute {
+                            val resp = handleCall(rec)
+                            runCatching { synchronized(output) { writeRecord(output, resp) } }
+                        }
+                    } else {
+                        val resp = handleCall(rec)
+                        synchronized(output) { writeRecord(output, resp) }
+                    }
                 }
             } catch (_: IOException) {
                 // 客户端关连接
             }
         }
     }
+
+    private fun writeRecord(output: BufferedOutputStream, resp: ByteArray) {
+        val out = ByteArrayOutputStream(resp.size + 4)
+        val header = 0x8000_0000.toInt() or resp.size
+        out.write((header ushr 24) and 0xFF)
+        out.write((header ushr 16) and 0xFF)
+        out.write((header ushr 8) and 0xFF)
+        out.write(header and 0xFF)
+        out.write(resp)
+        output.write(out.toByteArray())
+        output.flush()
+    }
+
+    /** CALL record 的第 6 个 u32 是 procedure 号（xid/msgtype/rpcvers/prog/vers/proc） */
+    private fun isReadCall(rec: ByteArray): Boolean = runCatching {
+        val r = XdrReader(rec)
+        repeat(5) { r.u32() }
+        r.u32() == NfsConst.PROC_READ
+    }.getOrDefault(false)
 
     private fun readRecord(input: BufferedInputStream): ByteArray? {
         val out = ByteArrayOutputStream()
@@ -664,24 +759,32 @@ private class FakeNfsServer : Closeable {
         NfsConst.PROC_READ -> {
             val fh = bytesToPath(a.opaque(128))
             val offset = a.u64()
-            val count = a.u32()
+            val requested = a.u32()
             val node = resolveFh(fh)
-            XdrWriter(1024).apply {
-                when {
-                    node == null -> u32(NfsConst.ERR_STALE)
-                    node.dir -> u32(NfsConst.ERR_ISDIR)
-                    else -> {
-                        val start = offset.coerceAtMost(node.data.size.toLong()).toInt()
-                        val end = (start + count).coerceAtMost(node.data.size)
-                        val slice = if (start <= end) node.data.copyOfRange(start, end) else ByteArray(0)
-                        u32(0)
-                        postAttr(node)
-                        u32(slice.size)
-                        bool(start + slice.size >= node.data.size)
-                        opaque(slice)
+            val inflight = readsInFlight.incrementAndGet()
+            maxReadsInFlight.accumulateAndGet(inflight) { x, y -> maxOf(x, y) }
+            try {
+                if (readDelayMs > 0) Thread.sleep(readDelayMs)
+                val count = if (readCapPerReply in 1 until requested) readCapPerReply else requested
+                XdrWriter(1024).apply {
+                    when {
+                        node == null -> u32(NfsConst.ERR_STALE)
+                        node.dir -> u32(NfsConst.ERR_ISDIR)
+                        else -> {
+                            val start = offset.coerceAtMost(node.data.size.toLong()).toInt()
+                            val end = (start + count).coerceAtMost(node.data.size)
+                            val slice = if (start <= end) node.data.copyOfRange(start, end) else ByteArray(0)
+                            u32(0)
+                            postAttr(node)
+                            u32(slice.size)
+                            bool(start + slice.size >= node.data.size)
+                            opaque(slice)
+                        }
                     }
-                }
-            }.raw()
+                }.raw()
+            } finally {
+                readsInFlight.decrementAndGet()
+            }
         }
         NfsConst.PROC_WRITE -> {
             val fh = bytesToPath(a.opaque(128))

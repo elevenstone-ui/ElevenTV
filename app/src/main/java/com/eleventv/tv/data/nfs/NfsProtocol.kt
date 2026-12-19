@@ -241,6 +241,18 @@ internal class XdrReader(private val data: ByteArray, start: Int = 0) {
  * 抽接口是为了让 [NfsClient] 按服务器开关二选一，而两条路径各自独立、互不污染：
  * 串行路径保留 2.2.29 的原子关闭语义，管线路径单独可测。
  */
+/**
+ * 一次已提交但尚未取回复的异步 RPC 调用句柄（2.3.11 / F-26 单流预取）。
+ *
+ * - [await]：等待应答并解析；只能消费一次，失败抛 [NfsException] / [CancellationException]；
+ * - [cancel]：放弃等待，注销 xid 并归还在途名额，不判死连接、不阻塞等服务端应答；
+ *   迟到的应答到达后因查不到 xid 被 reader 丢弃（与超时作废同一机制）。
+ */
+internal interface RpcCallHandle {
+    fun await(): XdrReader
+    fun cancel()
+}
+
 internal interface RpcTransport : Closeable {
     fun call(
         prog: Int,
@@ -251,6 +263,23 @@ internal interface RpcTransport : Closeable {
         maxReplyBytes: Int = RpcConnection.MAX_REPLY_BYTES,
         opLabel: String = "rpc($prog/$proc)",
     ): XdrReader
+
+    /**
+     * 异步提交一次调用（仅管线连接支持）。默认返回 null 表示不支持，调用方退回同步 [call]。
+     *
+     * @param waitSlot=false 时只在有空闲在途名额时提交，拿不到返回 null（预取不能挤占
+     *   并发扫描/播放的在途名额，也不排队等待）；true 时与 [call] 相同地排队等待名额。
+     */
+    fun submit(
+        prog: Int,
+        vers: Int,
+        proc: Int,
+        authBody: ByteArray?,
+        args: ByteArray,
+        maxReplyBytes: Int = RpcConnection.MAX_REPLY_BYTES,
+        opLabel: String = "rpc($prog/$proc)",
+        waitSlot: Boolean = true,
+    ): RpcCallHandle? = null
 
     fun isOpen(): Boolean
 }
@@ -754,6 +783,28 @@ internal class PipelinedRpcConnection(
         maxReplyBytes: Int,
         opLabel: String,
     ): XdrReader {
+        val handle = submit(prog, vers, proc, authBody, args, maxReplyBytes, opLabel, waitSlot = true)
+            ?: throw NfsException(
+                "$opLabel async submit unavailable",
+                text = text(TextId.NFS_IO_FAILED, opLabel, "no async handle"),
+            )
+        return handle.await()
+    }
+
+    /**
+     * 2.3.11（F-26）：把原 `call()` 拆成「提交（拿名额 + 写请求 + 注册 xid）→ 返回句柄」，
+     * 等待应答与解析放到 [PendingReply.await]。这样调用方可以先发下一块 READ 再等当前块。
+     */
+    override fun submit(
+        prog: Int,
+        vers: Int,
+        proc: Int,
+        authBody: ByteArray?,
+        args: ByteArray,
+        maxReplyBytes: Int,
+        opLabel: String,
+        waitSlot: Boolean,
+    ): RpcCallHandle? {
         if (closed.get() || broken.get()) throw closedError()
 
         // 在途上限：拿不到名额的调用在此排队（可中断），不占 socket 资源。
@@ -761,12 +812,17 @@ internal class PipelinedRpcConnection(
         // 完整 readTimeout（30s）——名额里只要有一路慢 READ，其它扫描调用会成串干等。
         val queueWaitMs = minOf(readTimeoutMs, queueTimeoutMs).coerceAtLeast(1)
         val acquired = try {
-            inFlight.tryAcquire(queueWaitMs.toLong(), TimeUnit.MILLISECONDS)
+            if (waitSlot) {
+                inFlight.tryAcquire(queueWaitMs.toLong(), TimeUnit.MILLISECONDS)
+            } else {
+                inFlight.tryAcquire()
+            }
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             throw CancellationException("$opLabel interrupted while waiting for an in-flight slot")
         }
         if (!acquired) {
+            if (!waitSlot) return null
             throw NfsException(
                 "$opLabel no in-flight slot after ${queueWaitMs}ms",
                 text = text(TextId.NFS_TIMEOUT, queueWaitMs, opLabel),
@@ -806,43 +862,81 @@ internal class PipelinedRpcConnection(
                 breakAndFailAll(err)
                 throw err
             }
-
-            val reply = try {
-                future.get(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            } catch (e: java.util.concurrent.TimeoutException) {
-                // 只作废本请求：迟到的应答到达时查不到 xid，会被 reader 丢弃
-                pending.remove(id)
-                throw NfsException(
-                    "$opLabel timeout after ${readTimeoutMs}ms",
-                    e,
-                    text = text(TextId.NFS_TIMEOUT, readTimeoutMs, opLabel),
-                )
-            } catch (e: java.util.concurrent.ExecutionException) {
-                val cause = e.cause
-                if (cause is NfsException) throw cause
-                throw NfsException(
-                    "$opLabel failed: ${cause?.message ?: e.javaClass.simpleName}",
-                    e,
-                    text = text(TextId.NFS_IO_FAILED, opLabel, cause?.message ?: e.javaClass.simpleName),
-                )
-            } catch (e: InterruptedException) {
-                // 2.3.8（审查 P2-4）：取消/中断不是「连接关闭」——恢复中断标志并抛
-                // CancellationException，让上层区分取消与故障；连接仍可用，只作废本请求。
-                Thread.currentThread().interrupt()
-                pending.remove(id)
-                throw CancellationException("$opLabel interrupted while waiting for reply")
-            }
-
-            if (reply.size > maxReplyBytes) {
-                throw NfsException(
-                    "RPC record too large: ${reply.size} > $maxReplyBytes",
-                    text = text(TextId.NFS_BAD_REPLY, "record too large"),
-                )
-            }
-            return RpcConnection.parseReply(reply, id, prog, vers, proc, opLabel)
-        } finally {
+            return PendingReply(id, future, prog, vers, proc, opLabel, maxReplyBytes)
+        } catch (t: Throwable) {
             if (id != 0) pending.remove(id)
             inFlight.release()
+            throw t
+        }
+    }
+
+    /**
+     * 2.3.11（F-26）：已提交调用的待取应答。超时/中断/解析失败沿用原 `call()` 语义，
+     * 并在结束时释放名额；[cancel] 与 `await` 共用幂等的名额归还逻辑。
+     */
+    private inner class PendingReply(
+        private val id: Int,
+        private val future: CompletableFuture<ByteArray>,
+        private val prog: Int,
+        private val vers: Int,
+        private val proc: Int,
+        private val opLabel: String,
+        private val maxReplyBytes: Int,
+    ) : RpcCallHandle {
+        private val consumed = AtomicBoolean(false)
+        private val released = AtomicBoolean(false)
+
+        private fun releaseSlot() {
+            if (released.compareAndSet(false, true)) {
+                pending.remove(id)
+                inFlight.release()
+            }
+        }
+
+        override fun await(): XdrReader {
+            if (!consumed.compareAndSet(false, true)) {
+                throw IllegalStateException("RPC call $opLabel already awaited or cancelled")
+            }
+            try {
+                val reply = try {
+                    future.get(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                } catch (e: java.util.concurrent.TimeoutException) {
+                    // 只作废本请求：迟到的应答到达时查不到 xid，会被 reader 丢弃
+                    throw NfsException(
+                        "$opLabel timeout after ${readTimeoutMs}ms",
+                        e,
+                        text = text(TextId.NFS_TIMEOUT, readTimeoutMs, opLabel),
+                    )
+                } catch (e: java.util.concurrent.ExecutionException) {
+                    val cause = e.cause
+                    if (cause is NfsException) throw cause
+                    throw NfsException(
+                        "$opLabel failed: ${cause?.message ?: e.javaClass.simpleName}",
+                        e,
+                        text = text(TextId.NFS_IO_FAILED, opLabel, cause?.message ?: e.javaClass.simpleName),
+                    )
+                } catch (e: InterruptedException) {
+                    // 2.3.8（审查 P2-4）：取消/中断不是「连接关闭」——恢复中断标志并抛
+                    // CancellationException，让上层区分取消与故障；连接仍可用，只作废本请求。
+                    Thread.currentThread().interrupt()
+                    throw CancellationException("$opLabel interrupted while waiting for reply")
+                }
+
+                if (reply.size > maxReplyBytes) {
+                    throw NfsException(
+                        "RPC record too large: ${reply.size} > $maxReplyBytes",
+                        text = text(TextId.NFS_BAD_REPLY, "record too large"),
+                    )
+                }
+                return RpcConnection.parseReply(reply, id, prog, vers, proc, opLabel)
+            } finally {
+                releaseSlot()
+            }
+        }
+
+        override fun cancel() {
+            // 只放弃「尚未被 await 消费」的句柄：若另一线程已开始 await，不抢走它的待收应答
+            if (consumed.compareAndSet(false, true)) releaseSlot()
         }
     }
 
