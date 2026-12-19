@@ -137,6 +137,9 @@ fun AppRoot(
     val scrapeJob by repo.scrapeJob.collectAsState()
     val scrapeFailures by repo.scrapeFailures.collectAsState()
     val libraryStorageFault by repo.libraryStorageFault.collectAsState()
+    val libraryHealth by repo.libraryHealth.collectAsState()
+    val storageHealth by repo.storageHealth.collectAsState()
+    val playerFailure by repo.playerFailure.collectAsState()
 
     val scope = rememberCoroutineScope()
     var stack by remember { mutableStateOf<List<Screen>>(emptyList()) }
@@ -753,6 +756,11 @@ fun AppRoot(
                         libraryStorageFault = libraryStorageFault,
                         entryCount = library.entries.size,
                         scrapedCount = library.entries.count { it.scraped },
+                        libraryHealth = libraryHealth,
+                        storageHealth = storageHealth,
+                        playerFailure = playerFailure,
+                        onOpenSubSection = { id -> go(Screen.SettingsSection(id)) },
+                        onOpenEntry = { entryId -> go(Screen.Detail(entryId)) },
                         unmatched = library.entries.filterNot { it.scraped }
                             // 按失败**类别**排（枚举序），同类原因连成一片：一眼看出这轮是
                             // 429、详情失败还是真搜不到，各占多少。以前是按中文前缀切串，

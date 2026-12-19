@@ -1,0 +1,187 @@
+package com.eleventv.tv.data.health
+
+import com.eleventv.tv.data.model.LibraryEntry
+import com.eleventv.tv.data.model.MediaKind
+import com.eleventv.tv.data.scrape.ScrapeFailure
+import java.util.Locale
+
+/**
+ * 媒体库健康分析（纯函数，2.4.0）。
+ *
+ * 只读聚合现有信号，不改任何条目、不发网络请求：
+ * - 存储降级 / 上次扫描失败 / 扫描失败目录（来自 [ScanHealthRecord]）；
+ * - 未刮削（有明确失败原因归 [LibraryHealthKind.SCRAPE_FAILED]，否则 [UNMATCHED]）；
+ * - 手动锁定匹配的条目仍可提示缺图等完善项，但不会被当作未匹配/失败（尊重用户选择）；
+ * - 缺海报/背景图、总集数或每季集数大于库里实际集数（疑似缺集）、未识别季/集号；
+ * - 同名同年份多条（仅供参考，不做自动合并）。
+ *
+ * 对所有条目的诊断信息一起输出；UI 按严重级别分组展示。
+ */
+fun analyzeLibraryHealth(
+    entries: List<LibraryEntry>,
+    scrapeFailures: Map<String, ScrapeFailure>,
+    scan: ScanHealthRecord,
+    storageFault: Boolean,
+): LibraryHealthReport {
+    val issues = ArrayList<LibraryHealthIssue>()
+
+    if (storageFault) {
+        issues += LibraryHealthIssue(
+            kind = LibraryHealthKind.STORAGE_FAULT,
+            severity = HealthSeverity.CRITICAL,
+            title = "storage",
+        )
+    }
+    if (scan.at > 0L) {
+        if (!scan.ok) {
+            issues += LibraryHealthIssue(
+                kind = LibraryHealthKind.SCAN_FAILED,
+                severity = HealthSeverity.CRITICAL,
+                title = "scan",
+            )
+        }
+        for (path in scan.failedDirs) {
+            issues += LibraryHealthIssue(
+                kind = LibraryHealthKind.SCAN_FAILED_DIRS,
+                severity = HealthSeverity.CRITICAL,
+                title = path,
+            )
+        }
+    }
+
+    // 同名同年份重复候选：仅在标题非空且分组 >1 时给出 INFO 提示（不自动处理）。
+    val duplicateGroups = HashMap<String, MutableList<LibraryEntry>>()
+    for (entry in entries) {
+        val key = duplicateKey(entry) ?: continue
+        duplicateGroups.getOrPut(key) { ArrayList() } += entry
+    }
+
+    for (entry in entries) {
+        val title = entry.displayTitle
+        if (!entry.scraped && !entry.matchLocked) {
+            val failure = scrapeFailures[entry.id]
+            if (failure != null) {
+                issues += LibraryHealthIssue(
+                    kind = LibraryHealthKind.SCRAPE_FAILED,
+                    severity = HealthSeverity.CRITICAL,
+                    entryId = entry.id,
+                    title = title,
+                    failureCategory = failure.category,
+                )
+            } else {
+                issues += LibraryHealthIssue(
+                    kind = LibraryHealthKind.UNMATCHED,
+                    severity = HealthSeverity.CRITICAL,
+                    entryId = entry.id,
+                    title = title,
+                )
+            }
+        }
+        if (entry.matchUnlocked && !entry.matchLocked) {
+            issues += LibraryHealthIssue(
+                kind = LibraryHealthKind.WAITING_REMATCH,
+                severity = HealthSeverity.SUGGESTION,
+                entryId = entry.id,
+                title = title,
+            )
+        }
+        if (entry.scraped) {
+            if (entry.posterUrl.isNullOrBlank()) {
+                issues += LibraryHealthIssue(
+                    kind = LibraryHealthKind.MISSING_POSTER,
+                    severity = HealthSeverity.SUGGESTION,
+                    entryId = entry.id,
+                    title = title,
+                )
+            }
+            if (entry.backdropUrl.isNullOrBlank()) {
+                issues += LibraryHealthIssue(
+                    kind = LibraryHealthKind.MISSING_BACKDROP,
+                    severity = HealthSeverity.SUGGESTION,
+                    entryId = entry.id,
+                    title = title,
+                )
+            }
+        }
+        if (entry.kind != MediaKind.MOVIE) {
+            episodeGapOf(entry)?.let { (expected, actual) ->
+                issues += LibraryHealthIssue(
+                    kind = LibraryHealthKind.EPISODE_GAP,
+                    severity = HealthSeverity.SUGGESTION,
+                    entryId = entry.id,
+                    title = title,
+                    missing = expected - actual,
+                    expected = expected,
+                    actual = actual,
+                )
+            }
+            val unknown = entry.files.count { !it.seasonKnown || !it.episodeKnown }
+            if (unknown > 0) {
+                issues += LibraryHealthIssue(
+                    kind = LibraryHealthKind.EPISODE_UNKNOWN,
+                    severity = HealthSeverity.SUGGESTION,
+                    entryId = entry.id,
+                    title = title,
+                    missing = unknown,
+                    actual = unknown,
+                )
+            }
+        }
+        val key = duplicateKey(entry)
+        if (key != null) {
+            val groupSize = duplicateGroups[key]?.size ?: 1
+            if (groupSize > 1) {
+                issues += LibraryHealthIssue(
+                    kind = LibraryHealthKind.DUPLICATE_CANDIDATE,
+                    severity = HealthSeverity.INFO,
+                    entryId = entry.id,
+                    title = title,
+                    missing = groupSize - 1,
+                    actual = groupSize,
+                )
+            }
+        }
+    }
+
+    issues.sortWith(
+        compareBy<LibraryHealthIssue> { it.severity.ordinal }
+            .thenBy { it.kind.ordinal }
+            .thenBy { it.title.lowercase(Locale.ROOT) }
+            .thenBy { it.entryId ?: "" },
+    )
+    return LibraryHealthReport(totalEntries = entries.size, issues = issues)
+}
+
+/** 同名（trim/小写/折叠空白）+ 同年份的保守重复提示键；标题为空不入组。 */
+private fun duplicateKey(entry: LibraryEntry): String? {
+    val name = entry.displayTitle.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+    if (name.isEmpty()) return null
+    return "$name|${entry.year ?: 0}"
+}
+
+/**
+ * 疑似缺集判定：优先按每季官方集数逐季核对（只计库里识别得出的集，避免重复文件虚高），
+ * 无每季数据时退回全剧总集数 vs 去重集数。返回 (应有集数, 库内集数) 或 null（无需提示）。
+ */
+private fun episodeGapOf(entry: LibraryEntry): Pair<Int, Int>? {
+    val seasonCounts = entry.seasonEpisodeCounts.filterValues { it > 0 }
+    if (seasonCounts.isNotEmpty()) {
+        var expected = 0
+        var actual = 0
+        for ((season, perSeason) in seasonCounts) {
+            expected += perSeason
+            val inLib = entry.files
+                .asSequence()
+                .filter { it.seasonNumber == season }
+                .map { it.seasonNumber * 10_000 + it.episodeNumber }
+                .distinct()
+                .count()
+            actual += minOf(perSeason, inLib)
+        }
+        return if (expected > actual) expected to actual else null
+    }
+    val total = entry.totalEpisodes ?: 0
+    if (total <= 0) return null
+    val actual = entry.files.map { it.seasonNumber * 10_000 + it.episodeNumber }.distinct().size
+    return if (total > actual) total to actual else null
+}

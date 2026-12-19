@@ -9,9 +9,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import com.eleventv.tv.R
+import com.eleventv.tv.data.health.PlaybackFailureKind
+import com.eleventv.tv.data.health.PlayerFailureOutcome
+import com.eleventv.tv.data.health.PlayerFailureReport
+import com.eleventv.tv.data.health.PlayerFailureStage
 import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.Decoder
 import com.eleventv.tv.ui.FormatCompatText
+import com.eleventv.tv.ui.labelRes
 import com.eleventv.tv.ui.components.ChoiceRow
 import com.eleventv.tv.ui.components.MessageDialog
 import com.eleventv.tv.ui.components.SettingsCard
@@ -30,6 +35,9 @@ import com.eleventv.tv.ui.player.CheckKind
 import com.eleventv.tv.ui.player.CheckLevel
 import com.eleventv.tv.ui.player.FormatSelfTest
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -44,6 +52,7 @@ import kotlin.math.abs
 @Composable
 fun PlaybackSettings(
     settings: AppSettings,
+    playerFailure: PlayerFailureReport?,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onDiagnosePlayer: suspend () -> List<Check>,
     onBack: () -> Unit,
@@ -166,6 +175,97 @@ fun PlaybackSettings(
             }
         }
 
+        item("playerFailure") {
+            SettingsCard(title = stringResource(R.string.settings_player_failure)) {
+                TvText(
+                    text = stringResource(R.string.settings_player_failure_desc),
+                    style = T.Caption,
+                    color = C.Text3,
+                    maxLines = 2,
+                )
+                VSpace(D.Md)
+                if (playerFailure == null || playerFailure.at <= 0L) {
+                    TvText(
+                        text = stringResource(R.string.settings_player_failure_none),
+                        style = T.Body2,
+                        color = C.Text2,
+                        maxLines = 1,
+                    )
+                } else {
+                    val failure = playerFailure
+                    val timeText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                        .format(Date(failure.at))
+                    val protocolText = when (failure.protocol) {
+                        "SMB" -> "SMB"
+                        "WEBDAV" -> "WebDAV"
+                        "NFS" -> "NFS"
+                        else -> "—"
+                    }
+                    val decoderText = Decoder.entries
+                        .firstOrNull { it.name == failure.decoder }
+                        ?.let { stringResource(it.labelRes) }
+                        ?: failure.decoder.ifBlank { "—" }
+                    val seconds = (failure.positionMs / 1000).coerceAtLeast(0)
+                    val positionText = String.format(
+                        Locale.ROOT,
+                        "%d:%02d",
+                        seconds / 60,
+                        seconds % 60,
+                    )
+                    val lines = listOf(
+                        stringResource(R.string.settings_player_failure_time_fmt, timeText),
+                        stringResource(R.string.settings_player_failure_protocol_fmt, protocolText),
+                        stringResource(
+                            R.string.settings_player_failure_stage_fmt,
+                            stringResource(playerFailureStageRes(failure.stage)),
+                        ),
+                        stringResource(
+                            R.string.settings_player_failure_kind_fmt,
+                            stringResource(playerFailureKindRes(failure.kind)),
+                        ),
+                        stringResource(R.string.settings_player_failure_decoder_fmt, decoderText),
+                        stringResource(
+                            R.string.settings_player_failure_code_fmt,
+                            failure.errorCodeName.ifBlank { failure.errorCode.toString() },
+                        ),
+                        stringResource(
+                            R.string.settings_player_failure_state_fmt,
+                            stringResource(
+                                if (failure.buffering) R.string.settings_player_failure_buffering_yes
+                                else R.string.settings_player_failure_buffering_no,
+                            ),
+                            positionText,
+                        ),
+                        stringResource(
+                            R.string.settings_player_failure_outcome_fmt,
+                            stringResource(playerFailureOutcomeRes(failure.outcome)),
+                            failure.attempt,
+                        ),
+                    )
+                    lines.forEach { line ->
+                        TvText(
+                            text = line,
+                            style = T.Caption,
+                            color = C.Text2,
+                            maxLines = 2,
+                        )
+                    }
+                    if (failure.detail.isNotBlank()) {
+                        VSpace(D.Xs)
+                        TvText(
+                            text = stringResource(
+                                R.string.settings_player_failure_detail_fmt,
+                                failure.detail,
+                            ),
+                            style = T.Caption,
+                            color = C.Text3,
+                            maxLines = 3,
+                        )
+                    }
+                }
+            }
+        }
+
         item("compat") {
             SettingsCard(title = stringResource(R.string.settings_player_compat)) {
                 TvText(
@@ -251,6 +351,30 @@ fun PlaybackSettings(
     message?.let { (title, text) ->
         MessageDialog(title = title, text = text, onDismiss = { message = null })
     }
+}
+
+private fun playerFailureStageRes(stage: PlayerFailureStage): Int = when (stage) {
+    PlayerFailureStage.START -> R.string.player_failure_stage_start
+    PlayerFailureStage.PLAYBACK -> R.string.player_failure_stage_playback
+    PlayerFailureStage.STALL_TIMEOUT -> R.string.player_failure_stage_stall
+}
+
+private fun playerFailureOutcomeRes(outcome: PlayerFailureOutcome): Int = when (outcome) {
+    PlayerFailureOutcome.AUTO_RETRY -> R.string.player_failure_outcome_retry
+    PlayerFailureOutcome.DECODER_FALLBACK -> R.string.player_failure_outcome_decoder
+    PlayerFailureOutcome.FAILED -> R.string.player_failure_outcome_failed
+}
+
+private fun playerFailureKindRes(kind: PlaybackFailureKind): Int = when (kind) {
+    PlaybackFailureKind.TRANSIENT_NETWORK -> R.string.player_failure_kind_network
+    PlaybackFailureKind.DECODER -> R.string.player_failure_kind_decoder
+    PlaybackFailureKind.TLS_TRUST -> R.string.player_failure_kind_tls
+    PlaybackFailureKind.NOT_FOUND -> R.string.player_failure_kind_not_found
+    PlaybackFailureKind.AUTH -> R.string.player_failure_kind_auth
+    PlaybackFailureKind.CLEARTEXT -> R.string.player_failure_kind_cleartext
+    PlaybackFailureKind.MALFORMED_MEDIA -> R.string.player_failure_kind_malformed
+    PlaybackFailureKind.DRM -> R.string.player_failure_kind_drm
+    PlaybackFailureKind.UNKNOWN -> R.string.player_failure_kind_unknown
 }
 
 /** 诊断项名称对应的文案资源。新增 [CheckKind] 时编译期会强制补齐。 */

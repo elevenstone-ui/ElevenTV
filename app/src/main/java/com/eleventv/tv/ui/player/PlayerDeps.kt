@@ -1,5 +1,6 @@
 package com.eleventv.tv.ui.player
 
+import com.eleventv.tv.data.health.PlayerFailureReport
 import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.PlaybackRecord
 import com.eleventv.tv.data.model.SmbServer
@@ -60,6 +61,9 @@ interface PlayerDeps {
         durationMs: Long,
         durable: Boolean = true,
     )
+
+    /** 记录最近一次播放故障诊断（2.4.0）；默认空实现供最小测试替身使用。 */
+    fun reportPlaybackFailure(report: PlayerFailureReport) {}
 }
 
 /**
@@ -92,4 +96,7 @@ class RepoPlayerDeps(private val repo: LocalRepository) : PlayerDeps {
         durationMs: Long,
         durable: Boolean,
     ) = repo.saveProgress(entryId, file, positionMs, durationMs, durable)
+
+    override fun reportPlaybackFailure(report: PlayerFailureReport) =
+        repo.reportPlaybackFailure(report)
 }

@@ -1,6 +1,9 @@
 package com.eleventv.tv.ui.screens.settings
 
 import androidx.compose.runtime.Composable
+import com.eleventv.tv.data.health.LibraryHealthReport
+import com.eleventv.tv.data.health.PlayerFailureReport
+import com.eleventv.tv.data.health.StorageHealthData
 import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.JobState
 import com.eleventv.tv.data.model.SmbServer
@@ -24,6 +27,11 @@ fun SettingsSectionScreen(
     entryCount: Int,
     scrapedCount: Int,
     unmatched: List<String>,
+    libraryHealth: LibraryHealthReport,
+    storageHealth: StorageHealthData,
+    playerFailure: PlayerFailureReport?,
+    onOpenSubSection: (String) -> Unit,
+    onOpenEntry: (String) -> Unit,
     onTest: suspend (SmbServer) -> Result<SmbServer>,
     onMeasureThroughput: suspend (SmbServer) -> com.eleventv.tv.data.model.ThroughputSample?,
     onSaveServer: (SmbServer) -> Unit,
@@ -49,6 +57,7 @@ fun SettingsSectionScreen(
     when (sectionId) {
         SettingsSectionId.PLAYBACK -> PlaybackSettings(
             settings = settings,
+            playerFailure = playerFailure,
             onUpdateSettings = onUpdateSettings,
             onDiagnosePlayer = onDiagnosePlayer,
             onBack = onBack,
@@ -62,6 +71,7 @@ fun SettingsSectionScreen(
             entryCount = entryCount,
             scrapedCount = scrapedCount,
             unmatched = unmatched,
+            onOpenHealth = { onOpenSubSection(SettingsSectionId.LIBRARY_HEALTH) },
             onUpdateSettings = onUpdateSettings,
             onScan = onScan,
             onStopScan = onStopScan,
@@ -80,6 +90,24 @@ fun SettingsSectionScreen(
             onMeasureThroughput = onMeasureThroughput,
             onSaveServer = onSaveServer,
             onDeleteServer = onDeleteServer,
+            onOpenHealth = { onOpenSubSection(SettingsSectionId.STORAGE_HEALTH) },
+            onBack = onBack,
+        )
+
+        SettingsSectionId.LIBRARY_HEALTH -> LibraryHealthScreen(
+            report = libraryHealth,
+            onOpenEntry = onOpenEntry,
+            onScan = onScan,
+            onScrapeAll = onScrapeAll,
+            onBack = onBack,
+        )
+
+        SettingsSectionId.STORAGE_HEALTH -> StorageHealthScreen(
+            servers = servers,
+            data = storageHealth,
+            onTest = onTest,
+            onMeasureThroughput = onMeasureThroughput,
+            onScan = onScan,
             onBack = onBack,
         )
 

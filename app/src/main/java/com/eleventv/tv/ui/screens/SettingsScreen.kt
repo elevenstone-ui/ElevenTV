@@ -43,6 +43,10 @@ object SettingsSectionId {
     const val APPEARANCE = "appearance"
     const val BACKUP = "backup"
     const val ABOUT = "about"
+
+    /** 2.4.0：从媒体库 / 网络与存储二级页进入的健康子页（仍属设置栈，返回回到来源页） */
+    const val LIBRARY_HEALTH = "library_health"
+    const val STORAGE_HEALTH = "storage_health"
 }
 
 /**

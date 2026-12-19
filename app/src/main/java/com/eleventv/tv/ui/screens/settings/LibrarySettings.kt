@@ -51,6 +51,7 @@ fun LibrarySettings(
     entryCount: Int,
     scrapedCount: Int,
     unmatched: List<String>,
+    onOpenHealth: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onScan: () -> Unit,
     onStopScan: () -> Unit,
@@ -151,6 +152,21 @@ fun LibrarySettings(
                         enabled = !scrapeRunning && entryCount > 0,
                     )
                 }
+                VSpace(D.Md)
+                TvButton(
+                    modifier = focus.bind("action_library_health"),
+                    onClick = onOpenHealth,
+                    label = stringResource(R.string.settings_library_health_open),
+                    icon = R.drawable.ic_info,
+                    variant = TvButtonVariant.Ghost,
+                )
+                VSpace(D.Xs)
+                TvText(
+                    text = stringResource(R.string.settings_library_health_desc),
+                    style = T.Caption,
+                    color = C.Text3,
+                    maxLines = 2,
+                )
             }
         }
 

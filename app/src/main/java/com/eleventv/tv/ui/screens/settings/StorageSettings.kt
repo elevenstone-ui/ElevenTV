@@ -42,6 +42,7 @@ fun StorageSettings(
     onMeasureThroughput: suspend (SmbServer) -> com.eleventv.tv.data.model.ThroughputSample?,
     onSaveServer: (SmbServer) -> Unit,
     onDeleteServer: (String) -> Unit,
+    onOpenHealth: () -> Unit,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -167,6 +168,21 @@ fun StorageSettings(
                         color = C.Text3,
                     )
                 }
+                VSpace(D.Lg)
+                TvButton(
+                    modifier = focus.bind("storage_health_open"),
+                    onClick = onOpenHealth,
+                    label = stringResource(R.string.settings_storage_health_open),
+                    icon = R.drawable.ic_gauge,
+                    variant = TvButtonVariant.Ghost,
+                )
+                VSpace(D.Xs)
+                TvText(
+                    text = stringResource(R.string.settings_storage_health_desc),
+                    style = T.Caption,
+                    color = C.Text3,
+                    maxLines = 2,
+                )
             }
         }
     }

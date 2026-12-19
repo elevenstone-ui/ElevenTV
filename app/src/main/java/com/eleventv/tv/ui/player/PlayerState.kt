@@ -38,6 +38,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.eleventv.tv.data.health.PlaybackFailureKind
+import com.eleventv.tv.data.health.PlayerFailureOutcome
+import com.eleventv.tv.data.health.PlayerFailureReport
+import com.eleventv.tv.data.health.PlayerFailureStage
+import com.eleventv.tv.data.health.sanitizeDiagnosticText
 import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.Decoder
 import com.eleventv.tv.data.model.LibraryEntry
@@ -469,6 +474,8 @@ class PlayerState(
         if (target.id == file.id) return
         saveProgress()
         file = target
+        autoRetryCount = 0
+        decoderFallbacks = 0
         closePanel()
         selected = 0
         start(target, 0L)
@@ -526,6 +533,15 @@ class PlayerState(
 
     /** 出错后原地重试：不换集、不丢位置 */
     fun retry() {
+        // 用户手动重试重新给自动恢复预算；自动延迟回调不走这里（见 autoRestart），
+        // 否则每次自动重试又把计数清零会无限循环。
+        autoRetryCount = 0
+        errorSelected = 0
+        start(file, positionMs)
+    }
+
+    /** 自动退避重试的入口：保留已消耗的自动重试计数，不重置预算。 */
+    private fun autoRestart() {
         errorSelected = 0
         start(file, positionMs)
     }
@@ -1390,6 +1406,19 @@ class PlayerState(
             isBuffering = false
             isPlaying = false
             errorFromStall = false
+            repo.reportPlaybackFailure(
+                PlayerFailureReport(
+                    at = System.currentTimeMillis(),
+                    serverId = target.serverId,
+                    stage = PlayerFailureStage.START,
+                    kind = PlaybackFailureKind.UNKNOWN,
+                    decoder = decoder.name,
+                    buffering = false,
+                    positionMs = startMs,
+                    outcome = PlayerFailureOutcome.FAILED,
+                    detail = sanitizeDiagnosticText(context.getString(R.string.player_no_server)),
+                ),
+            )
             handler.removeCallbacks(ticker)
             runCatching {
                 if (player.isPlaying || player.playbackState == Player.STATE_BUFFERING) player.stop()
@@ -1738,8 +1767,11 @@ class PlayerState(
     /** 本次缓冲是否已经报过超时，避免每 500ms 覆盖一次用户正在看的错误 */
     private var stallReported = false
 
-    /** 本轮播放是否已经用过自动重试；播到 READY 后复位 */
-    private var autoRetried = false
+    /** 本轮已用的自动重试次数；READY / 换集 / 手动重试复位（最多 AUTO_RETRY_MAX_ATTEMPTS 次） */
+    private var autoRetryCount = 0
+
+    /** 本轮已自动切换解码方式的次数；READY / 换集复位（最多 DECODER_FALLBACK_MAX 次） */
+    private var decoderFallbacks = 0
 
     /** 当前这条错误是「缓冲太久」推断出来的（不是播放器报的），画面恢复后可以撤掉 */
     private var errorFromStall = false
@@ -1839,8 +1871,9 @@ class PlayerState(
         if (playbackState == Player.STATE_READY) {
             ended = false
             durationMs = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
-            // 真正播起来了：把「自动重试」的机会还回去，下次断流还能再救一次
-            autoRetried = false
+            // 真正播起来了：把自动重试 / 自动切解码的次数还回去，下次断流还能再救
+            autoRetryCount = 0
+            decoderFallbacks = 0
             // 数据源自己重连成功、画面回来了：把「读取超时」那张错误页撤掉，
             // 否则用户会盯着一块写着「播放失败」的板子看一整部片
             if (errorFromStall) {
@@ -1901,37 +1934,55 @@ class PlayerState(
     }
 
     override fun onPlayerError(e: PlaybackException) {
-        // HTTPS WebDAV 的证书不受信任是配置问题：自动重试不会变好，而且要给用户
-        // 「去设置里信任证书指纹」的明确提示，不能只甩一段英文 SSL 异常。
+        // 2.4.0：先分类，再决定「自动恢复」还是「终局报错」。
+        // 只有瞬态网络类错误自动退避重试（最多 2 次）、解码类错误自动换解码（最多 1 次）；
+        // 鉴权/404/封装损坏/DRM/TLS 信任问题等终局错误不重试，直接展示并可写报告。
+        val httpStatus = httpStatusOf(e)
         val davTlsFailure = boundServer?.let {
             it.protocol == StorageProtocol.WEBDAV && it.tls
         } == true && SslTrust.isCertificateFailure(e)
-        // 取流类失败先自己救一次再说话。
-        //
-        // 这类错误几乎全是「连接没了」：SMBJ 的 socket 超时会关掉整条连接，NAS 也会
-        // 主动回收空闲会话。重连之后从原位置接着放就行，没必要让用户对着
-        // 「播放失败」去按重试——他还得先判断是网络问题还是文件问题。
-        // 只救一次：真连不上（NAS 关机、网线掉了）时，第二次仍会把错误摆到台面上。
-        val recoverable = e.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
-            e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-            e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
-        if (recoverable && !autoRetried && !released && !davTlsFailure) {
-            autoRetried = true
+        val kind = classifyPlaybackFailure(e.errorCode, httpStatus, davTlsFailure)
+        val detail = sanitizeDiagnosticText(
+            rootMessage(e) ?: e.message ?: e.javaClass.simpleName,
+        )
+        val codeName = runCatching { PlaybackException.getErrorCodeName(e.errorCode) }
+            .getOrDefault("")
+        val baseReport = PlayerFailureReport(
+            at = System.currentTimeMillis(),
+            serverId = boundServer?.id ?: file.serverId,
+            protocol = boundServer?.protocol?.name ?: "",
+            stage = PlayerFailureStage.PLAYBACK,
+            kind = kind,
+            errorCode = e.errorCode,
+            errorCodeName = codeName,
+            decoder = decoder.name,
+            buffering = isBuffering || player.playbackState == Player.STATE_BUFFERING,
+            positionMs = player.currentPosition.takeIf { it > 0 } ?: positionMs,
+            detail = detail,
+        )
+
+        // 1) 瞬态网络错误：有界退避重试。进入重试前清 error/errorFromStall 并显示缓冲，
+        //    与 retry() 前置状态一致（2.3.7 回归点：缓冲超时错误不得吞掉重试）。
+        if (!released && shouldAutoRetryNetwork(kind, autoRetryCount)) {
+            autoRetryCount += 1
+            val attempt = autoRetryCount
+            val delayMs = autoRetryDelayMs(attempt)
             val generation = playGeneration
-            // 2.3.7（审查 P1-4 / 2.2.37 P1-5）：进入自动重试前先清掉「缓冲超时」错误态。
-            // 以前这里不动 error，而延迟回调要求 `error == null`，导致缓冲超时留下错误页后
-            // 播放器真报可恢复 IO 错误时重试永不执行，用户停在旧超时提示上。清 error /
-            // errorFromStall 并把 isBuffering 置 true，与 retry() 的前置状态一致——
-            // 这 1 秒里界面显示缓冲转圈，而不是错误页。
             error = null
             errorFromStall = false
+            errorIsDecode = false
+            errorSelected = 0
             isBuffering = true
-            Log.w(TAG, "取流失败，1 秒后自动重试一次：${e.message}")
+            repo.reportPlaybackFailure(
+                baseReport.copy(attempt = attempt, outcome = PlayerFailureOutcome.AUTO_RETRY),
+            )
+            Log.w(
+                TAG,
+                "取流失败，${delayMs}ms 后自动重试（$attempt/$AUTO_RETRY_MAX_ATTEMPTS）：${e.message}",
+            )
             handler.postDelayed({
-                // 静置期内用户可能已换集或切了解码器（start 会让 generation 递增），
-                // 此时不能再拿新的 file / position 去 retry，否则打断用户刚发起的操作。
-                // 判定收在纯函数 [shouldRunAutoRetry] 里：errorFromStall 时仍执行重试
-                // （延迟期内若又出现缓冲超时提示，不能把这次恢复机会吞掉）。
+                // 静置期内用户可能已换集/切解码/手动重试（generation 递增）或已释放；
+                // 判定收在纯函数 shouldRunAutoRetry 里，errorFromStall 时也允许执行。
                 if (shouldRunAutoRetry(
                         released = released,
                         errorIsNull = error == null,
@@ -1939,33 +1990,52 @@ class PlayerState(
                         generationMatches = generation == playGeneration,
                     )
                 ) {
-                    retry()
+                    autoRestart()
                 }
-            }, AUTO_RETRY_DELAY_MS)
+            }, delayMs)
             return
         }
 
-        // 播放器自己报的错是终局，不跟着「恢复播放」自动消失
+        // 2) 解码类错误：自动切到候选解码方式重试一次；第二次仍失败就落到错误页，
+        //    保留原有「换解码方式重试」按钮让用户手动继续尝试。
+        if (!released && shouldAutoFallbackDecoder(kind, decoderFallbacks)) {
+            decoderFallbacks += 1
+            val target = PlayerCompat.nextDecoderOnFailure(decoder)
+            repo.reportPlaybackFailure(
+                baseReport.copy(
+                    attempt = decoderFallbacks,
+                    outcome = PlayerFailureOutcome.DECODER_FALLBACK,
+                ),
+            )
+            Log.w(TAG, "解码失败，自动切换解码 ${decoder.name} → ${target.name} 并重试")
+            error = null
+            errorFromStall = false
+            errorIsDecode = false
+            errorSelected = 0
+            isBuffering = true
+            applyDecoder(target, positionMs.coerceAtLeast(0L), autoPlay = true)
+            return
+        }
+
+        // 3) 终局错误或预算耗尽：记录失败报告并展示错误页。
+        repo.reportPlaybackFailure(
+            baseReport.copy(
+                attempt = when (kind) {
+                    PlaybackFailureKind.TRANSIENT_NETWORK -> autoRetryCount
+                    PlaybackFailureKind.DECODER -> decoderFallbacks
+                    else -> 0
+                },
+                outcome = PlayerFailureOutcome.FAILED,
+            ),
+        )
         errorFromStall = false
-        errorIsDecode = e.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
-            e.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+        errorIsDecode = kind == PlaybackFailureKind.DECODER
         error = if (davTlsFailure) {
             context.getString(R.string.player_err_webdav_tls)
-        } else when (e.errorCode) {
-            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
-                context.getString(R.string.player_err_file_missing)
-
-            PlaybackException.ERROR_CODE_DECODING_FAILED,
-            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-            -> context.getString(R.string.player_err_decode)
-
-            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-            -> context.getString(R.string.player_err_nas)
-
-            // Media3 的 PlaybackException.message 只有一句「Source error」，
-            // 真正的原因在 cause 链上（HttpDataSource 的 401/404、SMB 的传输异常）。
-            // 直接把最深一层的 message 显示出来，否则用户只能看到一个等于没说的词。
+        } else when (kind) {
+            PlaybackFailureKind.NOT_FOUND -> context.getString(R.string.player_err_file_missing)
+            PlaybackFailureKind.DECODER -> context.getString(R.string.player_err_decode)
+            PlaybackFailureKind.TRANSIENT_NETWORK -> context.getString(R.string.player_err_nas)
             else -> rootMessage(e) ?: context.getString(R.string.player_err_play)
         }
     }
@@ -2026,9 +2096,6 @@ class PlayerState(
 
         /** 缓冲多久仍一个字节都没读到就判定取流失败 */
         const val STALL_TIMEOUT_MS = 12_000L
-
-        /** 取流类错误自动重试前的静置时间：留一点时间让连接池把死连接收干净 */
-        const val AUTO_RETRY_DELAY_MS = 1_000L
 
         /**
          * 长按方向键时重复事件的 seek 节流间隔。

@@ -2,6 +2,16 @@ package com.eleventv.tv.data.repo
 
 import android.util.Log
 import com.eleventv.tv.BuildConfig
+import com.eleventv.tv.data.health.LibraryHealthReport
+import com.eleventv.tv.data.health.PlaybackFailureKind
+import com.eleventv.tv.data.health.PlayerFailureReport
+import com.eleventv.tv.data.health.ScanHealthRecord
+import com.eleventv.tv.data.health.StorageHealthData
+import com.eleventv.tv.data.health.analyzeLibraryHealth
+import com.eleventv.tv.data.health.applyServerTest
+import com.eleventv.tv.data.health.applyServerThroughput
+import com.eleventv.tv.data.health.sanitizeDiagnosticText
+import com.eleventv.tv.data.health.upsertServerHealth
 import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.CardType
@@ -57,6 +67,8 @@ import com.eleventv.tv.data.webdav.DavHttp
 import com.eleventv.tv.data.webdav.DavResponse
 import com.eleventv.tv.data.webdav.davRequestHeaders
 import com.eleventv.tv.data.store.BackupManager
+import com.eleventv.tv.data.store.PlayerFailureStore
+import com.eleventv.tv.data.store.StorageHealthStore
 import com.eleventv.tv.data.store.ExportResult
 import com.eleventv.tv.data.store.JsonStore
 import com.eleventv.tv.data.store.LibraryExportSnapshot
@@ -129,6 +141,13 @@ class LocalRepository(
     // 旧 JSON 作为迁移源由 ScanIndexStore 内部处理，保留只读副本一个版本。
     private val scanIndexStore = ScanIndexStore(dir)
 
+    /** 2.4.0：NAS 健康/扫描摘要缓存与最近播放故障报告（均只作本地诊断，不进备份） */
+    private val storageHealthStore = StorageHealthStore(File(dir, "storage_health.json"))
+    private val playerFailureStore = PlayerFailureStore(File(dir, "player_failure.json"))
+    private val healthLock = Any()
+    private val playerFailureLock = Any()
+    private var playerFailureJob: Job? = null
+
     private val serversSerializer = ListSerializer(SmbServer.serializer())
     private val playbackSerializer = ListSerializer(PlaybackRecord.serializer())
     private val trackPrefSerializer = ListSerializer(TrackPref.serializer())
@@ -163,6 +182,9 @@ class LocalRepository(
     private val _libraryStorageFault = MutableStateFlow(false)
     private val _scrapeJob = MutableStateFlow(JobState())
     private val _scrapeFailures = MutableStateFlow<Map<String, ScrapeFailure>>(emptyMap())
+    private val _libraryHealth = MutableStateFlow(LibraryHealthReport())
+    private val _storageHealth = MutableStateFlow(StorageHealthData())
+    private val _playerFailure = MutableStateFlow<PlayerFailureReport?>(null)
     private val _ready = MutableStateFlow(false)
     private val _iptvDomestic = MutableStateFlow<List<LiveChannel>>(emptyList())
     private val _iptvWorld = MutableStateFlow<List<LiveChannel>>(emptyList())
@@ -228,6 +250,9 @@ class LocalRepository(
     override val scrapeJob: StateFlow<JobState> = _scrapeJob.asStateFlow()
     override val libraryStorageFault: StateFlow<Boolean> = _libraryStorageFault.asStateFlow()
     override val scrapeFailures: StateFlow<Map<String, ScrapeFailure>> = _scrapeFailures.asStateFlow()
+    override val libraryHealth: StateFlow<LibraryHealthReport> = _libraryHealth.asStateFlow()
+    override val storageHealth: StateFlow<StorageHealthData> = _storageHealth.asStateFlow()
+    override val playerFailure: StateFlow<PlayerFailureReport?> = _playerFailure.asStateFlow()
     override val ready: StateFlow<Boolean> = _ready.asStateFlow()
     override val iptvDomestic: StateFlow<List<LiveChannel>> = _iptvDomestic.asStateFlow()
     override val iptvWorld: StateFlow<List<LiveChannel>> = _iptvWorld.asStateFlow()
@@ -313,6 +338,8 @@ class LocalRepository(
                 }
             }
             _settings.value = settingsStore.read(AppSettings.serializer(), defaultSettings())
+            _storageHealth.value = storageHealthStore.read()
+            _playerFailure.value = playerFailureStore.read()
             publishLibrary(libraryStore.readAll())
             syncLibraryStorageFault()
             _playback.value = playbackJournal.load(
@@ -399,6 +426,20 @@ class LocalRepository(
      * 而不是自己手里那份原始参数，否则「测试通过」与「实际存下的配置」会不一致。
      */
     override suspend fun testServer(server: SmbServer): Result<SmbServer> = withContext(Dispatchers.IO) {
+        val startedNs = System.nanoTime()
+        val result = testServerNetwork(server)
+        val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
+        val now = System.currentTimeMillis()
+        val ok = result.isSuccess
+        val error = result.exceptionOrNull()?.let { sanitizedErrorSummary(it) } ?: ""
+        upsertServerRecord(server.id) { rec ->
+            applyServerTest(rec, server.id, now, ok, elapsedMs, error)
+        }
+        result
+    }
+
+    /** 实际执行连接测试（2.4.0 拆出，外层统一记录耗时与健康缓存）。 */
+    private suspend fun testServerNetwork(server: SmbServer): Result<SmbServer> = withContext(Dispatchers.IO) {
         runCatching {
             when (server.protocol) {
                 // 每个媒体库根目录都要实际列一次：某个根填错了当场暴露，不留到扫描时才发现
@@ -461,7 +502,7 @@ class LocalRepository(
 
     override suspend fun measureThroughput(server: SmbServer): ThroughputSample? =
         withContext(Dispatchers.IO) {
-            runCatching {
+            val sample = runCatching {
                 when (server.protocol) {
                     StorageProtocol.SMB -> measureSmbThroughput(server)
                     StorageProtocol.WEBDAV -> measureDavThroughput(server)
@@ -469,6 +510,19 @@ class LocalRepository(
                 }
             }.onFailure { Log.w(TAG, "测速失败（不影响连通性结论）：${it.message}") }
                 .getOrNull()
+            if (sample != null) {
+                upsertServerRecord(server.id) { rec ->
+                    applyServerThroughput(
+                        existing = rec,
+                        serverId = server.id,
+                        now = System.currentTimeMillis(),
+                        mbPerSec = sample.mbPerSec,
+                        bytesRead = sample.bytesRead,
+                        elapsedMs = sample.elapsedMs,
+                    )
+                }
+            }
+            sample
         }
 
     /** 挑一个够大的视频文件，从 0 顺序读 [SPEED_SAMPLE_BYTES]，按耗时算 MB/s。 */
@@ -717,6 +771,9 @@ class LocalRepository(
         saveLibrary()
         savePlayback()
         saveTrackPrefs()
+        updateStorageHealth { data ->
+            data.copy(servers = data.servers.filterNot { it.serverId == id })
+        }
         pool.invalidate(id)
     }
 
@@ -848,6 +905,17 @@ class LocalRepository(
                     ),
                     details = result.failedDirPaths,
                 )
+                updateStorageHealth { data ->
+                    data.copy(
+                        scan = ScanHealthRecord(
+                            at = System.currentTimeMillis(),
+                            ok = false,
+                            failedDirs = result.failedDirPaths,
+                            skippedDeepDirs = result.skippedDeepDirs,
+                            entryCount = previous.size,
+                        ),
+                    )
+                }
                 return
             }
 
@@ -951,6 +1019,19 @@ class LocalRepository(
                     fullCheckAt = if (isFullCheck) System.currentTimeMillis() else null,
                 )
             }
+            // 2.4.0：记录最近扫描摘要（失败目录/层级跳过/条目数）供健康中心与 NAS 面板展示；
+            // 即使有目录失败也记录 —— 它正是「需要处理的问题」，下次成功扫描再覆盖。
+            updateStorageHealth { data ->
+                data.copy(
+                    scan = ScanHealthRecord(
+                        at = System.currentTimeMillis(),
+                        ok = result.failedDirs == 0,
+                        failedDirs = result.failedDirPaths,
+                        skippedDeepDirs = result.skippedDeepDirs,
+                        entryCount = mergedEntries.size,
+                    ),
+                )
+            }
 
             // 扫描成功，给所有启用的服务器打上「最近扫描」时间戳。
             // 放在 Done 之后：失败分支（fresh 空 / 目录全失败）不会走到这里，
@@ -972,6 +1053,15 @@ class LocalRepository(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "扫描失败", e)
+            updateStorageHealth { data ->
+                data.copy(
+                    scan = ScanHealthRecord(
+                        at = System.currentTimeMillis(),
+                        ok = false,
+                        entryCount = _library.value.entries.size,
+                    ),
+                )
+            }
             _scanJob.value = JobState(
                 JobStatus.Failed,
                 error = e.userText() ?: e.message?.let { AppText.Raw(it) } ?: text(TextId.SCAN_FAILED),
@@ -1007,6 +1097,7 @@ class LocalRepository(
         try {
             // 每轮开始先清掉上一轮的原因，避免清单里混着已经刮成功的旧条目
             _scrapeFailures.value = emptyMap()
+            refreshLibraryHealth()
             // 前置自检：源码包不再内置 TMDB 凭证，没填 Key 时 tmdbGet 连请求都不发，
             // 整库空跑一遍只会报「检查网络」。这里直接给出可行动的提示。
             if (!TmdbSource.hasCredentials(_settings.value)) {
@@ -1083,6 +1174,7 @@ class LocalRepository(
             // 逐条原因留给「未命中清单」显示：汇总只报 top 类别，看不出 429 /
             // 详情失败 / 搜不到 各自占多少，排障时一直靠猜
             _scrapeFailures.value = scraper.failures.toMap()
+            refreshLibraryHealth()
             // 真实失败数 = 目标数 − 成功数。不能用 top.value 当失败数：
             // reason 里带着片名（「TMDB 搜不到「xxx」」），每部片自成一组，
             // top.value 恒为 1 —— 209 条失败会被显示成「未命中 1 条」。
@@ -1153,6 +1245,7 @@ class LocalRepository(
             if (reason == null) next.remove(entryId) else next[entryId] = reason
             next
         }
+        refreshLibraryHealth()
         val merged = ConcurrentHashMap<String, LibraryEntry>().apply { put(entryId, result) }
         mergeAndSave(merged)
     }
@@ -1189,6 +1282,7 @@ class LocalRepository(
             runCatching { scanIndexStore.invalidate() }
                 .onFailure { Log.w(TAG, "清空刮削后作废扫描索引失败：${it.message}") }
             _scrapeFailures.value = emptyMap()
+            refreshLibraryHealth()
             _scrapeJob.value = JobState(JobStatus.Idle, text(TextId.SCRAPE_CLEARED))
         }
     }
@@ -1507,7 +1601,10 @@ class LocalRepository(
     /** 2.3.8（审查 P2-5）：把 LibraryStore 的存储异常状态同步给界面 */
     private fun syncLibraryStorageFault() {
         val fault = libraryStore.isStorageFault()
-        if (_libraryStorageFault.value != fault) _libraryStorageFault.value = fault
+        if (_libraryStorageFault.value != fault) {
+            _libraryStorageFault.value = fault
+            refreshLibraryHealth()
+        }
     }
 
     /**
@@ -1606,6 +1703,89 @@ class LocalRepository(
         // 2.3.9：派生索引与快照一起换，保证 UI 拿到的列表与 entry() 点查同源
         derivedLibrary = LibraryDerived(entries)
         _library.value = LibrarySnapshot(entries)
+        refreshLibraryHealth()
+    }
+
+    /** 2.4.0：按当前条目 / 刮削失败 / 扫描摘要 / 存储降级状态重算媒体库健康报告（纯内存，不写盘）。 */
+    private fun refreshLibraryHealth() {
+        _libraryHealth.value = analyzeLibraryHealth(
+            entries = _library.value.entries,
+            scrapeFailures = _scrapeFailures.value,
+            scan = _storageHealth.value.scan,
+            storageFault = _libraryStorageFault.value,
+        )
+    }
+
+    /**
+     * 2.4.0：更新 NAS 健康/扫描摘要缓存。内存 StateFlow 立即更新，磁盘写放到 IO 协程，
+     * 连续写时始终落盘最新快照（诊断数据允许丢最近一次，不阻塞主线程/扫描收尾）。
+     */
+    private fun updateStorageHealth(transform: (StorageHealthData) -> StorageHealthData) {
+        val changed = synchronized(healthLock) {
+            val next = transform(_storageHealth.value)
+            if (next == _storageHealth.value) {
+                false
+            } else {
+                _storageHealth.value = next
+                true
+            }
+        }
+        if (!changed) return
+        refreshLibraryHealth()
+        scope.launch(Dispatchers.IO) {
+            synchronized(healthLock) {
+                val snapshot = _storageHealth.value
+                runCatching { storageHealthStore.write(snapshot) }
+                    .onFailure { Log.w(TAG, "写入存储健康缓存失败：${it.message}") }
+            }
+        }
+    }
+
+    private fun upsertServerRecord(serverId: String, update: (com.eleventv.tv.data.health.ServerHealthRecord?) -> com.eleventv.tv.data.health.ServerHealthRecord) {
+        updateStorageHealth { data ->
+            data.copy(
+                servers = upsertServerHealth(data.servers, update(data.recordOf(serverId))),
+            )
+        }
+    }
+
+    /** 从异常链取一条脱敏摘要，供 NAS 健康/播放故障报告展示。 */
+    private fun sanitizedErrorSummary(t: Throwable?): String {
+        if (t == null) return ""
+        var cur: Throwable? = t
+        var depth = 0
+        var best = ""
+        while (cur != null && depth < 8) {
+            val m = cur.message?.trim()
+            if (!m.isNullOrEmpty() && m != "Source error" && m != "Unexpected error") best = m
+            cur = cur.cause
+            depth++
+        }
+        return sanitizeDiagnosticText(best.ifEmpty { t.javaClass.simpleName })
+    }
+
+    override fun reportPlaybackFailure(report: PlayerFailureReport) {
+        val cleaned = report.copy(detail = sanitizeDiagnosticText(report.detail))
+        _playerFailure.value = cleaned
+        synchronized(playerFailureLock) {
+            playerFailureJob?.cancel()
+            playerFailureJob = scope.launch(Dispatchers.IO) {
+                runCatching { playerFailureStore.write(cleaned) }
+                    .onFailure { Log.w(TAG, "写入播放故障报告失败：${it.message}") }
+                if (cleaned.serverId.isNotEmpty()) {
+                    val now = cleaned.at
+                    val serverRelated = cleaned.kind == PlaybackFailureKind.TRANSIENT_NETWORK ||
+                        cleaned.kind == PlaybackFailureKind.TLS_TRUST ||
+                        cleaned.kind == PlaybackFailureKind.NOT_FOUND
+                    if (serverRelated) {
+                        upsertServerRecord(cleaned.serverId) { rec ->
+                            val base = rec ?: com.eleventv.tv.data.health.ServerHealthRecord(serverId = cleaned.serverId)
+                            base.copy(lastFailAt = now, lastError = cleaned.detail)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     override fun entry(id: String): LibraryEntry? = libraryIndex[id]

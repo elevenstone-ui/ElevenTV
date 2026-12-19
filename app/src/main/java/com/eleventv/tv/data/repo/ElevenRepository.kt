@@ -1,5 +1,8 @@
 package com.eleventv.tv.data.repo
 
+import com.eleventv.tv.data.health.LibraryHealthReport
+import com.eleventv.tv.data.health.PlayerFailureReport
+import com.eleventv.tv.data.health.StorageHealthData
 import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.JobState
@@ -51,6 +54,18 @@ interface ElevenRepository {
      * 时把 429、详情失败、搜不到混在一起看不出分布。
      */
     val scrapeFailures: StateFlow<Map<String, ScrapeFailure>>
+
+    /**
+     * 媒体库健康报告（2.4.0）：按当前条目、刮削失败原因、上次扫描目录失败与存储降级状态
+     * 派生的问题汇总（纯内存计算、不发网络请求、不自动修改任何条目）。
+     */
+    val libraryHealth: StateFlow<LibraryHealthReport>
+
+    /** NAS 健康缓存（2.4.0）：上次扫描摘要 + 每台服务器最近连接/测速状态 */
+    val storageHealth: StateFlow<StorageHealthData>
+
+    /** 最近一次播放故障诊断报告（2.4.0，本地持久化，不含凭证/完整 URL） */
+    val playerFailure: StateFlow<PlayerFailureReport?>
 
     /**
      * 本地配置是否已载入完成。
@@ -188,6 +203,12 @@ interface ElevenRepository {
         durationMs: Long,
         durable: Boolean = true,
     )
+
+    /**
+     * 记录最近一次播放故障诊断（2.4.0）：写入本地报告并更新对应服务器的最近异常时间。
+     * 由 [com.eleventv.tv.ui.player.PlayerState] 在出错/自动恢复时调用。
+     */
+    fun reportPlaybackFailure(report: PlayerFailureReport)
 
     /** 该文件上次记住的音轨 / 字幕选择（没有则 null） */
     fun trackPrefOf(fileId: String): TrackPref?
