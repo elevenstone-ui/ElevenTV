@@ -27,7 +27,7 @@ import com.eleventv.tv.data.nfo.NfoImporter
 import com.eleventv.tv.data.nfo.NfoWriter
 import com.eleventv.tv.data.nfs.NfsStorage
 import com.eleventv.tv.data.scan.Scanner
-import com.eleventv.tv.data.scan.ScanSnapshot
+import com.eleventv.tv.data.scan.needsPeriodicFullCheck
 import com.eleventv.tv.data.scan.FilenameParser
 import com.eleventv.tv.data.scan.mergeEntries
 import com.eleventv.tv.data.smb.SmbStorage
@@ -61,6 +61,7 @@ import com.eleventv.tv.data.store.ExportResult
 import com.eleventv.tv.data.store.JsonStore
 import com.eleventv.tv.data.store.LibraryExportSnapshot
 import com.eleventv.tv.data.store.LibraryStore
+import com.eleventv.tv.data.store.ScanIndexStore
 import com.eleventv.tv.data.store.SaveGate
 import com.eleventv.tv.data.store.SecretBox
 import com.eleventv.tv.data.webdav.DavException
@@ -115,13 +116,14 @@ class LocalRepository(
     private val epgCacheStore = JsonStore(File(dir, "epg_cache.json"))
     private val liveFavoritesStore = JsonStore(File(dir, "live_favorites.json"))
     private val liveProbeStore = JsonStore(File(dir, "live_probe.json"))
-    private val scanSnapshotStore = JsonStore(File(dir, "scan_snapshot.json"))
+    // 2.3.1 / L3：扫描索引从整表 scan_snapshot.json 升级为 SQLite 按目录增量写。
+    // 旧 JSON 作为迁移源由 ScanIndexStore 内部处理，保留只读副本一个版本。
+    private val scanIndexStore = ScanIndexStore(dir)
 
     private val serversSerializer = ListSerializer(SmbServer.serializer())
     private val playbackSerializer = ListSerializer(PlaybackRecord.serializer())
     private val trackPrefSerializer = ListSerializer(TrackPref.serializer())
     private val liveFavoritesSerializer = ListSerializer(LiveChannel.serializer())
-    private val scanSnapshotSerializer = ScanSnapshot.serializer()
 
     private val pool = SmbPool()
 
@@ -739,15 +741,18 @@ class LocalRepository(
             // 按 id 建索引：下面每个新条目都要回查旧条目，线性扫整库是 O(F×P)
             val previousById = previous.associateBy { it.id }
 
-            // 增量扫描：读上一份目录指纹快照（命中指纹的目录本轮不再 list）。
-            // forceFull（M4 全量重扫入口）时传 null 跳过增量，整库逐层实扫并重建快照。
-            val oldSnapshot = if (forceFull) {
-                null
-            } else {
-                runCatching {
-                    scanSnapshotStore.read(scanSnapshotSerializer, ScanSnapshot())
-                }.getOrNull()
-            }
+            // 增量扫描：读上一份目录树索引（命中指纹的目录本轮不再 list）。
+            // 2.3.1 / L3：SQLite 按目录增量写；索引作废（版本不符/损坏）或距上次全检超过
+            // 7 天时强制全量——M4 的深层 TTL 会让稳定子树长期不刷新 verifiedAt，定期全检
+            // 是防漏扫的最后一道兜底。forceFull（全量重扫入口）同样跳过增量。
+            val nowMs = System.currentTimeMillis()
+            val loaded = if (forceFull) null else runCatching { scanIndexStore.load() }.getOrNull()
+            val periodicDue = loaded != null && needsPeriodicFullCheck(
+                scanIndexStore.lastFullCheckAt(),
+                nowMs,
+            )
+            val isFullCheck = forceFull || loaded == null || !loaded.usable || periodicDue
+            val oldSnapshot = if (isFullCheck) null else loaded.snapshot
             val onScanProgress: (com.eleventv.tv.data.scan.ScanProgress) -> Unit = { p ->
                 _scanJob.value = JobState(
                     status = JobStatus.Running,
@@ -905,7 +910,12 @@ class LocalRepository(
             // 快照里压根没有那些目录的条目，下次扫描会照旧走到同一层再跳过——
             // 既不漏扫，也不会把「库太深」这件事固化成「每次全量」。
             if (result.failedDirs == 0) {
-                scanSnapshotStore.write(scanSnapshotSerializer, result.newSnapshot)
+                // 2.3.1 / L3：按目录增量写；只有本轮是全检（forceFull / 首次 / 索引作废 /
+                // 定期到期）才刷新「上次全检时间」，增量轮不动它，保证 7 天调度不被增量轮重置。
+                scanIndexStore.write(
+                    result.newSnapshot,
+                    fullCheckAt = if (isFullCheck) System.currentTimeMillis() else null,
+                )
             }
 
             // 扫描成功，给所有启用的服务器打上「最近扫描」时间戳。
@@ -1134,11 +1144,11 @@ class LocalRepository(
             }
             publishLibrary(cleared)
             saveLibrary()
-            // 下次扫描必须重新读磁盘上的 NFO：清空上面的 NFO 元数据后，若增量快照仍记着
-            // 「这些 NFO 已读过」，回放会跳过读取导致 NFO 永远导不回来（P-01）。作废快照
+            // 下次扫描必须重新读磁盘上的 NFO：清空上面的 NFO 元数据后，若增量索引仍记着
+            // 「这些 NFO 已读过」，回放会跳过读取导致 NFO 永远导不回来（P-01）。作废索引
             // 让下一轮全量扫一次，之后重新建立增量基线。
-            runCatching { scanSnapshotStore.write(scanSnapshotSerializer, ScanSnapshot()) }
-                .onFailure { Log.w(TAG, "清空刮削后作废扫描快照失败：${it.message}") }
+            runCatching { scanIndexStore.invalidate() }
+                .onFailure { Log.w(TAG, "清空刮削后作废扫描索引失败：${it.message}") }
             _scrapeFailures.value = emptyMap()
             _scrapeJob.value = JobState(JobStatus.Idle, text(TextId.SCRAPE_CLEARED))
         }
@@ -1915,12 +1925,14 @@ class LocalRepository(
                 // 先关掉 SQLite 连接（连接关闭时 WAL 自动 checkpoint/清理），避免旧连接继续
                 // 指向已被替换的文件；恢复成功后的 init() -> readAll() 会按恢复内容重新打开/迁移。
                 libraryStore.close()
+                // 2.3.1 / L3：独立 scan_index.db 连接也在恢复前关掉，避免旧连接指向残留文件。
+                scanIndexStore.close()
                 val result = backupManager.restore(name)
                 if (result is com.eleventv.tv.data.store.RestoreResult.Success) {
-                    // 备份不含 scan_snapshot.json：恢复后旧快照可能与恢复出来的库/服务器组合
-                    // 错位（下一轮增量扫描按旧快照回放文件列表）。作废它，强制下一轮全量重建。
-                    runCatching { scanSnapshotStore.write(scanSnapshotSerializer, ScanSnapshot()) }
-                        .onFailure { Log.w(TAG, "恢复备份后作废扫描快照失败：${it.message}") }
+                    // 备份不含扫描索引：恢复后旧索引可能与恢复出来的库/服务器组合错位
+                    // （下一轮增量扫描按旧索引回放文件列表）。作废它，强制下一轮全量重建。
+                    runCatching { scanIndexStore.invalidate() }
+                        .onFailure { Log.w(TAG, "恢复备份后作废扫描索引失败：${it.message}") }
                     init()
                     iptvService.invalidate()
                     liveProbeService.invalidate()

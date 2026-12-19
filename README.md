@@ -2,9 +2,10 @@
 
 ## 当前版本
 
-- **2.3.0-webdav**（versionCode 143）
-- 交付文件：`ElevenTV-2.3.0-webdav-debug.apk`、`ElevenTV-2.0-src-fixed.zip`
-- 本版变化：媒体库改用 SQLite（WAL）存储，扫描/刮削/进度写入不再整表重写 JSON，库越大越省内存；备份升级到 v2（媒体库以 `library.db` 入库），旧版 v1 备份仍可恢复并自动迁移；升级后首次启动自动把旧的 `library.json` 迁移进数据库。
+- **2.3.1-webdav**（versionCode 144）
+- 交付文件：`ElevenTV-2.3.1-webdav-debug.apk`、`ElevenTV-2.0-src-2.3.1.zip`
+- 本版变化：扫描目录树索引改用 SQLite（WAL）按目录增量写，无变化的日常扫描几乎零写盘；增加 7 天定期全检兜底，防止长期增量回放漏扫新片；索引损坏或版本不符时自动作废走全量重建，旧的 `scan_snapshot.json` 升级时一次性迁移并保留只读副本。
+- 上一版（2.3.0）：媒体库改 SQLite（WAL）、备份 v2（`library.db` 入库、兼容 v1 旧包）。
 
 ElevenTV 是装在电视上的本地影音库：把家里 NAS（网络存储）上的电影、剧集接进来，自动配好封面、简介和评分，按电影、剧集、动漫、综艺分类浏览，点开就能播放。还支持直播频道、外挂字幕、中英文界面，以及本机数据备份和恢复。
 
