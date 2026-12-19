@@ -169,13 +169,40 @@ internal interface LibraryPersistence {
         order: List<String>?,
     ): Boolean
 
-    /** 整表重建：一个事务里清空重写并标记已初始化（首次迁移 / 新库首写 / 坏行自愈） */
-    fun rewriteAll(entries: List<Pair<String, String>>): Boolean
+    /**
+     * 整表重建：一个事务里清空重写并标记已初始化（首次迁移 / 新库首写 / 坏行自愈）。
+     *
+     * [meta]（2.3.10 / F-23）：额外元数据（如迁移时的旧文件指纹）与行数据**同一事务**写入，
+     * 崩溃不会留下「数据已迁入、指纹未记」的中间态导致下次启动重复导入。
+     */
+    fun rewriteAll(entries: List<Pair<String, String>>, meta: Map<String, String> = emptyMap()): Boolean
 
     /** 写一份一致快照到 [dest]（checkpoint 后复制数据库主文件，原子落盘） */
     fun snapshotTo(dest: File): Boolean
 
     fun close()
+}
+
+/**
+ * 用临时文件 [tmp] 原子覆盖目标 [dest]（2.3.10 / 审查 P3-2）。
+ *
+ * 旧实现先 `dest.delete()` 再 `renameTo`：删除后若拷贝/rename 失败，之前的快照就没了。
+ * 同目录 `ATOMIC_MOVE + REPLACE_EXISTING` 一步替换目录项；不支持原子移动的平台退回
+ * `renameTo`（POSIX 上同样覆盖目标）。两者都失败时 [dest] 原样保留、返回 false，
+ * 调用方负责清理 [tmp]。
+ */
+internal fun replaceSnapshotFile(tmp: File, dest: File): Boolean {
+    val atomic = runCatching {
+        java.nio.file.Files.move(
+            tmp.toPath(),
+            dest.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+        )
+        true
+    }.getOrDefault(false)
+    if (atomic) return true
+    return runCatching { tmp.renameTo(dest) }.getOrDefault(false)
 }
 
 /**
@@ -296,7 +323,7 @@ internal class SqliteLibraryPersistence(file: File) : LibraryPersistence {
         false
     }
 
-    override fun rewriteAll(entries: List<Pair<String, String>>): Boolean = try {
+    override fun rewriteAll(entries: List<Pair<String, String>>, meta: Map<String, String>): Boolean = try {
         db.beginTransaction()
         try {
             db.execSQL("DELETE FROM entries")
@@ -307,6 +334,8 @@ internal class SqliteLibraryPersistence(file: File) : LibraryPersistence {
                 )
             }
             putMeta(META_INITIALIZED, "1")
+            // 2.3.10（F-23）：putMeta 与上面行写入在同一个事务里（同一 db 连接）
+            for ((key, value) in meta) putMeta(key, value)
             db.setTransactionSuccessful()
             true
         } finally {
@@ -323,21 +352,21 @@ internal class SqliteLibraryPersistence(file: File) : LibraryPersistence {
         // 校验失败（重试后仍 busy/未合并）返回 false，让导出/备份明确失败而不是产出坏包。
         if (!checkpointForSnapshot()) return false
         dest.parentFile?.mkdirs()
-        if (dest.exists()) dest.delete()
         val tmp = File(dest.parentFile, dest.name + ".part")
-        tmp.delete()
-        file.inputStream().use { input ->
-            FileOutputStream(tmp).use { out ->
-                input.copyTo(out, 32 * 1024)
-                out.flush()
-                out.fd.sync()
+        runCatching { tmp.delete() }
+        try {
+            file.inputStream().use { input ->
+                FileOutputStream(tmp).use { out ->
+                    input.copyTo(out, 32 * 1024)
+                    out.flush()
+                    out.fd.sync()
+                }
             }
-        }
-        if (tmp.renameTo(dest)) {
-            true
-        } else {
-            tmp.delete()
-            false
+            // 2.3.10（审查 P3-2）：不再先删 dest 再 rename——拷贝/替换中途失败时旧快照
+            // （例如导出前的旧 .bak）会被白删。改为同目录原子覆盖替换，失败时旧文件原样保留。
+            replaceSnapshotFile(tmp, dest)
+        } finally {
+            runCatching { if (tmp.exists()) tmp.delete() }
         }
     } catch (e: Exception) {
         warn("library.db 生成快照失败", e)
@@ -742,13 +771,15 @@ class LibraryStore internal constructor(
     private fun rewriteMigratedLocked(p: LibraryPersistence, parsed: List<LibraryEntry>): Boolean {
         val rows = ArrayList<Pair<String, String>>(parsed.size)
         for (e in parsed) rows += e.id to json.encodeToString(LibraryEntry.serializer(), e)
-        val ok = runCatching { p.rewriteAll(rows) }.getOrDefault(false)
+        // 2.3.10（审查 P3-6 / F-23）：旧 library.json 原样保留（只读副本），指纹与整表重建
+        // 同一事务写入——否则崩溃在两者之间会留下「已迁入但没记指纹」的状态，下次启动
+        // 又按指纹把同一份 json 重导一遍。
+        val meta = mapOf(
+            META_LEGACY_SIZE to legacyFile.length().toString(),
+            META_LEGACY_MTIME to legacyFile.lastModified().toString(),
+        )
+        val ok = runCatching { p.rewriteAll(rows, meta) }.getOrDefault(false)
         if (!ok) return false
-        // 旧 library.json 原样保留（只读副本一个版本），只记录指纹用于判断后续是否被改写
-        runCatching {
-            p.putMeta(META_LEGACY_SIZE, legacyFile.length().toString())
-            p.putMeta(META_LEGACY_MTIME, legacyFile.lastModified().toString())
-        }
         lastPersisted = parsed.associateBy { it.id }
         lastOrder = parsed.map { it.id }
         info("已从 library.json 迁移到 library.db（${parsed.size} 条），原文件保留为只读副本")

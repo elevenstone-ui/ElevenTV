@@ -29,6 +29,14 @@ data class ScanSnapshot(
     val settingsSig: String = "",
     /** dirKey（`${serverId}|${share}|${dir}`）→ 该目录的快照 */
     val dirs: Map<String, DirSnapshot> = emptyMap(),
+    /**
+     * 上次全量检查时间（毫秒；2.3.10 / 审查 P3-3）：0 = 从未全检 / 默认。
+     *
+     * 只在旧 JSON 回退模式（SQLite 不可用）下有值——SQLite 模式该时间存在 `meta` 表。
+     * 2.3.10 之前回退模式不存它，`lastFullCheckAt()` 恒 0 → 每次扫描都被判成
+     * 「7 天全检到期」全量重扫；现在随快照 JSON 一起持久化，回退模式也能按周期增量扫描。
+     */
+    val lastFullCheckAt: Long = 0L,
 ) {
     /** 单个目录的可回放快照。 */
     @Serializable
@@ -68,7 +76,16 @@ data class ScanSnapshot(
          * 「变了」→ 真机上增量 diff 永远命中全表 upsert（零写盘形同虚设）。
          */
         val stableRounds: Int = 0,
-    )
+    ) {
+        /**
+         * 运行时标记（不属于序列化字段、不参与 equals，2.3.10 / 审查 四.4）：
+         * `ScanIndexStore.load()` 为了避开万级目录全量解码 `files` 重列，只解轻量 meta 列，
+         * 此时 [files] 是占位空列表、本标志为 true；写入 diff 时以 [fingerprint] 代证
+         * 「文件集合未变」（指纹输入正是全部文件的 name:size:mtime）。回放时由
+         * `ScanIndexStore.loadFiles` 按需取真实 `files` 再 copy 出正常对象。
+         */
+        var filesDeferred: Boolean = false
+    }
 
     /** 子目录项：名字 + 目录 mtime（0 = 服务器不给，不可靠）。 */
     @Serializable

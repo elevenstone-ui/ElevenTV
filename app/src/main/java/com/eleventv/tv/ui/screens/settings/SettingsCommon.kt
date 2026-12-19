@@ -436,9 +436,9 @@ fun ServerEditorDialog(
     }
     var share by remember(initial) { mutableStateOf(initial?.share.orEmpty()) }
     var basePath by remember(initial) { mutableStateOf(initial?.basePath.orEmpty()) }
-        var nfsUidText by remember(initial) { mutableStateOf((initial?.nfsUid ?: 1000).toString()) }
-        var nfsGidText by remember(initial) { mutableStateOf((initial?.nfsGid ?: 1000).toString()) }
-        var nfsPipelined by remember(initial) { mutableStateOf(initial?.nfsPipelined ?: false) }
+    var nfsUidText by remember(initial) { mutableStateOf((initial?.nfsUid ?: 1000).toString()) }
+    var nfsGidText by remember(initial) { mutableStateOf((initial?.nfsGid ?: 1000).toString()) }
+    var nfsPipelined by remember(initial) { mutableStateOf(initial?.nfsPipelined ?: false) }
     var user by remember(initial) { mutableStateOf(initial?.username.orEmpty()) }
     var pass by remember(initial) { mutableStateOf(initial?.password.orEmpty()) }
 

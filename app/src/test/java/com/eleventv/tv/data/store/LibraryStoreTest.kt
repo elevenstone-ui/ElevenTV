@@ -72,6 +72,7 @@ class LibraryStoreTest {
         var lastUpserts: List<Pair<String, String>> = emptyList()
         var lastDeletes: List<String> = emptyList()
         var lastOrder: List<String>? = null
+        var lastRewriteMeta: Map<String, String>? = null
 
         override fun loadRows(): List<String>? {
             if (failLoad) throw IllegalStateException("模拟读取失败")
@@ -106,13 +107,16 @@ class LibraryStoreTest {
             return true
         }
 
-        override fun rewriteAll(entries: List<Pair<String, String>>): Boolean {
+        override fun rewriteAll(entries: List<Pair<String, String>>, meta: Map<String, String>): Boolean {
             rewriteCalls++
+            lastRewriteMeta = meta
             if (failRewrite) return false
             rows.clear()
             for ((id, data) in entries) rows[id] = data
             initialized = true
-            meta["initialized"] = "1"
+            this.meta["initialized"] = "1"
+            // 2.3.10（F-23）：元数据与行数据同一事务一起生效
+            this.meta.putAll(meta)
             return true
         }
 
@@ -551,4 +555,20 @@ class LibraryStoreTest {
         assertEquals(entries, got)
         assertEquals("空库 + library.json 应触发重新迁移", 1, fake.rewriteCalls)
     }
+
+    // ---- 2.3.10（F-23）----
+
+    @Test
+    fun `legacy fingerprint metadata is written in the same rewrite transaction`() {
+        writeLegacy(listOf(entry("a", "三体")), mtime = 1_700_000_000_000L)
+        val fake = FakePersistence()
+        store(fake).readAll()
+        assertEquals(1, fake.rewriteCalls)
+        val meta = fake.lastRewriteMeta
+        assertEquals("旧文件大小应作为元数据随整表重建同一事务传入", legacyFile().length().toString(), meta?.get("legacy_size"))
+        assertEquals("旧文件 mtime 应随整表重建同一事务传入", legacyFile().lastModified().toString(), meta?.get("legacy_mtime"))
+        assertEquals("fake 事务内已落地", legacyFile().length().toString(), fake.meta["legacy_size"])
+        assertEquals(legacyFile().lastModified().toString(), fake.meta["legacy_mtime"])
+    }
+
 }

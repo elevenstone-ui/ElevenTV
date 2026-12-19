@@ -55,7 +55,10 @@ internal fun dirSnapshotChanged(
     refreshIntervalMs: Long = VERIFIED_AT_REFRESH_INTERVAL_MS,
 ): Boolean {
     if (old.fingerprint != new.fingerprint) return true
-    if (old.files != new.files) return true
+    // 2.3.10（审查 四.4 / F-30）：懒加载基线的 files 列尚未解码（filesDeferred=true），
+    // 指纹相等即已证明文件集合的 name/size/mtime 一致，不必比占位空列表；
+    // 普通内存快照（含单测构造的完整对象）仍逐字段比较。
+    if (!old.filesDeferred && old.files != new.files) return true
     if (old.subDirs != new.subDirs) return true
     if (old.nfoFiles != new.nfoFiles) return true
     if (old.stableRounds != new.stableRounds) return true

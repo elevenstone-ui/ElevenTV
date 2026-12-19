@@ -798,6 +798,8 @@ class LocalRepository(
                 // 上一轮媒体库为空（首次扫描 / 恢复备份后）时不能复用快照里的 NFO 读取记录：
                 // 没有旧条目可以继承元数据，必须重新读一遍 NFO 才能导入（P-01）
                 reuseNfo = previous.isNotEmpty(),
+                // 2.3.10（F-30）：SQLite 索引拆列后 files 懒解码，回放到某目录时才按需读该行
+                loadSnapshotFiles = if (isFullCheck) null else loaded.loadFiles,
             )
             // 扫描是整表重建；刮削结果必须继承下来，否则每扫一次海报就全掉，
             // 又得重刮——网络不稳时就会永远停在「只刮到一部分」的状态
@@ -881,7 +883,10 @@ class LocalRepository(
             // 把同一部剧收拢回一条，再走 remapPlayback 把播放记录按文件路径挂回。
             val mergedEntries = mergeEntries(entries)
 
-            libraryStore.backup()
+            // 2.3.10（审查 四.2 / F-29）：只在媒体库内容真的会变化时才整库备份。
+            // 旧逻辑每轮扫描开头无条件 checkpoint + 复制整库，无变更扫描也有固定 IO；
+            // 破坏性操作（删除服务器、清刮削等）各自在改数据前仍有独立备份。
+            if (libraryContentChanged(previous, mergedEntries)) libraryStore.backup()
             publishLibrary(mergedEntries)
             // 三份落盘各拿一个 Job，置 Done 之前 join 一次（见 saveLibrary 的注释）。
             // 只 join 自己发起的这三个：remapPlayback / remapTrackPrefs 内部按需触发的
@@ -2010,6 +2015,18 @@ class LocalRepository(
             MediaKind.VARIETY,
         )
     }
+}
+
+/**
+ * 扫描前后媒体库内容是否有变化（2.3.10 / 审查 四.2 / F-29）：按 id 比较条目内容，
+ * 忽略仅顺序变化（顺序只影响展示、重扫可恢复，不值得为此复制整库）。
+ */
+internal fun libraryContentChanged(before: List<LibraryEntry>, after: List<LibraryEntry>): Boolean {
+    if (before.size != after.size) return true
+    val beforeById = HashMap<String, LibraryEntry>(before.size * 2)
+    for (e in before) beforeById[e.id] = e
+    for (e in after) if (beforeById[e.id] != e) return true
+    return false
 }
 
 /**

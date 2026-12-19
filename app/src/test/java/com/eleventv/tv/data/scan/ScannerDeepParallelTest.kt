@@ -345,4 +345,79 @@ class ScannerDeepParallelTest {
         // 根目录本身不在快照
         assertFalse(deepSubtreeReplayable(prev(), prefix, "R/Missing", depth = 1, now = now, ttlMs = ttl))
     }
+
+    // ---------------- 2.3.10（F-30）：懒加载 files 的快照回放 ----------------
+
+    private fun deferredSnapshot(full: ScanSnapshot): ScanSnapshot = full.copy(
+        dirs = full.dirs.mapValues { (_, d) ->
+            d.copy(files = emptyList()).also { it.filesDeferred = true }
+        },
+    )
+
+    private fun lazyScanner(tree: Map<String, List<RemoteEntry>>): Pair<Scanner, FakeTreeStorage> {
+        val storage = FakeTreeStorage(tree)
+        val scanner = Scanner(
+            pool = SmbPool(),
+            openStorage = { _, _ -> storage },
+            nowMs = { 1_000_000L },
+            deepTtlMs = 10_000L,
+        )
+        return scanner to storage
+    }
+
+    @Test
+    fun `deferred snapshot resolves files lazily and replays without listing children`() {
+        val tree = mapOf(
+            "R" to listOf(dir("A")),
+            "R/A" to listOf(video("One.2020.mkv")),
+        )
+        val (first, _) = scanSingle(tree, prev = null)
+        val full = first.newSnapshot
+        val (scanner, storage) = lazyScanner(tree)
+        val resolverCalls = AtomicInteger(0)
+
+        val result = runBlocking {
+            scanner.scan(
+                listOf(server("s", listOf("R"))),
+                settings(),
+                snapshot = deferredSnapshot(full),
+                loadSnapshotFiles = { key ->
+                    resolverCalls.incrementAndGet()
+                    full.dirs[key]?.files
+                },
+            )
+        }
+
+        assertEquals("回放的文件不能丢", 1, result.entries.sumOf { it.files.size })
+        assertFalse("子目录 A 应整棵回放，不再 list", storage.listed.contains("R/A"))
+        assertTrue("应按需解析过 files 列（实际 $resolverCalls 次）", resolverCalls.get() >= 1)
+        val newA = result.newSnapshot.dirs.getValue("s|sh|R/A")
+        assertEquals("新快照必须带完整 files 供落盘", 1, newA.files.size)
+        assertFalse(newA.filesDeferred)
+    }
+
+    @Test
+    fun `deferred snapshot with unreadable files falls back to real listing without losing data`() {
+        val tree = mapOf(
+            "R" to listOf(dir("A")),
+            "R/A" to listOf(video("One.2020.mkv")),
+        )
+        val (first, _) = scanSingle(tree, prev = null)
+        val full = first.newSnapshot
+        val (scanner, storage) = lazyScanner(tree)
+
+        val result = runBlocking {
+            scanner.scan(
+                listOf(server("s", listOf("R"))),
+                settings(),
+                snapshot = deferredSnapshot(full),
+                loadSnapshotFiles = { null },   // 模拟 files 列坏/缺
+            )
+        }
+
+        assertEquals("解析不到 files 必须退回实扫，文件仍要找到", 1, result.entries.sumOf { it.files.size })
+        assertTrue("应退回真实 list 子目录", storage.listed.contains("R/A"))
+        assertEquals("跳过目录计数不虚报", 0, result.skippedDirs)
+    }
+
 }

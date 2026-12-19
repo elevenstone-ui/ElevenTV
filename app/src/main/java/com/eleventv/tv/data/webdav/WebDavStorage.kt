@@ -240,32 +240,27 @@ class WebDavStorage internal constructor(
             val result = block()
             gate.onSuccess()
             return result
-        } catch (e: DavException) {
-            if (Thread.currentThread().isInterrupted) {
-                gate.onCancelled()
-            } else if (e.retryable) {
-                gate.onFailure(e.message ?: "DavException", e.text)
-            } else {
-                // 404/401/403 等明确响应：服务器可达，不带退避状态
-                gate.onSuccess()
-            }
-            throw e
-        } catch (e: IOException) {
-            if (Thread.currentThread().isInterrupted) {
-                gate.onCancelled()
-            } else {
-                gate.onFailure(e.message ?: "IOException", null)
-            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // 2.3.10（审查 P3-4）：先显式接住协程取消——取消不是 NAS 故障，不能走失败计数
+            // 把闸门推向熔断（非 runInterruptible 的取消线程中断位可能没置）。
+            gate.onCancelled()
             throw e
         } catch (e: Throwable) {
             // P0-1：block() 抛出的未归类异常（XmlPullParserException / IllegalArgumentException 等）
-            // 也必须更新闸门、归还探测位。否则熔断后的探测位会被永久占住，后续请求在
-            // awaitReadyBlocking 的 50ms 轮询里无限自旋（扫描卡死）。先让闸门进入退避/复位，
-            // 再把原异常原样上抛，不改变调用方看到的异常类型。
-            if (Thread.currentThread().isInterrupted) {
-                gate.onCancelled()
-            } else {
-                gate.onFailure(e.message ?: e.javaClass.simpleName, null)
+            // 也必须更新闸门、归还探测位，否则探测位被永久占住、扫描在轮询里自旋卡死。
+            // 2.3.10：分类统一走纯函数 gateOutcomeOf（取消 / 服务器可达 / 故障），
+            // 原异常原样上抛，不改变调用方看到的异常类型。
+            when (gateOutcomeOf(e, Thread.currentThread().isInterrupted)) {
+                GateOutcome.CANCELLED -> gate.onCancelled()
+                GateOutcome.SERVER_OK -> gate.onSuccess()
+                GateOutcome.FAILURE -> gate.onFailure(
+                    e.message ?: when (e) {
+                        is DavException -> "DavException"
+                        is IOException -> "IOException"
+                        else -> e.javaClass.simpleName
+                    },
+                    (e as? DavException)?.text,
+                )
             }
             throw e
         }

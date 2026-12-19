@@ -134,6 +134,8 @@ class Scanner internal constructor(
         val deepEnabled: Boolean = false,
         /** 本轮扫描统一的「现在」时间（M4：verifiedAt / stableRounds 判定用，避免逐目录漂移） */
         val now: Long = 0L,
+        /** 2.3.10（F-30）：懒加载基线按需解码目录 files 列表；null = prev 已带完整 files */
+        val loadFiles: ((String) -> List<ScanSnapshot.SnapFile>?)? = null,
     ) {
         /** 目录遍历并发进行，所有共享集合都必须是线程安全的（P-02） */
         val next: MutableMap<String, ScanSnapshot.DirSnapshot> = ConcurrentHashMap()
@@ -181,6 +183,12 @@ class Scanner internal constructor(
          * 即使目录没变也必须重新读 NFO 把元数据灌回来。`clearScraped()` 会作废快照。
          */
         reuseNfo: Boolean = true,
+        /**
+         * 2.3.10（审查 四.4 / F-30）：`snapshot` 来自拆列懒加载时（目录 `filesDeferred=true`），
+         * 回放到某目录前用它按需解码该目录的 `files` 列表；null = 快照已带完整 files
+         * （回退模式 / 迁移后完整快照 / 单测直接构造）。
+         */
+        loadSnapshotFiles: ((String) -> List<ScanSnapshot.SnapFile>?)? = null,
     ): ScanResult = withContext(Dispatchers.IO) {
         val minBytes = settings.minFileSizeMb.toLong() * 1024 * 1024
         // 影响「哪些文件被接受」的设置签名；与快照里的不一致就强制全量
@@ -196,6 +204,7 @@ class Scanner internal constructor(
             prev = if (canReplay) snapshot else null,
             deepEnabled = canReplay && settings.incrementalDeepScan,
             now = nowMs(),
+            loadFiles = if (canReplay) loadSnapshotFiles else null,
         )
         // 扩展名只认设置里那一条：以前还叠了一个 FilenameParser.isVideoFile，
         // 于是用户新增 `strm` / `vob` 之类的扩展名永远不生效（白名单有两份，改一份没用）
@@ -595,26 +604,28 @@ class Scanner internal constructor(
         val prevDir = prev?.dirs?.get(dirKey)
         val fpMatched = prev != null && prevDir != null && prevDir.fingerprint == curFp
         if (snap != null && prev != null && prevDir != null && fpMatched) {
-            if (subtreeReplayable(prev, dirKeyPrefix, path)) {
-                snap.skippedDirs.incrementAndGet()
+            // 2.3.10（F-30）：回放的 files 可能按需懒加载——先解析整棵子树；
+            // 任何一层取不到（坏行/缺行）就放弃回放、落到下面正常实扫本目录，
+            // 绝不输出空文件列表假装回放成功（那会丢片）。
+            val replayed = when {
                 // 叶子安全回放：父层指纹已含每个叶子子目录的 mtime，等价于本轮完整校验；
                 // 刷新 verifiedAt 并累计连续未变轮次（M4），供上层将来做深层 TTL 判定
-                replaySubtree(
+                subtreeReplayable(prev, dirKeyPrefix, path) -> replaySubtree(
                     snap, dirKeyPrefix, path, onFile, storage, onNfo, reuseNfo, limiter,
                     verifiedAtNow = snap.now, bumpStable = true,
                 )
-                return emptyList()
-            }
-            // 深层 TTL 回放（M4）：本轮已实际列出当前目录（深度 ≥ DEEP_REPLAY_MIN_DEPTH），
-            // 指纹命中且非叶子子目录都在 TTL 内且稳定多轮 → 整棵回放（保留旧 verifiedAt）
-            if (snap.deepEnabled && deepSubtreeReplayable(
+                // 深层 TTL 回放（M4）：本轮已实际列出当前目录（深度 ≥ DEEP_REPLAY_MIN_DEPTH），
+                // 指纹命中且非叶子子目录都在 TTL 内且稳定多轮 → 整棵回放（保留旧 verifiedAt）
+                snap.deepEnabled && deepSubtreeReplayable(
                     prev, dirKeyPrefix, path, depth, snap.now, deepTtlMs,
-                )) {
-                snap.skippedDirs.incrementAndGet()
-                replaySubtree(
+                ) -> replaySubtree(
                     snap, dirKeyPrefix, path, onFile, storage, onNfo, reuseNfo, limiter,
                     verifiedAtNow = null, bumpStable = true,
                 )
+                else -> false
+            }
+            if (replayed) {
+                snap.skippedDirs.incrementAndGet()
                 return emptyList()
             }
         }
@@ -763,10 +774,63 @@ class Scanner internal constructor(
         verifiedAtNow: Long? = null,
         /** M4：累计连续未变轮次（被回放也算这轮未变） */
         bumpStable: Boolean = false,
-    ) {
-        val prev = snap.prev ?: return
+    ): Boolean {
+        val prev = snap.prev ?: return false
+        // 2.3.10（F-30）：先按需把整棵子树的 files 解析齐（懒加载基线才需读存储）；
+        // 全部成功才进入回放，任一层失败时尚未调用过 onFile，调用方安全退回实扫。
+        val resolved = HashMap<String, ScanSnapshot.DirSnapshot>()
+        if (!collectReplayDirs(snap, prev, dirKeyPrefix, path, resolved)) return false
+        replayResolved(
+            snap, resolved, dirKeyPrefix, path, onFile, storage, onNfo, reuseNfo, limiter,
+            verifiedAtNow, bumpStable,
+        )
+        return true
+    }
+
+    /**
+     * 2.3.10（F-30）：按需收集回放子树里每个目录的完整快照（把懒加载的 files 解出来）。
+     * 只沿快照里的 [subDirs] 遍历（与回放同一棵树），全部成功才返回 true。
+     */
+    private fun collectReplayDirs(
+        snap: SnapshotState,
+        prev: ScanSnapshot,
+        dirKeyPrefix: String,
+        path: String,
+        out: MutableMap<String, ScanSnapshot.DirSnapshot>,
+    ): Boolean {
         val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
-        val snapDir = prev.dirs[dirKey] ?: return
+        val base = prev.dirs[dirKey] ?: return false
+        val full = if (base.filesDeferred) {
+            // 懒加载占位：files 列未解码，按需取；取不到/坏 JSON → 放弃回放退回实扫
+            val files = snap.loadFiles?.invoke(dirKey) ?: return false
+            base.copy(files = files).also { it.filesDeferred = false }
+        } else {
+            base
+        }
+        out[dirKey] = full
+        for (sd in full.subDirs) {
+            val childPath = if (path.isBlank()) sd.name else "$path/${sd.name}"
+            if (!collectReplayDirs(snap, prev, dirKeyPrefix, childPath, out)) return false
+        }
+        return true
+    }
+
+    /** 已解析出完整 files 的回放实现：逐个 onFile 并把整棵子树的完整快照搬进 next。 */
+    private suspend fun replayResolved(
+        snap: SnapshotState,
+        resolved: Map<String, ScanSnapshot.DirSnapshot>,
+        dirKeyPrefix: String,
+        path: String,
+        onFile: (RemoteEntry, String) -> Unit,
+        storage: RemoteStorage? = null,
+        onNfo: ((String, String) -> Unit)? = null,
+        reuseNfo: Boolean = true,
+        limiter: ScanLimiter? = null,
+        verifiedAtNow: Long? = null,
+        bumpStable: Boolean = false,
+    ) {
+        val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
+        val snapDir = resolved[dirKey] ?: return
         var updatedNfo: ArrayList<ScanSnapshot.SnapFile>? = null
         for (f in snapDir.files) {
             val child = if (path.isBlank()) f.name else "$path/${f.name}"
@@ -804,8 +868,9 @@ class Scanner internal constructor(
         }
         snap.next[dirKey] = if (mergedNfo != null) base.copy(nfoFiles = mergedNfo) else base
         for (sd in snapDir.subDirs) {
-            replaySubtree(
+            replayResolved(
                 snap,
+                resolved,
                 dirKeyPrefix,
                 if (path.isBlank()) sd.name else "$path/${sd.name}",
                 onFile,
