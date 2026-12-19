@@ -405,7 +405,19 @@ class LibraryStoreTest {
         writeLegacy(listOf(entry("a")))
         val store = store(null)
         assertEquals(listOf(entry("a")), store.readAll())
-        assertEquals(LibraryExportSnapshot.LegacyJson, store.exportSnapshot())
+        assertEquals(LibraryExportSnapshot.LegacyJson(legacyFile()), store.exportSnapshot())
+    }
+
+    @Test
+    fun `checkpointComplete only accepts fully merged non-busy result`() {
+        // 2.3.6（审查 P2-1）：PRAGMA wal_checkpoint(TRUNCATE) 返回 (busy, log, checkpointed)
+        assertTrue(checkpointComplete(0, 0, 0))
+        assertTrue(checkpointComplete(0, 120, 120))
+        assertTrue(checkpointComplete(0, 120, 130))
+        assertTrue("非 WAL 模式返回 -1/-1 视为完成", checkpointComplete(0, -1, -1))
+        assertFalse("busy != 0 时主文件可能缺帧，绝不能当一致快照", checkpointComplete(1, 120, 120))
+        assertFalse("未合并完（checkpointed < log）", checkpointComplete(0, 120, 119))
+        assertFalse(checkpointComplete(1, 120, 0))
     }
 
     @Test

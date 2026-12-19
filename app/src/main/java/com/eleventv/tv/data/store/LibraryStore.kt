@@ -65,6 +65,16 @@ internal interface LibraryPersistence {
 }
 
 /**
+ * `PRAGMA wal_checkpoint(TRUNCATE)` 返回行判定（2.3.6 / 审查 P2-1）。
+ *
+ * 该 PRAGMA 返回单行 `(busy, log, checkpointed)`：锁竞争时 busy=1 且**不抛异常**，
+ * 主文件可能缺 WAL 帧或处于部分合并状态；只有 `busy == 0` 且 `checkpointed >= log`
+ * 才能把主文件当作一致快照拷走。纯函数便于 JVM 单测钉住边界。
+ */
+internal fun checkpointComplete(busy: Int, log: Int, checkpointed: Int): Boolean =
+    busy == 0 && checkpointed >= log
+
+/**
  * SQLite（WAL）实现。
  *
  * ## 表结构
@@ -169,9 +179,10 @@ internal class SqliteLibraryPersistence(file: File) : LibraryPersistence {
     }
 
     override fun snapshotTo(dest: File): Boolean = try {
-        // 先把 WAL 全部合回主文件：checkpoint(TRUNCATE) 之后主文件就是完整一致的快照。
-        // 调用方（LibraryStore）持有写锁，期间没有其他事务写入。
-        db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { c -> c.moveToFirst() }
+        // 2.3.6（审查 P2-1）：先把 WAL 全部合回主文件并**校验结果**。以前只执行 PRAGMA
+        // 不看返回行——锁竞争时 busy=1 不抛异常，主文件缺帧却被直接拷成「一致快照」。
+        // 校验失败（重试后仍 busy/未合并）返回 false，让导出/备份明确失败而不是产出坏包。
+        if (!checkpointForSnapshot()) return false
         dest.parentFile?.mkdirs()
         if (dest.exists()) dest.delete()
         val tmp = File(dest.parentFile, dest.name + ".part")
@@ -198,19 +209,61 @@ internal class SqliteLibraryPersistence(file: File) : LibraryPersistence {
         runCatching { db.close() }
     }
 
+    /**
+     * checkpoint 并校验结果（2.3.6 / 审查 P2-1）：未完全合并时短暂重试至多
+     * [CHECKPOINT_ATTEMPTS] 次；仍失败返回 false（调用方报失败，绝不拷半合并的主文件）。
+     */
+    private fun checkpointForSnapshot(): Boolean {
+        repeat(CHECKPOINT_ATTEMPTS) { attempt ->
+            var busy = -1
+            var log = -1
+            var checkpointed = -1
+            val parsed = runCatching {
+                db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { c ->
+                    if (c.moveToFirst() && c.columnCount >= 3) {
+                        busy = c.getInt(0)
+                        log = c.getInt(1)
+                        checkpointed = c.getInt(2)
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }.getOrDefault(false)
+            if (parsed && checkpointComplete(busy, log, checkpointed)) return true
+            warn(
+                "wal_checkpoint 未完成（parsed=$parsed busy=$busy log=$log checkpointed=$checkpointed），" +
+                    "重试 ${attempt + 1}/$CHECKPOINT_ATTEMPTS",
+            )
+            if (attempt < CHECKPOINT_ATTEMPTS - 1) {
+                runCatching { Thread.sleep(CHECKPOINT_RETRY_DELAY_MS) }
+            }
+        }
+        return false
+    }
+
     private fun warn(msg: String, e: Throwable? = null) {
         runCatching { if (e != null) Log.w(TAG, msg, e) else Log.w(TAG, msg) }
     }
 
     private companion object {
         const val TAG = "ElevenTV"
+        /** checkpoint busy 时的重试次数 */
+        const val CHECKPOINT_ATTEMPTS = 3
+        /** 重试间隔（毫秒）：足够让并发读事务提交结束，又不至于明显拖慢导出 */
+        const val CHECKPOINT_RETRY_DELAY_MS = 20L
     }
 }
 
 /** 导出前快照的三种结果：拿到 sqlite 快照 / 旧 JSON 回退模式 / 生成失败 */
 internal sealed interface LibraryExportSnapshot {
     data class Ready(val file: File) : LibraryExportSnapshot
-    data object LegacyJson : LibraryExportSnapshot
+    /**
+     * 旧 JSON 回退模式：导出必须打包 [file]（`library.json`），并显式交给
+     * `BackupManager.export` 的 overrides（2.3.6 / 审查 P2-2）——否则磁盘上残留的
+     * 损坏/陈旧 `library.db` 会把真正在用的 `library.json` 顶替进备份包。
+     */
+    data class LegacyJson(val file: File) : LibraryExportSnapshot
     data object Failed : LibraryExportSnapshot
 }
 
@@ -361,10 +414,10 @@ class LibraryStore internal constructor(
      */
     internal fun exportSnapshot(): LibraryExportSnapshot = synchronized(lock) {
         val p = ensurePersistenceLocked()
-        if (p == null || legacyMode) return@synchronized LibraryExportSnapshot.LegacyJson
+        if (p == null || legacyMode) return@synchronized LibraryExportSnapshot.LegacyJson(legacyFile)
         if (lastPersisted == null) {
             loadLocked()
-            if (legacyMode || persistence == null) return@synchronized LibraryExportSnapshot.LegacyJson
+            if (legacyMode || persistence == null) return@synchronized LibraryExportSnapshot.LegacyJson(legacyFile)
         }
         val dest = File(dir, DB_EXPORT_FILE)
         dest.delete()

@@ -61,6 +61,14 @@ import java.util.zip.ZipOutputStream
  *   （或含 `library.json` 的包）成功后丢弃现有 `library.db` 三件套，让启动时从恢复的
  *   `library.json` 重新迁移——旧版本备份可恢复，且不会残留旧库盖过恢复结果。
  *
+ * ## 2.3.6 备份安全修正（审查 P1-2 / P2-1 / P2-2）
+ * - 恢复 v2 包时本机旧 `library.json` 的移除移入阶段二事务（快照 + 日志 + 提交点前删除，
+ *   删不掉或中途崩溃都回滚），杜绝「提交后删失败 → 下次启动旧 JSON 反向覆盖恢复库」；
+ * - 导出的媒体库来源以 `overrides` 为准（LegacyJson 回退模式显式传 `library.json`），
+ *   不再被磁盘上残留的损坏/陈旧 `library.db` 顶替；
+ * - 快照前的 WAL checkpoint 校验 `(busy, log, checkpointed)` 并在 busy 时重试
+ *   （见 [LibraryStore] / [SqliteLibraryPersistence.snapshotTo]）。
+ *
  * 本类不依赖 Android Context，只操作传入的目录，便于 JVM 单测用临时目录跑全流程。
  */
 class BackupManager internal constructor(
@@ -76,6 +84,9 @@ class BackupManager internal constructor(
 
     /** 仅单测注入：提交某个条目之前返回 true 则模拟写入失败（生产路径恒为 null） */
     internal var failBeforeReplace: ((String) -> Boolean)? = null
+
+    /** 仅单测注入：事务内删除某个条目（如旧 library.json）前返回 true 则模拟删除失败（生产路径恒为 null） */
+    internal var failBeforeDelete: ((String) -> Boolean)? = null
 
     internal data class Limits(
         val maxManifestBytes: Int = DEFAULT_MAX_MANIFEST_BYTES,
@@ -150,15 +161,31 @@ class BackupManager internal constructor(
         backupDir.mkdirs()
         // 2.3.0（备份 v2）：媒体库优先打包 library.db（SQLite，由调用方经 overrides 传入一致快照）；
         // 没有 library.db 时（旧 JSON 回退模式 / 旧数据目录）按 library.json 导出。
+        //
+        // 2.3.6（审查 P2-2）：显式 overrides 优先于「磁盘上有什么」。LegacyJson 回退模式导出时
+        // 调用方会传 library.json 的 override——即使磁盘上残留着一个打不开/陈旧的 library.db，
+        // 也必须打包当前真正在用的 library.json，不能被库文件「顶替」。
         val present = ArrayList<Pair<String, File>>()
         for (dataFile in DATA_FILES) {
             if (dataFile == LIBRARY_JSON) {
-                val dbSource = overrides[LIBRARY_DB] ?: File(dataDir, LIBRARY_DB)
-                if (dbSource.isFile) {
-                    present += LIBRARY_DB to dbSource
-                } else {
-                    val jsonSource = overrides[LIBRARY_JSON] ?: File(dataDir, LIBRARY_JSON)
-                    if (jsonSource.isFile) present += LIBRARY_JSON to jsonSource
+                val explicitJson = overrides[LIBRARY_JSON]
+                val explicitDb = overrides[LIBRARY_DB]
+                when {
+                    explicitJson != null -> {
+                        if (explicitJson.isFile) present += LIBRARY_JSON to explicitJson
+                    }
+                    explicitDb != null -> {
+                        if (explicitDb.isFile) present += LIBRARY_DB to explicitDb
+                    }
+                    else -> {
+                        val dbSource = File(dataDir, LIBRARY_DB)
+                        if (dbSource.isFile) {
+                            present += LIBRARY_DB to dbSource
+                        } else {
+                            val jsonSource = File(dataDir, LIBRARY_JSON)
+                            if (jsonSource.isFile) present += LIBRARY_JSON to jsonSource
+                        }
+                    }
                 }
             } else {
                 val source = overrides[dataFile] ?: File(dataDir, dataFile)
@@ -316,7 +343,10 @@ class BackupManager internal constructor(
 
         // ---- 阶段二：快照 → 恢复日志 → 逐个提交 ----
         val states = ArrayList<TargetState>()
+        /** 事务内要删除的本机残留文件（目前只有恢复 v2 库后要清掉的旧 library.json） */
+        val removalStates = ArrayList<TargetState>()
         var modified = 0
+        var removalsDone = 0
         try {
             manifest.files.forEach { item ->
                 val target = File(dataDir, item.name)
@@ -331,8 +361,25 @@ class BackupManager internal constructor(
                     states += TargetState(target, snapshot = null, originallyExisted = false)
                 }
             }
+            // 2.3.6（审查 P1-2）：恢复 v2 备份（含 library.db）时，本机可能残留旧 library.json
+            // 只读副本。原实现把它放在「删 JOURNAL 提交点之后」清理——进程在中间被杀或删除
+            // 失败，下次启动 LibraryStore 会按指纹把旧 JSON 重新导入，反向覆盖刚恢复的库。
+            // 现在把它纳入阶段二事务：先备份 .preimport 并写入恢复日志，与库文件一起提交；
+            // 中途崩溃可按日志回滚，删不掉则整个恢复失败并回滚，绝不留下「库是新的、json 是旧的」。
+            val restoredNames = manifest.files.map { it.name }
+            if (LIBRARY_DB in restoredNames && LIBRARY_JSON !in restoredNames) {
+                val legacy = File(dataDir, LIBRARY_JSON)
+                if (legacy.exists()) {
+                    val snap = File(dataDir, LIBRARY_JSON + PRE_IMPORT_SUFFIX)
+                    if (!copyAtomically(legacy, snap)) {
+                        throw BackupFailure(text(TextId.BACKUP_SNAPSHOT_FAILED, LIBRARY_JSON))
+                    }
+                    removalStates += TargetState(legacy, snap, originallyExisted = true, removeOnCommit = true)
+                }
+            }
             // 日志落盘之后再动正式文件；进程在提交中途被杀，下次启动可按日志回滚
-            if (!writeJournal(states)) {
+            // （含旧 library.json：日志里记为「原来存在」，恢复时会把 .preimport 拷回去）
+            if (!writeJournal(states + removalStates)) {
                 throw BackupFailure(text(TextId.BACKUP_SNAPSHOT_FAILED, JOURNAL))
             }
             staged.forEachIndexed { index, item ->
@@ -341,15 +388,28 @@ class BackupManager internal constructor(
                     throw BackupFailure(text(TextId.BACKUP_WRITE_FAILED, item.name))
                 }
             }
+            // 事务内移除旧 library.json（在提交点之前；失败则抛异常走回滚）
+            removalStates.forEachIndexed { idx, st ->
+                removalsDone = idx + 1
+                if (failBeforeDelete?.invoke(st.target.name) == true) {
+                    throw BackupFailure(text(TextId.BACKUP_WRITE_FAILED, st.target.name))
+                }
+                val ok = runCatching {
+                    !st.target.exists() || (st.target.delete() && !st.target.exists())
+                }.getOrDefault(false)
+                if (!ok) throw BackupFailure(text(TextId.BACKUP_WRITE_FAILED, st.target.name))
+            }
             // 提交点：先删恢复日志（此后视为导入成功），再清掉 .preimport 快照
             File(dataDir, JOURNAL).delete()
             states.forEach { it.snapshot?.delete() }
+            removalStates.forEach { it.snapshot?.delete() }
             cleanupLibraryAfterRestore(manifest.files.map { it.name })
             return RestoreResult.Success(staged.size)
         } catch (e: Throwable) {
             // 回滚：已改动的目标恢复原样；原来不存在的删掉；未动过的目标保持原样
             val rolled = rollback(states, modified) + (manifest.files.size - states.size)
-            if (rolled == manifest.files.size) {
+            val removalsRolledOk = rollbackRemovals(removalStates, removalsDone)
+            if (rolled == manifest.files.size && removalsRolledOk) {
                 File(dataDir, JOURNAL).delete()
             }
             // 本次恢复过 library.db 但被回滚：旧的 -wal/-shm 与新恢复回来的主文件不匹配，清掉
@@ -404,16 +464,16 @@ class BackupManager internal constructor(
      * 恢复成功提交后对媒体库文件的兼容清理（2.3.0 / 备份 v2）。
      *
      * - 恢复了 `library.db`：删掉旧的 `library.db-wal` / `-shm`（它们属于导入前的库，
-     *   留着会被 SQLite 当作新库的 WAL 重放）；同时删掉本机残留的旧 `library.json`
-     *   只读副本——不同设备/不同时间的旧副本指纹与恢复库里的记录对不上，留着会被
-     *   启动时的指纹检查误判为「旧版本刚改写过」而重新导入、反过来盖掉刚恢复的库；
+     *   留着会被 SQLite 当作新库的 WAL 重放）。
+     *   本机残留的旧 `library.json` 只读副本已在**事务内**移除（2.3.6 / 审查 P1-2：
+     *   快照 + 恢复日志 + 提交点前删除，删不掉或中途崩溃都会回滚），这里不再做
+     *   提交点之后的静默删除；
      * - 恢复了 `library.json`（v1 旧包或旧 JSON 回退包）：丢弃现有 `library.db` 三件套，
      *   让下次启动按恢复出的 `library.json` 重新迁移——否则旧库会盖过恢复结果。
      */
     private fun cleanupLibraryAfterRestore(restoredNames: List<String>) {
         if (LIBRARY_DB in restoredNames) {
             deleteLibraryDbSidecars()
-            if (LIBRARY_JSON !in restoredNames) runCatching { File(dataDir, LIBRARY_JSON).delete() }
         } else if (LIBRARY_JSON in restoredNames) {
             runCatching { File(dataDir, LIBRARY_DB).delete() }
             deleteLibraryDbSidecars()
@@ -600,6 +660,27 @@ class BackupManager internal constructor(
         return rolled
     }
 
+    /**
+     * 回滚事务内被删除的本机文件（2.3.6 / 审查 P1-2）：前 [done] 个可能已被删除，用 `.preimport`
+     * 快照按原样拷回；删掉目标前的状态本来就还在的也安全（覆盖为同一份内容）。
+     * 返回是否全部恢复成功（未动过的直接算成功）。
+     */
+    private fun rollbackRemovals(removals: List<TargetState>, done: Int): Boolean {
+        var allOk = true
+        removals.forEachIndexed { idx, st ->
+            if (idx < done) {
+                val snap = st.snapshot
+                val ok = snap != null && copyAtomically(snap, st.target)
+                if (!ok) allOk = false
+                // 恢复成功后快照使命结束；恢复失败保留快照，供下次启动重试
+                if (ok) runCatching { snap.delete() }
+            } else {
+                runCatching { st.snapshot?.delete() }
+            }
+        }
+        return allOk
+    }
+
     /** 原子复制：先写 `.copy.tmp` 并 fsync，再替换目标；目标不可用时返回 false */
     private fun copyAtomically(source: File, dest: File): Boolean {
         val tmp = File(dest.parentFile, dest.name + COPY_TMP_SUFFIX)
@@ -710,6 +791,8 @@ class BackupManager internal constructor(
         val target: File,
         val snapshot: File?,
         val originallyExisted: Boolean,
+        /** true = 提交时删除该文件（2.3.6 / 审查 P1-2：恢复 v2 库后移除本机旧 library.json） */
+        val removeOnCommit: Boolean = false,
     )
 
     private fun parseManifest(text: String): Manifest? {
@@ -768,7 +851,8 @@ class BackupManager internal constructor(
          * 导出备份前由 exportLegacySnapshot 把全部源合并写回受管的 iptv_cache.json，
          * 恢复时再把该整表迁回分源布局——备份格式与旧版本兼容性都不变。
          */
-        private const val LIBRARY_JSON = "library.json"
+        /** v1 / LegacyJson 回退模式的媒体库条目名（2.3.6 起对外暴露：调用方需经 overrides 指定导出源） */
+        const val LIBRARY_JSON = "library.json"
         /** 备份 v2 的媒体库条目名（SQLite 一致快照，见 [LibraryStore]） */
         const val LIBRARY_DB = "library.db"
         private const val LIBRARY_DB_WAL = "library.db-wal"

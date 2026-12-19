@@ -535,6 +535,86 @@ class BackupManagerTest {
             "本机旧 library.json 只读副本必须删除，否则指纹检查会用旧 JSON 盖掉刚恢复的库",
             File(target, "library.json").exists(),
         )
+        assertFalse("事务内快照 .preimport 应随提交清掉", File(target, "library.json.preimport").exists())
+        assertFalse("不应残留恢复日志或快照", bm.hasPendingRollback())
+    }
+
+    @Test
+    fun `恢复 v2 时旧 library_json 删除失败会整体回滚`() {
+        // 2.3.6（审查 P1-2）：旧 library.json 的移除在事务内；删不掉必须让恢复失败并回滚，
+        // 不能先把库替换成新的、再静默留下旧 json。
+        val backupDir = tmp.newFolder("backup-v2rmfail-${System.nanoTime()}")
+        val source = tmp.newFolder("data-v2rmsrc-${System.nanoTime()}")
+        seed(source, "settings.json", "NEW_SETTINGS")
+        seed(source, "library.db", "NEW_DB")
+        val name = (BackupManager(source, backupDir).export("20261219-031000") as ExportResult.Success).name
+
+        val target = tmp.newFolder("data-v2rmtarget-${System.nanoTime()}")
+        seed(target, "library.db", "OLD_DB")
+        seed(target, "settings.json", "OLD_SETTINGS")
+        seed(target, "library.json", "STALE_LOCAL_JSON")
+        val bm = BackupManager(target, backupDir)
+        bm.failBeforeDelete = { it == "library.json" }
+
+        val result = bm.restore(name)
+
+        assertTrue("删除旧 json 失败必须让恢复整体失败: $result", result is RestoreResult.Failure)
+        assertEquals("library.db 必须回滚为旧库", "OLD_DB", File(target, "library.db").readText())
+        assertEquals("settings.json 必须回滚", "OLD_SETTINGS", File(target, "settings.json").readText())
+        assertEquals("旧 library.json 必须保持原样", "STALE_LOCAL_JSON", File(target, "library.json").readText())
+        assertFalse("回滚后不应残留快照/日志", bm.hasPendingRollback())
+    }
+
+    @Test
+    fun `提交中途被中断后恢复日志能把旧 library_json 一起回滚回来`() {
+        // 模拟：已替换 library.db 且已删掉旧 library.json，但还没删恢复日志就断电。
+        val (bm, data) = manager()
+        seed(data, "library.db", "NEW_DB_ALREADY_REPLACED")
+        seed(data, "library.db.preimport", "OLD_DB")
+        seed(data, "library.json.preimport", "STALE_LOCAL_JSON")
+        // 日志里 library.json 记为「原来存在」——中断恢复据此把 .preimport 拷回
+        File(data, ".restore-journal").writeText("v=1\nlibrary.db\t1\nlibrary.json\t1\n")
+
+        assertTrue("应按日志回滚", bm.recoverInterruptedRestore())
+        assertEquals("OLD_DB", File(data, "library.db").readText())
+        assertEquals("旧 library.json 必须回滚回来", "STALE_LOCAL_JSON", File(data, "library.json").readText())
+        assertFalse(File(data, ".restore-journal").exists())
+        assertFalse(File(data, "library.json.preimport").exists())
+    }
+
+    @Test
+    fun `LegacyJson 显式 override 优先于磁盘上的损坏 library_db`() {
+        // 2.3.6（审查 P2-2）：磁盘上残留损坏/陈旧的 library.db 时，回退模式导出必须打包
+        // 当前真正在用的 library.json，而不是被 db 顶替（否则恢复时会删掉 json 导致丢库）。
+        val (bm, data) = manager()
+        seed(data, "settings.json", "{}")
+        seed(data, "library.db", "BROKEN_STALE_DB")
+        seed(data, "library.json", "VALID_JSON_LIBRARY")
+
+        val exported = bm.export(
+            "20261219-031100",
+            mapOf(BackupManager.LIBRARY_JSON to File(data, "library.json")),
+        )
+        assertTrue(exported is ExportResult.Success)
+        val zip = bm.backupPath((exported as ExportResult.Success).name)
+        val entries = zipEntries(zip)
+        assertEquals("应打包 library.json", "VALID_JSON_LIBRARY", String(entries.getValue("library.json")))
+        assertFalse("不得把磁盘上残留的 library.db 打进包", entries.containsKey("library.db"))
+        assertTrue("manifest 仍为 format 2", manifestOf(zip).contains("\"format\":2"))
+        val inspected = bm.inspect(exported.name)
+        assertTrue(inspected is InspectResult.Ok)
+        inspected as InspectResult.Ok
+        assertEquals(setOf("settings.json", "library.json"), inspected.names.toSet())
+
+        // 显式 override 指向不存在的文件时也不得回退去打包磁盘上的 library.db
+        val missing = bm.export(
+            "20261219-031200",
+            mapOf(BackupManager.LIBRARY_JSON to File(data, "no-such-library.json")),
+        )
+        assertTrue(missing is ExportResult.Success)
+        val entries2 = zipEntries(bm.backupPath((missing as ExportResult.Success).name))
+        assertFalse("显式指定 json 后绝不能回退打包 library.db", entries2.containsKey("library.db"))
+        assertFalse(entries2.containsKey("library.json"))
     }
 
     @Test

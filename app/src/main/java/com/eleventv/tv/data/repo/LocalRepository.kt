@@ -1890,7 +1890,12 @@ class LocalRepository(
         when (val snapshot = libraryStore.exportSnapshot()) {
             is LibraryExportSnapshot.Failed ->
                 ExportResult.Failure(text(TextId.BACKUP_EXPORT_FAILED))
-            is LibraryExportSnapshot.LegacyJson -> backupManager.export(stamp)
+            // 2.3.6（审查 P2-2）：LegacyJson 回退模式必须显式指定打包 library.json，
+            // 不能被磁盘上残留的损坏/陈旧 library.db 顶替（恢复时还会删掉 json 导致丢库）。
+            is LibraryExportSnapshot.LegacyJson -> backupManager.export(
+                stamp,
+                mapOf(BackupManager.LIBRARY_JSON to snapshot.file),
+            )
             is LibraryExportSnapshot.Ready -> try {
                 backupManager.export(stamp, mapOf(BackupManager.LIBRARY_DB to snapshot.file))
             } finally {
