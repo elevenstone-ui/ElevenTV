@@ -36,8 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class NfsClient private constructor(
     private val exportPath: String,
-    private val mountConn: RpcConnection,
-    private val nfsConn: RpcConnection,
+    private val mountConn: RpcTransport,
+    private val nfsConn: RpcTransport,
     private val authSys: ByteArray,
     private val rootFh: ByteArray,
     private val readMax: Int,
@@ -716,12 +716,20 @@ class NfsClient private constructor(
             val nfsPort = if (server.port == DEFAULT_NFS_PORT) mappedNfsPort else server.port
             val auth = buildAuthSys(server.nfsUid, server.nfsGid)
 
-            var mountConn: RpcConnection? = null
-            var nfsConn: RpcConnection? = null
+            var mountConn: RpcTransport? = null
+            var nfsConn: RpcTransport? = null
             try {
                 mountConn = RpcConnection.open(host, mountPort, connectTimeoutMs, ioTimeoutMs, "mountd")
                 val rootFh = mountExport(mountConn, exportPath, auth)
-                nfsConn = RpcConnection.open(host, nfsPort, connectTimeoutMs, ioTimeoutMs, "nfsd")
+                // L2：管线化只作用于 nfsd 长连接（READ/READDIR 热路径）；mountd 是短调用，
+                // 保持串行。关掉开关时走原来的串行实现，行为与 2.3.1 完全一致。
+                nfsConn = if (server.nfsPipelined) {
+                    PipelinedRpcConnection.open(
+                        host, nfsPort, connectTimeoutMs, ioTimeoutMs, "nfsd",
+                    )
+                } else {
+                    RpcConnection.open(host, nfsPort, connectTimeoutMs, ioTimeoutMs, "nfsd")
+                }
                 val sizes = runCatching { queryFsinfo(nfsConn, rootFh, auth) }.getOrNull()
                 val readMax = sizes?.first ?: DEFAULT_XFER
                 val writeMax = sizes?.second ?: DEFAULT_XFER
@@ -741,7 +749,7 @@ class NfsClient private constructor(
             }
         }
 
-        private fun mountExport(conn: RpcConnection, exportPath: String, auth: ByteArray): ByteArray {
+        private fun mountExport(conn: RpcTransport, exportPath: String, auth: ByteArray): ByteArray {
             val w = XdrWriter(64 + exportPath.length).apply { string(exportPath) }
             val r = conn.call(
                 NfsConst.PROG_MOUNT,
@@ -770,7 +778,7 @@ class NfsClient private constructor(
         }
 
         private fun queryFsinfo(
-            conn: RpcConnection,
+            conn: RpcTransport,
             rootFh: ByteArray,
             auth: ByteArray,
         ): Pair<Int, Int>? {

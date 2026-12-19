@@ -908,6 +908,8 @@
     <string name="server_editor_nfs_hint">填 NAS 上的导出路径（以 / 开头），不是 SMB 共享名；NFS 无密码认证，访问权限由 NAS 的导出规则与来源 IP 决定</string>
     <string name="server_editor_nfs_uid">NFS UID</string>
     <string name="server_editor_nfs_gid">NFS GID</string>
+    <string name="server_editor_nfs_pipelined">NFS 管线加速</string>
+    <string name="server_editor_nfs_pipelined_desc">收发分离、多请求同时在途，播放与扫描更快。若 NAS 上出现卡住或报错，关掉即可回到稳定模式。</string>
     <string name="ob_nfs_export">NFS 导出路径</string>
     <string name="ob_nfs_export_ph">/volume1/media</string>
     <string name="ob_nfs_hint">填 NAS 的 NFS 导出路径（以 / 开头）；身份 UID/GID 默认 1000，可稍后在设置中修改</string>

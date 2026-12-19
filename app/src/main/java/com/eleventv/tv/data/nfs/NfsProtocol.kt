@@ -15,6 +15,10 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -230,11 +234,31 @@ internal class XdrReader(private val data: ByteArray, start: Int = 0) {
     fun restReader(): XdrReader = XdrReader(data, pos)
 }
 
+/**
+ * RPC 传输接口：串行 [RpcConnection] 与管线 [PipelinedRpcConnection] 共用。
+ *
+ * 抽接口是为了让 [NfsClient] 按服务器开关二选一，而两条路径各自独立、互不污染：
+ * 串行路径保留 2.2.29 的原子关闭语义，管线路径单独可测。
+ */
+internal interface RpcTransport : Closeable {
+    fun call(
+        prog: Int,
+        vers: Int,
+        proc: Int,
+        authBody: ByteArray?,
+        args: ByteArray,
+        maxReplyBytes: Int = RpcConnection.MAX_REPLY_BYTES,
+        opLabel: String = "rpc($prog/$proc)",
+    ): XdrReader
+
+    fun isOpen(): Boolean
+}
+
 /** 一次已建立的 TCP RPC 连接（ONC record marking）。同一连接上的调用用对象锁串行。 */
 internal class RpcConnection(
     private val socket: Socket,
     private val readTimeoutMs: Int,
-) : Closeable {
+) : RpcTransport {
 
     private val input = BufferedInputStream(socket.getInputStream())
     private val output = BufferedOutputStream(socket.getOutputStream())
@@ -244,14 +268,14 @@ internal class RpcConnection(
     private val broken = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
 
-    fun call(
+    override fun call(
         prog: Int,
         vers: Int,
         proc: Int,
         authBody: ByteArray?,
         args: ByteArray,
-        maxReplyBytes: Int = MAX_REPLY_BYTES,
-        opLabel: String = "rpc($prog/$proc)",
+        maxReplyBytes: Int,
+        opLabel: String,
     ): XdrReader {
         synchronized(this) {
             if (closed.get() || broken.get()) {
@@ -297,7 +321,7 @@ internal class RpcConnection(
         }
     }
 
-    fun isOpen(): Boolean =
+    override fun isOpen(): Boolean =
         !closed.get() && !broken.get() && socket.isConnected && !socket.isClosed
 
     override fun close() {
@@ -429,7 +453,7 @@ internal class RpcConnection(
             return (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
         }
 
-        private fun parseReply(
+        internal fun parseReply(
             reply: ByteArray,
             expectedXid: Int,
             prog: Int,
@@ -634,6 +658,233 @@ internal class RpcConnection(
 
         const val PMAP_PORT = 111
         const val PMAP_TIMEOUT_MS = 5_000
+    }
+}
+
+/**
+ * 管线化 RPC 连接（L2）：收发分离 + xid 多路复用。
+ *
+ * 与串行 [RpcConnection] 的区别：后者把「写请求→读应答」整段锁在对象锁里，一个连接
+ * 同时只有一个在途请求，每个 READ 都要干等一个 RTT。本类把收发拆开：
+ * - **写端**：[writeLock] 只保护 record 头 + body 的字节写出，写完立刻 flush 放手；
+ * - **读端**：单条 [reader] 线程循环 [readRecord]，从应答前 4 字节取 xid，从 [pending]
+ *   取出等待者并 complete，乱序应答天然支持；
+ * - **调用方**：分配 xid、注册 [pending]、等 future，最多 [maxInFlight] 个同时在途。
+ *
+ * 风险与对策（对应规划里 L2 的三条）：
+ * 1. xid 错配：注册表的 key 就是应答里的 xid，一一对应；不匹配的应答直接丢弃。
+ * 2. 超时后迟到响应污染：超时只 `pending.remove(xid)` 作废该 future，连接仍可用；
+ *    迟到的应答到达时查不到 xid，被 reader 丢弃，不会误配给后续请求。
+ * 3. 连接重建竞态：[close] 保留 2.2.29 原子语义——不抢任何锁，CAS 关闭态后直接关
+ *    socket 唤醒阻塞读，再把所有等待者以 NFS_CLOSED 唤醒；[isOpen] 立刻返回 false。
+ *
+ * 关闭/超时绝不等对象锁：这是 2.2.29 修过的阻塞 bug，管线场景等待者更多，更不能回退。
+ */
+internal class PipelinedRpcConnection(
+    private val socket: Socket,
+    private val readTimeoutMs: Int,
+    private val maxInFlight: Int,
+) : RpcTransport {
+
+    private val input = BufferedInputStream(socket.getInputStream())
+    private val output = BufferedOutputStream(socket.getOutputStream())
+    private val xid = AtomicInteger((System.nanoTime() and 0x3FFF_FFFF).toInt().coerceAtLeast(1))
+
+    /** 写端独立锁：只保护 record 字节写出，与读端/关闭完全解耦 */
+    private val writeLock = Any()
+    /** 在途请求表：xid → 等待者。应答按 xid 精确分发，不依赖到达顺序 */
+    private val pending = ConcurrentHashMap<Int, PendingCall>()
+    /** 在途上限：从 2 起步，避免把 NAS 打爆（WebDAV 已实测 1 路才稳，NFS 保守） */
+    private val inFlight = Semaphore(maxInFlight.coerceAtLeast(1))
+    private val broken = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
+
+    @Volatile
+    private var readerThread: Thread? = null
+
+    private class PendingCall(
+        val future: CompletableFuture<ByteArray>,
+        val prog: Int,
+        val vers: Int,
+        val proc: Int,
+        val opLabel: String,
+    )
+
+    init {
+        val t = Thread({ readerLoop() }, "nfs-rpc-reader").apply { isDaemon = true }
+        readerThread = t
+        t.start()
+    }
+
+    override fun call(
+        prog: Int,
+        vers: Int,
+        proc: Int,
+        authBody: ByteArray?,
+        args: ByteArray,
+        maxReplyBytes: Int,
+        opLabel: String,
+    ): XdrReader {
+        if (closed.get() || broken.get()) throw closedError()
+
+        // 在途上限：拿不到名额的调用在此排队（可中断），不占 socket 资源
+        if (!inFlight.tryAcquire(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)) {
+            throw NfsException(
+                "$opLabel no in-flight slot after ${readTimeoutMs}ms",
+                text = text(TextId.NFS_TIMEOUT, readTimeoutMs, opLabel),
+            )
+        }
+
+        var id = 0
+        val future = CompletableFuture<ByteArray>()
+        try {
+            if (closed.get() || broken.get()) throw closedError()
+            id = nextXid()
+            pending[id] = PendingCall(future, prog, vers, proc, opLabel)
+
+            val message = RpcConnection.buildCallMessage(id, prog, vers, proc, authBody, args)
+            synchronized(writeLock) {
+                if (closed.get() || broken.get()) throw closedError()
+                val header = (0x8000_0000.toInt()) or message.size
+                output.write((header ushr 24) and 0xFF)
+                output.write((header ushr 16) and 0xFF)
+                output.write((header ushr 8) and 0xFF)
+                output.write(header and 0xFF)
+                output.write(message)
+                output.flush()
+            }
+
+            val reply = try {
+                future.get(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            } catch (e: java.util.concurrent.TimeoutException) {
+                // 只作废本请求：迟到的应答到达时查不到 xid，会被 reader 丢弃
+                pending.remove(id)
+                throw NfsException(
+                    "$opLabel timeout after ${readTimeoutMs}ms",
+                    e,
+                    text = text(TextId.NFS_TIMEOUT, readTimeoutMs, opLabel),
+                )
+            } catch (e: java.util.concurrent.ExecutionException) {
+                val cause = e.cause
+                if (cause is NfsException) throw cause
+                throw NfsException(
+                    "$opLabel failed: ${cause?.message ?: e.javaClass.simpleName}",
+                    e,
+                    text = text(TextId.NFS_IO_FAILED, opLabel, cause?.message ?: e.javaClass.simpleName),
+                )
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                pending.remove(id)
+                throw closedError()
+            }
+
+            if (reply.size > maxReplyBytes) {
+                throw NfsException(
+                    "RPC record too large: ${reply.size} > $maxReplyBytes",
+                    text = text(TextId.NFS_BAD_REPLY, "record too large"),
+                )
+            }
+            return RpcConnection.parseReply(reply, id, prog, vers, proc, opLabel)
+        } finally {
+            if (id != 0) pending.remove(id)
+            inFlight.release()
+        }
+    }
+
+    /** 单 reader 线程：读一条完整 record → 取 xid → 精确分发；不解析业务内容。 */
+    private fun readerLoop() {
+        while (!closed.get() && !broken.get()) {
+            try {
+                val reply = RpcConnection.readRecord(input, RpcConnection.MAX_REPLY_BYTES)
+                if (reply.size < 4) {
+                    breakAndFailAll(NfsException("RPC reply too short", text = text(TextId.NFS_BAD_REPLY, "short reply")))
+                    return
+                }
+                val id = ((reply[0].toInt() and 0xFF) shl 24) or
+                    ((reply[1].toInt() and 0xFF) shl 16) or
+                    ((reply[2].toInt() and 0xFF) shl 8) or
+                    (reply[3].toInt() and 0xFF)
+                val call = pending.remove(id)
+                if (call == null) {
+                    // 超时作废后的迟到应答 / 未知 xid：丢弃，绝不误配给别的请求
+                    continue
+                }
+                call.future.complete(reply)
+            } catch (e: java.net.SocketTimeoutException) {
+                // reader 空闲超时：连接还活着，继续等下一个应答；各调用的超时由 future 自己管
+                continue
+            } catch (e: IOException) {
+                if (closed.get()) return
+                breakAndFailAll(
+                    NfsException(
+                        "NFS RPC reader io error: ${e.message ?: e.javaClass.simpleName}",
+                        e,
+                        text = text(TextId.NFS_IO_FAILED, "reader", e.message ?: e.javaClass.simpleName),
+                    ),
+                )
+                return
+            } catch (e: Throwable) {
+                if (closed.get()) return
+                breakAndFailAll(NfsException("NFS RPC reader crashed: ${e.message}", e))
+                return
+            }
+        }
+    }
+
+    /** 连接不可恢复：标记 broken、关 socket、唤醒所有等待者。 */
+    private fun breakAndFailAll(cause: NfsException) {
+        if (!broken.compareAndSet(false, true)) return
+        runCatching { socket.close() }
+        val err = NfsException(cause.message ?: "NFS broken", cause, text = cause.text)
+        for (call in pending.values) call.future.completeExceptionally(err)
+        pending.clear()
+    }
+
+    override fun isOpen(): Boolean =
+        !closed.get() && !broken.get() && socket.isConnected && !socket.isClosed
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        broken.set(true)
+        // 2.2.29 语义：不抢任何锁，直接关 socket 立即唤醒阻塞的 reader
+        runCatching { socket.close() }
+        runCatching { input.close() }
+        runCatching { output.close() }
+        val err = closedError()
+        for (call in pending.values) call.future.completeExceptionally(err)
+        pending.clear()
+    }
+
+    private fun nextXid(): Int = xid.updateAndGet { if (it == 0x7FFF_FFFF || it == 0) 1 else it + 1 }
+
+    private fun closedError() = NfsException("NFS connection closed", text = text(TextId.NFS_CLOSED))
+
+    companion object {
+        const val DEFAULT_MAX_IN_FLIGHT = 2
+
+        fun open(
+            host: String,
+            port: Int,
+            connectTimeoutMs: Int,
+            readTimeoutMs: Int,
+            label: String,
+            maxInFlight: Int = DEFAULT_MAX_IN_FLIGHT,
+        ): PipelinedRpcConnection {
+            val socket = Socket()
+            try {
+                socket.tcpNoDelay = true
+                socket.soTimeout = readTimeoutMs
+                socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
+                return PipelinedRpcConnection(socket, readTimeoutMs, maxInFlight)
+            } catch (e: Exception) {
+                runCatching { socket.close() }
+                throw NfsException(
+                    "connect $label $host:$port failed: ${e.message ?: e.javaClass.simpleName}",
+                    e,
+                    text = text(TextId.NFS_CONNECT_FAILED, host, port),
+                )
+            }
+        }
     }
 }
 

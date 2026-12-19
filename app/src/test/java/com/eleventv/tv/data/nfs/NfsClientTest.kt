@@ -64,9 +64,14 @@ class NfsClientTest {
         nfsGid = gid,
     )
 
-    private fun connect(share: String = "/volume1/media", uid: Int = 1000, gid: Int = 1000): NfsClient =
+    private fun connect(
+        share: String = "/volume1/media",
+        uid: Int = 1000,
+        gid: Int = 1000,
+        pipelined: Boolean = false,
+    ): NfsClient =
         NfsClient.connect(
-            server(share, uid, gid),
+            server(share, uid, gid).copy(nfsPipelined = pipelined),
             connectTimeoutMs = 1500,
             ioTimeoutMs = 3000,
             portmapperPort = fake.port,
@@ -135,6 +140,32 @@ class NfsClientTest {
                 assertArrayEquals(sample.copyOfRange(4500, 4510), tail)
                 assertEquals(0, f.read(5000, tail, 0, tail.size))
             }
+        }
+    }
+
+    @Test
+    fun `管线模式下端到端读写与串行结果一致`() {
+        // 开启 L2 管线后走同一套 NfsClient 逻辑：列目录、读小文件、分块随机读、写文件
+        // 都必须与串行路径完全一致，证明接线（RpcTransport 二选一）正确。
+        connect(pipelined = true).use { c ->
+            val names = c.list("movies").map { it.name }
+            assertTrue("a.txt 缺失", names.contains("a.txt"))
+            assertTrue("b.mkv 缺失", names.contains("b.mkv"))
+
+            assertArrayEquals("hello".toByteArray(), c.readSmall("movies/a.txt", 64))
+
+            c.openFile("movies/b.mkv").use { f ->
+                assertEquals(sample.size.toLong(), f.size)
+                val span = ByteArray(1000)
+                assertEquals(1000, f.read(3500, span, 0, span.size))
+                assertArrayEquals(sample.copyOfRange(3500, 4500), span)
+                val tail = ByteArray(10)
+                assertEquals(10, f.read(4500, tail, 0, tail.size))
+                assertArrayEquals(sample.copyOfRange(4500, 4510), tail)
+            }
+
+            c.writeFile("movies/new.txt", "pipeline".toByteArray())
+            assertArrayEquals("pipeline".toByteArray(), c.readSmall("movies/new.txt", 64))
         }
     }
 

@@ -911,6 +911,8 @@
     <string name="server_editor_nfs_hint">Export path on the NAS (starting with /), not the SMB share name. NFS has no password; access is governed by NAS export rules and client IP.</string>
     <string name="server_editor_nfs_uid">NFS UID</string>
     <string name="server_editor_nfs_gid">NFS GID</string>
+    <string name="server_editor_nfs_pipelined">NFS pipelining</string>
+    <string name="server_editor_nfs_pipelined_desc">Separate send/receive with multiple requests in flight for faster playback and scanning. If the NAS stalls or errors, turn this off to return to the stable mode.</string>
     <string name="ob_nfs_export">NFS export path</string>
     <string name="ob_nfs_export_ph">/volume1/media</string>
     <string name="ob_nfs_hint">Export path on the NAS (starting with /). The AUTH_SYS UID/GID defaults to 1000 and can be changed later in Settings.</string>

@@ -320,6 +320,12 @@ data class SmbServer(
     val nfsUid: Int = 1000,
     /** NFS AUTH_SYS 的身份 gid（仅 NFS 使用） */
     val nfsGid: Int = 1000,
+    /**
+     * NFS 管线化（L2）：收发分离 + xid 多路复用，单连接允许多个请求同时在途，
+     * 播放/扫描吞吐更高。默认关闭走串行（2.2.29 起的稳定路径）；老配置无此字段
+     * 反序列化落到 false，行为完全不变。协议核心改动，出问题可单独关掉回退。
+     */
+    val nfsPipelined: Boolean = false,
     /** WebDAV 路径前缀（如 `/media`），空 = 服务器根 */
     val basePath: String = "",
     /**

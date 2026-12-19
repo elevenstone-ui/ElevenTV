@@ -436,8 +436,9 @@ fun ServerEditorDialog(
     }
     var share by remember(initial) { mutableStateOf(initial?.share.orEmpty()) }
     var basePath by remember(initial) { mutableStateOf(initial?.basePath.orEmpty()) }
-    var nfsUidText by remember(initial) { mutableStateOf((initial?.nfsUid ?: 1000).toString()) }
-    var nfsGidText by remember(initial) { mutableStateOf((initial?.nfsGid ?: 1000).toString()) }
+        var nfsUidText by remember(initial) { mutableStateOf((initial?.nfsUid ?: 1000).toString()) }
+        var nfsGidText by remember(initial) { mutableStateOf((initial?.nfsGid ?: 1000).toString()) }
+        var nfsPipelined by remember(initial) { mutableStateOf(initial?.nfsPipelined ?: false) }
     var user by remember(initial) { mutableStateOf(initial?.username.orEmpty()) }
     var pass by remember(initial) { mutableStateOf(initial?.password.orEmpty()) }
 
@@ -543,6 +544,7 @@ fun ServerEditorDialog(
         },
         nfsUid = nfsUidText.toIntOrNull()?.takeIf { it in 0..Int.MAX_VALUE } ?: 1000,
         nfsGid = nfsGidText.toIntOrNull()?.takeIf { it in 0..Int.MAX_VALUE } ?: 1000,
+        nfsPipelined = nfsPipelined,
         lastScanAt = initial?.lastScanAt ?: 0L,
     )
 
@@ -764,6 +766,13 @@ fun ServerEditorDialog(
                     )
                 }
             }
+            VSpace(D.Sm)
+            ToggleRow(
+                label = stringResource(R.string.server_editor_nfs_pipelined),
+                description = stringResource(R.string.server_editor_nfs_pipelined_desc),
+                checked = nfsPipelined,
+                onToggle = { nfsPipelined = !nfsPipelined },
+            )
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
                 Box(Modifier.weight(1f)) {
