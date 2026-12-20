@@ -244,12 +244,33 @@ class Scraper(private val settings: AppSettings) {
             backdrops = withCurrentArtwork(entry.backdropUrl, emptyList()),
         )
         val tmdbId = entry.tmdbId ?: return base
-        val fetched = runCatchingCancellable {
-            TmdbSource.images(tmdbId, isMovie = entry.kind == MediaKind.MOVIE, settings)
-        }.getOrNull() ?: return base.copy(fetchFailed = true)
+        val isMovie = entry.kind == MediaKind.MOVIE
+        val fanartKey = settings.fanartApiKey.ifBlank { com.eleventv.tv.BuildConfig.FANART_API_KEY }
+        // TMDB 与 Fanart 并行拉取（2.4.3）：Fanart 可选（无 key 不发请求、失败静默忽略），
+        // 两源候选按 TMDB 在前、Fanart 在后按 URL 去重合并；任一源有图就不算整体失败。
+        val (tmdb, fanart) = coroutineScope {
+            val tmdbDeferred = async(Dispatchers.IO) {
+                runCatchingCancellable { TmdbSource.images(tmdbId, isMovie, settings) }.getOrNull()
+            }
+            val fanartDeferred = if (fanartKey.isNotBlank()) {
+                async(Dispatchers.IO) {
+                    runCatchingCancellable {
+                        FanartSource.images(tmdbId, isMovie, fanartKey, settings.scrapeLanguage)
+                    }.getOrNull()
+                }
+            } else {
+                null
+            }
+            tmdbDeferred.await() to fanartDeferred?.await()
+        }
+        val posters = mergeArtworkOptions(tmdb?.posters.orEmpty(), fanart?.posters.orEmpty())
+        val backdrops = mergeArtworkOptions(tmdb?.backdrops.orEmpty(), fanart?.backdrops.orEmpty())
+        val fanartHasArt = fanart != null &&
+            (fanart.posters.isNotEmpty() || fanart.backdrops.isNotEmpty())
         return base.copy(
-            posters = withCurrentArtwork(entry.posterUrl, fetched.posters),
-            backdrops = withCurrentArtwork(entry.backdropUrl, fetched.backdrops),
+            posters = withCurrentArtwork(entry.posterUrl, posters),
+            backdrops = withCurrentArtwork(entry.backdropUrl, backdrops),
+            fetchFailed = tmdb == null && !fanartHasArt,
         )
     }
 

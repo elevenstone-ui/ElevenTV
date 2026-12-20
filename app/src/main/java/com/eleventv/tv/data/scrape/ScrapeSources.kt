@@ -836,10 +836,10 @@ object DoubanSource {
  */
 object FanartSource {
 
-    suspend fun backdrop(tmdbId: Int, isMovie: Boolean, apiKey: String): String? {
-        if (apiKey.isBlank()) return null
+    suspend fun backdrop(tmdbId: Int, isMovie: Boolean, apiKey: String?): String? {
+        if (apiKey.isNullOrBlank()) return null
         val type = if (isMovie) "movies" else "tv"
-        val body = Http.getJson("https://webservice.fanart.tv/v3/$type/$tmdbId?api_key=$apiKey")
+        val body = Http.getJson("https://webservice.fanart.tv/v3/$type/$tmdbId?api_key=${apiKey.orEmpty()}")
             ?.obj() ?: return null
 
         val keys = if (isMovie) listOf("moviebackground", "movieposter") else listOf("showbackground", "tvbackground")
@@ -853,6 +853,25 @@ object FanartSource {
         return null
     }
 
+    /**
+     * 拉取 Fanart 的全部可用海报/背景图（2.4.3 手动候选并入）。
+     *
+     * 电影取 `movieposter`/`moviebackground`，剧集取 `tvposter`/`showbackground`
+     * （`tvbackground` 兜底）；语言优先/点赞排序、去重、各最多 24 张见
+     * [parseFanartArtwork]。没有 key 或请求失败返回 null（调用方静默忽略，不影响 TMDB 候选）。
+     */
+    suspend fun images(
+        tmdbId: Int,
+        isMovie: Boolean,
+        apiKey: String?,
+        scrapeLanguage: String?,
+    ): ArtworkImages? {
+        if (apiKey.isNullOrBlank()) return null
+        val type = if (isMovie) "movies" else "tv"
+        val body = Http.getJson("https://webservice.fanart.tv/v3/$type/$tmdbId?api_key=${apiKey.orEmpty()}")
+            ?.obj() ?: return null
+        return parseFanartArtwork(body, isMovie, scrapeLanguage.orEmpty())
+    }
     private const val TAG = "ElevenTV"
 }
 

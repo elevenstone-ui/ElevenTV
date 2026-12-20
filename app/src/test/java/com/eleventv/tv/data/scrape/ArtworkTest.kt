@@ -12,6 +12,7 @@ import com.eleventv.tv.data.model.clearArtworkLocks
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -386,5 +387,105 @@ class ArtworkTest {
         assertEquals("https://img/poster.jpg", cleared.posterUrl)
         assertEquals("https://img/backdrop.jpg", cleared.backdropUrl)
         assertEquals("https://img/still.jpg", cleared.files.single().stillUrl)
+    }
+
+    @Test
+    fun `Fanart 电影候选按语言与点赞排序并过滤非法地址`() {
+        val json = Http.json.parseToJsonElement(
+            """
+            {
+              "movieposter": [
+                {"url": "https://assets.fanart.tv/movies/1/zh_low.jpg", "lang": "zh", "likes": "2"},
+                {"url": "https://assets.fanart.tv/movies/1/zh_high.jpg", "lang": "zh", "likes": "9"},
+                {"url": "https://assets.fanart.tv/movies/1/textless.jpg", "lang": "00", "likes": "5"},
+                {"url": "https://assets.fanart.tv/movies/1/en.jpg", "lang": "en", "likes": "100"},
+                {"url": "https://assets.fanart.tv/movies/1/zh_high.jpg", "lang": "zh", "likes": "1"},
+                {"url": "ftp://bad/x.jpg", "lang": "zh", "likes": "99"},
+                {"url": "https://assets.fanart.tv/movies/1/ja.jpg", "lang": "ja", "likes": "50"}
+              ],
+              "moviebackground": [
+                {"url": "https://assets.fanart.tv/movies/1/bg_en.jpg", "lang": "en", "likes": "1"},
+                {"url": "https://assets.fanart.tv/movies/1/bg_zh.jpg", "lang": "zh", "likes": "3"}
+              ],
+              "moviethumb": [
+                {"url": "https://assets.fanart.tv/movies/1/thumb.jpg", "lang": "zh", "likes": "50"}
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val images = parseFanartArtwork(json, isMovie = true, scrapeLanguage = "zh")
+        assertEquals(
+            listOf(
+                "https://assets.fanart.tv/movies/1/zh_high.jpg",
+                "https://assets.fanart.tv/movies/1/zh_low.jpg",
+                "https://assets.fanart.tv/movies/1/textless.jpg",
+                "https://assets.fanart.tv/movies/1/en.jpg",
+                "https://assets.fanart.tv/movies/1/ja.jpg",
+            ),
+            images.posters.map { it.url },
+        )
+        assertNull(images.posters.first { it.url.endsWith("textless.jpg") }.language)
+        assertEquals(
+            listOf(
+                "https://assets.fanart.tv/movies/1/bg_zh.jpg",
+                "https://assets.fanart.tv/movies/1/bg_en.jpg",
+            ),
+            images.backdrops.map { it.url },
+        )
+    }
+
+    @Test
+    fun `Fanart 剧集候选取 tvposter 与两种背景图`() {
+        val json = Http.json.parseToJsonElement(
+            """
+            {
+              "movieposter": [{"url": "https://assets.fanart.tv/movies/ignored.jpg", "lang": "zh", "likes": "99"}],
+              "tvposter": [
+                {"url": "https://assets.fanart.tv/tv/2/zh.jpg", "lang": "zh", "likes": "1"},
+                {"url": "https://assets.fanart.tv/tv/2/en.jpg", "lang": "en", "likes": "9"}
+              ],
+              "showbackground": [{"url": "https://assets.fanart.tv/tv/2/show.jpg", "lang": "zh", "likes": "2"}],
+              "tvbackground": [{"url": "https://assets.fanart.tv/tv/2/old.jpg", "lang": "en", "likes": "99"}]
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val images = parseFanartArtwork(json, isMovie = false, scrapeLanguage = "zh")
+        assertEquals(
+            listOf(
+                "https://assets.fanart.tv/tv/2/zh.jpg",
+                "https://assets.fanart.tv/tv/2/en.jpg",
+            ),
+            images.posters.map { it.url },
+        )
+        assertEquals(
+            listOf(
+                "https://assets.fanart.tv/tv/2/show.jpg",
+                "https://assets.fanart.tv/tv/2/old.jpg",
+            ),
+            images.backdrops.map { it.url },
+        )
+    }
+
+    @Test
+    fun `合并 TMDB 与 Fanart 候选保持顺序并按 URL 去重`() {
+        val tmdb = listOf(
+            ArtworkOption(url = "https://image.tmdb.org/t/p/w500/t1.jpg"),
+            ArtworkOption(url = "https://img/shared.jpg"),
+        )
+        val fanart = listOf(
+            ArtworkOption(url = "https://img/shared.jpg", language = "zh"),
+            ArtworkOption(url = "https://assets.fanart.tv/f1.jpg"),
+        )
+        assertEquals(
+            listOf(
+                "https://image.tmdb.org/t/p/w500/t1.jpg",
+                "https://img/shared.jpg",
+                "https://assets.fanart.tv/f1.jpg",
+            ),
+            mergeArtworkOptions(tmdb, fanart).map { it.url },
+        )
+        assertEquals(tmdb, mergeArtworkOptions(tmdb, emptyList()))
+        assertEquals(fanart, mergeArtworkOptions(emptyList(), fanart))
+        assertEquals(emptyList<ArtworkOption>(), mergeArtworkOptions(emptyList(), emptyList()))
     }
 }

@@ -124,6 +124,109 @@ internal fun parseCollectionArtwork(
     return ArtworkImages(posters = posterOptions, backdrops = backdrops)
 }
 
+/** Fanart 条目（排序前）：比 TMDB 多一个 likes，无尺寸/评分字段（2.4.3）。 */
+internal data class FanartImageFile(
+    val url: String,
+    val language: String?,
+    val likes: Int,
+)
+
+/**
+ * 解析 Fanart `/movies/{id}` 或 `/tv/{id}` 响应中的海报/背景图（2.4.3 纯函数）。
+ *
+ * - 电影：`movieposter` → 海报，`moviebackground` → 背景图；
+ * - 剧集：`tvposter` → 海报，`showbackground` 与旧 `tvbackground` 均收集 → 背景图；
+ * - 语言顺序与 TMDB 候选一致（刮削语言 → 无文字/00/xx → 英文 → 其它），
+ *   同级按 likes 降序、URL 字典序；同 URL 去重，各最多 [limit] 张；
+ * - 只接受 http(s) URL；`lang` 为 00/xx 等无文字标记时输出 language=null。
+ */
+internal fun parseFanartArtwork(
+    json: JsonObject,
+    isMovie: Boolean,
+    scrapeLanguage: String,
+    limit: Int = MAX_ARTWORK_OPTIONS,
+): ArtworkImages {
+    val posterKeys = if (isMovie) listOf("movieposter") else listOf("tvposter")
+    val backdropKeys = if (isMovie) {
+        listOf("moviebackground")
+    } else {
+        listOf("showbackground", "tvbackground")
+    }
+    return ArtworkImages(
+        posters = fanartOptions(json, posterKeys, scrapeLanguage, limit),
+        backdrops = fanartOptions(json, backdropKeys, scrapeLanguage, limit),
+    )
+}
+
+private fun fanartOptions(
+    json: JsonObject,
+    keys: List<String>,
+    scrapeLanguage: String,
+    limit: Int,
+): List<ArtworkOption> {
+    if (limit <= 0) return emptyList()
+    val preferred = preferredLanguagePrefix(scrapeLanguage)
+    val files = keys.flatMap { key ->
+        json.arr(key).orEmpty().mapNotNull { el ->
+            val o = el.obj() ?: return@mapNotNull null
+            val url = o.str("url")?.trim()
+                ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                ?: return@mapNotNull null
+            FanartImageFile(
+                url = url,
+                language = o.str("lang")?.trim()?.takeIf { it.isNotEmpty() },
+                likes = o.int("likes") ?: 0,
+            )
+        }
+    }
+    return files
+        .sortedWith(
+            compareBy<FanartImageFile> { fanartLanguageRank(it.language, preferred) }
+                .thenByDescending { it.likes }
+                .thenBy { it.url },
+        )
+        .distinctBy { it.url }
+        .take(limit)
+        .map { f ->
+            ArtworkOption(
+                url = f.url,
+                language = f.language?.takeUnless(::isTextlessLanguage),
+            )
+        }
+}
+
+/**
+ * 合并两个来源的候选（2.4.3 纯函数）：主来源（TMDB）在前，补充来源（Fanart）在后，
+ * 按 URL 去重且不截断总数（各源已各自限制上限，合并后 Fanart 候选不会因 TMDB 满额被挤掉）。
+ */
+internal fun mergeArtworkOptions(
+    primary: List<ArtworkOption>,
+    extra: List<ArtworkOption>,
+): List<ArtworkOption> {
+    if (extra.isEmpty()) return primary
+    if (primary.isEmpty()) return extra.distinctBy { it.url }
+    val seen = HashSet<String>(primary.size + extra.size)
+    val out = ArrayList<ArtworkOption>(primary.size + extra.size)
+    for (o in primary) if (seen.add(o.url)) out += o
+    for (o in extra) if (seen.add(o.url)) out += o
+    return out
+}
+
+private fun isTextlessLanguage(language: String): Boolean {
+    val l = language.trim().lowercase(Locale.ROOT)
+    return l.isEmpty() || l == "00" || l == "xx" || l == "textless"
+}
+
+private fun fanartLanguageRank(language: String?, preferred: String): Int {
+    val lang = language?.trim().orEmpty()
+    return when {
+        isTextlessLanguage(lang) -> 1
+        preferred.isNotEmpty() && lang.startsWith(preferred, ignoreCase = true) -> 0
+        lang.equals("en", ignoreCase = true) -> 2
+        else -> 3
+    }
+}
+
 /**
  * 把当前已选图片始终排到候选列表最前且不重复（2.4.1 / 2.4.2）。
  *
