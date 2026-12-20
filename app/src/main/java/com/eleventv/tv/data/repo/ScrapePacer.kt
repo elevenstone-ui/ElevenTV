@@ -1,5 +1,6 @@
 package com.eleventv.tv.data.repo
 
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -20,18 +21,27 @@ internal class ScrapePacer(
     /** 0 表示本轮还没有中途落盘过，首个满批直接放行 */
     private val lastSaveAt = AtomicLong(0L)
 
+    /** 上次落盘时已完成的条目数（2.4.4 / 审查 #11）：按增量判满批，不再要求 batch 整数倍 */
+    private val lastSavedCompleted = AtomicInteger(0)
+
     /** 每轮刮削开始时调用，避免上一轮的时间戳把本轮首个小批压掉 */
     fun reset() {
+        lastSavedCompleted.set(0)
         lastSaveAt.set(0L)
     }
 
     /** @param completed 本轮已完成的条目数；返回 true 表示此刻应执行一次中途落盘 */
     fun due(completed: Int): Boolean {
-        if (batch <= 0 || completed <= 0 || completed % batch != 0) return false
+        if (batch <= 0 || completed <= 0) return false
+        // 2.4.4（审查 #11）：若某次满批恰在时间窗内被跳过，旧实现要等到下一个 batch
+        // 整数倍才再有机会落盘；改为「距上次落盘又攒够 batch 条」即可，跨窗后立即放行。
+        if (completed - lastSavedCompleted.get() < batch) return false
         val now = clock()
         val last = lastSaveAt.get()
         // 本轮首次放行不看作息时间；之后必须距上次满一个时间窗
         if (last != 0L && now - last < minIntervalMs) return false
-        return lastSaveAt.compareAndSet(last, now)
+        if (!lastSaveAt.compareAndSet(last, now)) return false
+        lastSavedCompleted.set(completed)
+        return true
     }
 }

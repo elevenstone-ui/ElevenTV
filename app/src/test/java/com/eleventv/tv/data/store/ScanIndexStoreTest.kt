@@ -577,4 +577,23 @@ class ScanIndexStoreTest {
         assertEquals(listOf("a"), fake.lastUpserts.map { it.first })
     }
 
+    /** 2.4.4（审查 #4）：loadFiles 闭包与 close 并发/后续调用必须回到锁内并停用旧连接 */
+    @Test
+    fun `loadFiles resolver stops touching persistence after close`() {
+        val fake = FakePersistence()
+        val a = dirWithFiles("fp-a", listOf(snapFile("e01.mkv", 10, 1)))
+        store(fake).write(snapshot("a" to a), fullCheckAt = 1_000L)
+
+        val s = store(fake)
+        val loaded = s.load()
+        val resolver = loaded.loadFiles
+        assertTrue("SQLite 模式必须提供懒解析器", resolver != null)
+        assertEquals(a.files, resolver!!("a"))
+        val callsBefore = fake.filesLoadCalls
+
+        s.close()
+        assertNull("关闭后懒解析必须安全返回 null", resolver("a"))
+        assertEquals("关闭后不应再触碰旧持久化实例", callsBefore, fake.filesLoadCalls)
+    }
+
 }

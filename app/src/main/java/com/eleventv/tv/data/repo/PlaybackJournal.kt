@@ -48,16 +48,25 @@ internal object PlaybackWal {
      *
      * 空行 / 半截行 / 解析失败的行一律跳过（绝不影响整表读取）；同一 entryId 后写覆盖先写，
      * 且与 [playbackWithProgress] 一样移到列表末尾。
+     *
+     * 2.4.4（审查 #5）：用 LinkedHashMap 承接 base，重放时 remove + put 即保持「移除旧位并
+     * 追加末尾」的语义，复杂度从 O(L × N) 降到 O(L + N)；支持 Sequence 供文件流式逐行读取。
      */
-    fun replay(base: List<PlaybackRecord>, lines: List<String>): List<PlaybackRecord> {
-        var current = base
+    fun replay(base: List<PlaybackRecord>, lines: Sequence<String>): List<PlaybackRecord> {
+        val merged = LinkedHashMap<String, PlaybackRecord>(base.size * 2 + 16)
+        for (record in base) merged[record.entryId] = record
         for (line in lines) {
             if (line.isBlank()) continue
             val record = decode(line.trim()) ?: continue
-            current = current.filterNot { it.entryId == record.entryId } + record
+            merged.remove(record.entryId)
+            merged[record.entryId] = record
         }
-        return current
+        return merged.values.toList()
     }
+
+    /** 列表版本（单测与内存调用方）；语义同 Sequence 重载。 */
+    fun replay(base: List<PlaybackRecord>, lines: List<String>): List<PlaybackRecord> =
+        replay(base, lines.asSequence())
 }
 
 /**
@@ -86,12 +95,16 @@ internal class PlaybackJournal(private val file: File) {
         }
     }
 
-    /** 读取增量日志并重放到 [base] 之上；文件不存在 / 读取失败按无日志处理。 */
+    /** 读取增量日志并重放到 [base] 之上；文件不存在 / 读取失败按无日志处理（2.4.4 逐行流式读）。 */
     fun load(base: List<PlaybackRecord>): List<PlaybackRecord> {
         if (!file.isFile) return base
-        val lines = runCatching { file.readLines(Charsets.UTF_8) }.getOrNull() ?: return base
-        if (lines.isEmpty()) return base
-        return PlaybackWal.replay(base, lines)
+        return try {
+            file.bufferedReader(Charsets.UTF_8).use { reader ->
+                PlaybackWal.replay(base, reader.lineSequence())
+            }
+        } catch (_: Exception) {
+            base
+        }
     }
 
     /** 清空增量日志（整表落盘成功后调用）。删不掉就截断，绝不能留旧行重放。 */

@@ -1,6 +1,5 @@
 package com.eleventv.tv.data.store
 
-import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import com.eleventv.tv.data.scan.ScanSnapshot
@@ -148,18 +147,37 @@ internal class SqliteScanIndexPersistence(file: File) : ScanIndexPersistence {
     ): Boolean = try {
         db.beginTransaction()
         try {
-            for (key in deletes) db.delete("scan_dirs", "dir_key=?", arrayOf(key))
-            for ((key, payload) in upserts) {
-                val values = ContentValues().apply {
-                    put("meta", payload.metaJson)
-                    put("files", payload.filesJson)
+            // 2.4.4（审查 #7）：循环外编译语句并在事务内复用，避免逐行 execSQL/update 重编译
+            if (deletes.isNotEmpty()) {
+                db.withStatement("DELETE FROM scan_dirs WHERE dir_key=?") { stmt ->
+                    for (key in deletes) {
+                        stmt.clearBindings()
+                        stmt.bindString(1, key)
+                        stmt.executeUpdateDelete()
+                    }
                 }
-                val updated = db.update("scan_dirs", values, "dir_key=?", arrayOf(key))
-                if (updated == 0) {
-                    db.execSQL(
-                        "INSERT INTO scan_dirs(dir_key, meta, files) VALUES(?, ?, ?)",
-                        arrayOf<Any?>(key, payload.metaJson, payload.filesJson),
-                    )
+            }
+            val newRows = ArrayList<Pair<String, ScanDirPayload>>()
+            if (upserts.isNotEmpty()) {
+                db.withStatement("UPDATE scan_dirs SET meta=?, files=? WHERE dir_key=?") { stmt ->
+                    for ((key, payload) in upserts) {
+                        stmt.clearBindings()
+                        stmt.bindString(1, payload.metaJson)
+                        stmt.bindString(2, payload.filesJson)
+                        stmt.bindString(3, key)
+                        if (stmt.executeUpdateDelete() == 0) newRows += key to payload
+                    }
+                }
+                if (newRows.isNotEmpty()) {
+                    db.withStatement("INSERT INTO scan_dirs(dir_key, meta, files) VALUES(?, ?, ?)") { stmt ->
+                        for ((key, payload) in newRows) {
+                            stmt.clearBindings()
+                            stmt.bindString(1, key)
+                            stmt.bindString(2, payload.metaJson)
+                            stmt.bindString(3, payload.filesJson)
+                            stmt.executeInsert()
+                        }
+                    }
                 }
             }
             // 2.3.10（F-23）：version/settingsSig/lastFullCheck 与行数据同一事务提交，
@@ -179,11 +197,14 @@ internal class SqliteScanIndexPersistence(file: File) : ScanIndexPersistence {
         db.beginTransaction()
         try {
             db.execSQL("DELETE FROM scan_dirs")
-            for ((key, payload) in dirs) {
-                db.execSQL(
-                    "INSERT INTO scan_dirs(dir_key, meta, files) VALUES(?, ?, ?)",
-                    arrayOf<Any?>(key, payload.metaJson, payload.filesJson),
-                )
+            db.withStatement("INSERT INTO scan_dirs(dir_key, meta, files) VALUES(?, ?, ?)") { stmt ->
+                for ((key, payload) in dirs) {
+                    stmt.clearBindings()
+                    stmt.bindString(1, key)
+                    stmt.bindString(2, payload.metaJson)
+                    stmt.bindString(3, payload.filesJson)
+                    stmt.executeInsert()
+                }
             }
             writeMetaTx(mapOf(META_INITIALIZED to "1"))
             writeMetaTx(meta)
@@ -202,11 +223,14 @@ internal class SqliteScanIndexPersistence(file: File) : ScanIndexPersistence {
     }
 
     private fun writeMetaTx(meta: Map<String, String>) {
-        for ((key, value) in meta) {
-            db.execSQL(
-                "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
-                arrayOf<Any?>(key, value),
-            )
+        if (meta.isEmpty()) return
+        db.withStatement("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)") { stmt ->
+            for ((key, value) in meta) {
+                stmt.clearBindings()
+                stmt.bindString(1, key)
+                stmt.bindString(2, value)
+                stmt.executeUpdateDelete()
+            }
         }
     }
 
@@ -449,12 +473,21 @@ class ScanIndexStore internal constructor(
         }
         lastPersisted = LinkedHashMap(dirs)
         // 2.3.10（F-30）：files 重列按需读取——只有扫描决定回放某目录时才解码该行
+        // 2.4.4（审查 #4）：闭包可能与 close()/invalidate()/备份恢复并发，读取必须回到
+        // 同一把锁内并确认持久化实例未被关闭/替换，否则 close 后的懒解码会撞已关连接。
         val resolver: (String) -> List<ScanSnapshot.SnapFile>? = { key ->
-            runCatching {
-                p.loadDirFiles(key)?.let { filesJson ->
-                    json.decodeFromString(filesSerializer, filesJson)
+            synchronized(lock) {
+                val cur = persistence
+                if (cur !== p || legacyMode) {
+                    null
+                } else {
+                    runCatching {
+                        cur.loadDirFiles(key)?.let { filesJson ->
+                            json.decodeFromString(filesSerializer, filesJson)
+                        }
+                    }.getOrNull()
                 }
-            }.getOrNull()
+            }
         }
         return ScanIndexLoaded(
             ScanSnapshot(version = version, settingsSig = settingsSig, dirs = dirs),
@@ -562,10 +595,10 @@ class ScanIndexStore internal constructor(
             )
         }
 
-    /** 落盘字节统计：直接取已序列化 JSON 的 UTF-8 字节数，不再为统计重新 encode */
+    /** 落盘字节统计：按已序列化 JSON 无分配计算 UTF-8 字节数（2.4.4 / 审查 #7） */
     private fun payloadByteSize(payload: ScanDirPayload): Long =
-        payload.metaJson.toByteArray(Charsets.UTF_8).size.toLong() +
-            payload.filesJson.toByteArray(Charsets.UTF_8).size.toLong()
+        utf8ByteLength(payload.metaJson).toLong() +
+            utf8ByteLength(payload.filesJson).toLong()
 
     private fun warn(msg: String, e: Throwable? = null) {
         runCatching { if (e != null) Log.w(TAG, msg, e) else Log.w(TAG, msg) }

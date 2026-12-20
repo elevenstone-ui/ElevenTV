@@ -1,7 +1,7 @@
 package com.eleventv.tv.data.store
 
-import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteStatement
 import android.util.Log
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.util.PerfStats
@@ -40,6 +40,50 @@ internal data class OrdPlan(
     val inserts: List<Pair<String, Long>>,
     val updates: List<Pair<String, Long>>,
 )
+
+/**
+ * 在事务内复用一条预编译语句（2.4.4 / 审查 #7）：循环逐行时不再每次 `execSQL` /
+ * `db.update(ContentValues)` 重新编译 SQL。用完立即 close。
+ */
+internal inline fun <T> SQLiteDatabase.withStatement(sql: String, block: (SQLiteStatement) -> T): T {
+    val stmt = compileStatement(sql)
+    return try {
+        block(stmt)
+    } finally {
+        runCatching { stmt.close() }
+    }
+}
+
+/**
+ * 字符串按 UTF-8 编码后的字节数，不分配临时 ByteArray（2.4.4 / 审查 #7）。
+ *
+ * 与 `s.toByteArray(Charsets.UTF_8).size` 等价：BMP 按 1/2/3 字节计；合法代理对按 4 字节；
+ * 孤立代理（畸形 UTF-16）按 Java UTF-8 编码器默认替换规则算 1 字节（'?'）。
+ */
+internal fun utf8ByteLength(s: String): Int {
+    var bytes = 0
+    var i = 0
+    val n = s.length
+    while (i < n) {
+        val c = s[i]
+        when {
+            c.code < 0x80 -> bytes += 1
+            c.code < 0x800 -> bytes += 2
+            c.isHighSurrogate() -> {
+                if (i + 1 < n && s[i + 1].isLowSurrogate()) {
+                    bytes += 4
+                    i++
+                } else {
+                    bytes += 1
+                }
+            }
+            c.isLowSurrogate() -> bytes += 1
+            else -> bytes += 3
+        }
+        i++
+    }
+    return bytes
+}
 
 /**
  * 计算最小 ord 调整方案（2.3.8 / 审查 P2-3）。
@@ -270,21 +314,40 @@ internal class SqliteLibraryPersistence(file: File) : LibraryPersistence {
     ): Boolean = try {
         db.beginTransaction()
         try {
-            for (id in deletes) db.delete("entries", "id=?", arrayOf(id))
+            if (deletes.isNotEmpty()) {
+                db.withStatement("DELETE FROM entries WHERE id=?") { stmt ->
+                    for (id in deletes) {
+                        stmt.clearBindings()
+                        stmt.bindString(1, id)
+                        stmt.executeUpdateDelete()
+                    }
+                }
+            }
             val newRows = ArrayList<Pair<String, String>>()
-            for ((id, data) in upserts) {
-                val values = ContentValues().apply { put("data", data) }
-                val updated = db.update("entries", values, "id=?", arrayOf(id))
-                if (updated == 0) newRows += id to data
+            if (upserts.isNotEmpty()) {
+                db.withStatement("UPDATE entries SET data=? WHERE id=?") { stmt ->
+                    for ((id, data) in upserts) {
+                        stmt.clearBindings()
+                        stmt.bindString(1, data)
+                        stmt.bindString(2, id)
+                        if (stmt.executeUpdateDelete() == 0) newRows += id to data
+                    }
+                }
             }
             if (order == null) {
                 // 顺序不变：新行按 MAX(ord)+1 追加到末尾（与旧实现一致）
-                for ((id, data) in newRows) {
-                    db.execSQL(
+                if (newRows.isNotEmpty()) {
+                    db.withStatement(
                         "INSERT INTO entries(id, ord, data) " +
                             "VALUES(?, (SELECT COALESCE(MAX(ord), -1) + 1 FROM entries), ?)",
-                        arrayOf<Any?>(id, data),
-                    )
+                    ) { stmt ->
+                        for ((id, data) in newRows) {
+                            stmt.clearBindings()
+                            stmt.bindString(1, id)
+                            stmt.bindString(2, data)
+                            stmt.executeInsert()
+                        }
+                    }
                 }
             } else {
                 // 2.3.8（审查 P2-3）：读当前 ord 算最小调整方案——只改真正移动的旧行、
@@ -294,10 +357,15 @@ internal class SqliteLibraryPersistence(file: File) : LibraryPersistence {
                     while (c.moveToNext()) existingOrd[c.getString(0)] = c.getLong(1)
                 }
                 val plan = planOrdAssignment(existingOrd, order)
-                for ((id, ord) in plan.updates) {
-                    db.execSQL("UPDATE entries SET ord=? WHERE id=?", arrayOf<Any?>(ord, id))
-                }
                 if (plan.updates.isNotEmpty()) {
+                    db.withStatement("UPDATE entries SET ord=? WHERE id=?") { stmt ->
+                        for ((id, ord) in plan.updates) {
+                            stmt.clearBindings()
+                            stmt.bindLong(1, ord)
+                            stmt.bindString(2, id)
+                            stmt.executeUpdateDelete()
+                        }
+                    }
                     PerfStats.add(KEY_LIB_REORDERED, plan.updates.size.toLong())
                 }
                 val dataById = if (newRows.size <= 1) {
@@ -305,12 +373,17 @@ internal class SqliteLibraryPersistence(file: File) : LibraryPersistence {
                 } else {
                     newRows.toMap()
                 }
-                for ((id, ord) in plan.inserts) {
-                    val data = dataById[id] ?: continue
-                    db.execSQL(
-                        "INSERT INTO entries(id, ord, data) VALUES(?, ?, ?)",
-                        arrayOf<Any?>(id, ord, data),
-                    )
+                if (plan.inserts.isNotEmpty()) {
+                    db.withStatement("INSERT INTO entries(id, ord, data) VALUES(?, ?, ?)") { stmt ->
+                        for ((id, ord) in plan.inserts) {
+                            val data = dataById[id] ?: continue
+                            stmt.clearBindings()
+                            stmt.bindString(1, id)
+                            stmt.bindLong(2, ord)
+                            stmt.bindString(3, data)
+                            stmt.executeInsert()
+                        }
+                    }
                 }
             }
             db.setTransactionSuccessful()
@@ -327,15 +400,27 @@ internal class SqliteLibraryPersistence(file: File) : LibraryPersistence {
         db.beginTransaction()
         try {
             db.execSQL("DELETE FROM entries")
-            entries.forEachIndexed { idx, (id, data) ->
-                db.execSQL(
-                    "INSERT INTO entries(id, ord, data) VALUES(?, ?, ?)",
-                    arrayOf<Any?>(id, idx, data),
-                )
+            db.withStatement("INSERT INTO entries(id, ord, data) VALUES(?, ?, ?)") { stmt ->
+                entries.forEachIndexed { idx, (id, data) ->
+                    stmt.clearBindings()
+                    stmt.bindString(1, id)
+                    stmt.bindLong(2, idx.toLong())
+                    stmt.bindString(3, data)
+                    stmt.executeInsert()
+                }
             }
-            putMeta(META_INITIALIZED, "1")
             // 2.3.10（F-23）：putMeta 与上面行写入在同一个事务里（同一 db 连接）
-            for ((key, value) in meta) putMeta(key, value)
+            db.withStatement("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)") { stmt ->
+                stmt.bindString(1, META_INITIALIZED)
+                stmt.bindString(2, "1")
+                stmt.executeUpdateDelete()
+                for ((key, value) in meta) {
+                    stmt.clearBindings()
+                    stmt.bindString(1, key)
+                    stmt.bindString(2, value)
+                    stmt.executeUpdateDelete()
+                }
+            }
             db.setTransactionSuccessful()
             true
         } finally {
@@ -547,7 +632,7 @@ class LibraryStore internal constructor(
             for (e in newById.values) {
                 val line = json.encodeToString(LibraryEntry.serializer(), e)
                 rows += e.id to line
-                len += line.toByteArray(Charsets.UTF_8).size.toLong()
+                len += utf8ByteLength(line).toLong()
             }
             ok = runCatching { p.rewriteAll(rows) }.getOrDefault(false)
             bytes = len
@@ -556,7 +641,7 @@ class LibraryStore internal constructor(
                 p.applyChange(upserts, deletes, if (orderChanged) newOrder else null)
             }.getOrDefault(false)
             var len = 0L
-            for (u in upserts) len += u.second.toByteArray(Charsets.UTF_8).size.toLong()
+            for (u in upserts) len += utf8ByteLength(u.second).toLong()
             bytes = len
         }
         val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L

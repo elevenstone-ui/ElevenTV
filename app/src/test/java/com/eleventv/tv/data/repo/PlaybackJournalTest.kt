@@ -112,4 +112,32 @@ class PlaybackJournalTest {
         assertTrue("应记录追加次数：$delta", delta.contains("playback.wal.appends=2"))
         assertTrue("应记录追加字节：$delta", delta.contains("playback.wal.bytes="))
     }
+
+    /** 2.4.4（审查 #5）：逐行流式加载，最后一行无换行也能重放 */
+    @Test
+    fun `load streams last line without trailing newline`() {
+        val file = tmp.newFile("no-trailing.wal")
+        file.writeText(
+            PlaybackWal.encode(rec("a", pos = 10L)) + "\n" +
+                PlaybackWal.encode(rec("b", pos = 20L)) + "\n" +
+                PlaybackWal.encode(rec("a", pos = 99L)),
+        )
+        val loaded = PlaybackJournal(file).load(listOf(rec("x", pos = 1L)))
+        assertEquals(listOf("x", "b", "a"), loaded.map { it.entryId })
+        assertEquals(99L, loaded.last().positionMs)
+    }
+
+    @Test
+    fun `replay many repeated updates keeps final order and values`() {
+        val base = (0 until 50).map { rec("e$it", pos = it.toLong()) }
+        val lines = (0 until 500).map { i ->
+            PlaybackWal.encode(rec("e${i % 80}", pos = 1_000L + i))
+        }
+        val replayed = PlaybackWal.replay(base, lines)
+        assertEquals(80, replayed.size)
+        assertEquals("最后写入的是第 500 行 e19", "e19", replayed.last().entryId)
+        assertEquals(1_499L, replayed.last().positionMs)
+        assertEquals("末两条顺序应反映最后写入顺序", listOf("e18", "e19"), replayed.takeLast(2).map { it.entryId })
+        assertEquals(80, replayed.map { it.entryId }.toSet().size)
+    }
 }

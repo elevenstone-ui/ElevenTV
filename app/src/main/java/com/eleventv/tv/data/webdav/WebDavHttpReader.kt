@@ -77,6 +77,12 @@ internal class WebDavHttpReader(
             synchronized(lock) { if (call === newCall) call = null }
             throw e
         }
+        // 2.4.4（审查 #1）：execute() 期间 close() 可能已取消本次调用——迟到的响应已不归
+        // 当前连接所有，立刻释放并失败，不能继续解析后再把流登记回来。
+        if (synchronized(lock) { call !== newCall }) {
+            runCatching { response.close() }
+            throw IOException("Request cancelled")
+        }
 
         val code = response.code
         val message = response.message
@@ -98,9 +104,13 @@ internal class WebDavHttpReader(
                     return bytesRemaining
                 }
             }
-            val errorBody = runCatching { response.peekBody(errorBodyMax).bytes() }
-                .getOrDefault(ByteArray(0))
-            response.close()
+            // 2.4.4（审查 #1）：读取 error body 无论成败都必须在 finally 里关掉响应
+            val errorBody = try {
+                runCatching { response.peekBody(errorBodyMax).bytes() }
+                    .getOrDefault(ByteArray(0))
+            } finally {
+                runCatching { response.close() }
+            }
             synchronized(lock) { if (call === newCall) call = null }
             responseCode = -1
             throw StatusException(
@@ -154,9 +164,22 @@ internal class WebDavHttpReader(
             contentLength != UNBOUNDED -> (contentLength - bytesToSkip).coerceAtLeast(0)
             else -> UNBOUNDED
         }
-        responseBody = body
-        inputStream = buffered.inputStream()
-        bytesRemaining = remaining
+        val stream = buffered.inputStream()
+        synchronized(lock) {
+            // 2.4.4（审查 #1）：登记字段前在锁内确认仍是当前调用。若 close() 在解析/跳过
+            // 期间并发执行过，这里不能再把 body/stream 写回非空（那会让它们永远漏关），
+            // 立即关掉刚建立的新流与响应体并失败。
+            if (call !== newCall) {
+                runCatching { stream.close() }
+                runCatching { body.close() }
+                responseCode = -1
+                responseHeaders = emptyMap()
+                throw IOException("Request cancelled")
+            }
+            responseBody = body
+            inputStream = stream
+            bytesRemaining = remaining
+        }
         return remaining
     }
 
@@ -206,11 +229,16 @@ internal class WebDavHttpReader(
 
         /** 与 Media3 `HttpUtil.buildRangeRequestHeader` 等价（不依赖 Android 的 TextUtils） */
         fun buildRangeRequestHeader(position: Long, length: Long): String? {
-            if (position == 0L && length == UNBOUNDED) return null
+            // 2.4.4（审查 #9）：负数位置按 0 处理；长度非法或终点会溢出 Long 时退化为
+            // 开放区间（bytes=start-），不拼出负数/回绕的 end（end < start 的 Range 非法）
+            val start = position.coerceAtLeast(0L)
+            if (start == 0L && length == UNBOUNDED) return null
             return if (length == UNBOUNDED) {
-                "bytes=$position-"
+                "bytes=$start-"
+            } else if (length <= 0L || length - 1L > Long.MAX_VALUE - start) {
+                "bytes=$start-"
             } else {
-                "bytes=$position-${position + length - 1}"
+                "bytes=$start-${start + length - 1L}"
             }
         }
 
@@ -232,7 +260,8 @@ internal class WebDavHttpReader(
                 if (m != null) {
                     val start = m.groupValues[1].toLongOrNull()
                     val end = m.groupValues[2].toLongOrNull()
-                    if (start != null && end != null) {
+                    // 2.4.4（审查 #9）：畸形区间（end < start）忽略；end-start+1 溢出时也按未知处理
+                    if (start != null && end != null && end >= start && end - start != Long.MAX_VALUE) {
                         val fromRange = end - start + 1
                         contentLength = if (contentLength < 0) fromRange else maxOf(contentLength, fromRange)
                     }

@@ -221,4 +221,41 @@ class JsonStoreTest {
         assertTrue("IO 失败不该留下 .corrupt", corrupts.isEmpty())
     }
 
+    /** 2.4.4（审查 #8）：空白检测与解析共用同一次开流，不再为检测空白多开一次 */
+    @Test
+    fun `readStream 正常读取只打开主文件一次`() {
+        val dir = tmp.newFolder("stream-once")
+        val file = File(dir, "once.json")
+        file.writeText("""["a","b"]""")
+        var opens = 0
+        val store = JsonStore(file, openStream = { f -> opens++; f.inputStream() })
+        assertEquals(listOf("a", "b"), store.readStream(strings, emptyList<String>()))
+        assertEquals("流式读取只应 open 一次", 1, opens)
+    }
+
+    @Test
+    fun `readStream 支持超过读缓冲的前导空白`() {
+        val dir = tmp.newFolder("stream-leading-ws")
+        val file = File(dir, "ws.json")
+        file.writeText(" ".repeat(70_000) + """["ok"]""")
+        assertEquals(listOf("ok"), JsonStore(file).readStream(strings, emptyList<String>()))
+    }
+
+    @Test
+    fun `readStream 主文件损坏时从备份流式恢复且各开流一次`() {
+        val dir = tmp.newFolder("stream-bak-once")
+        val file = File(dir, "bad.json")
+        file.writeText("{broken")
+        File(dir, "bad.json.bak").writeText("""["from-bak"]""")
+        var mainOpens = 0
+        var bakOpens = 0
+        val store = JsonStore(file, openStream = { f ->
+            if (f.name.endsWith(".bak")) bakOpens++ else mainOpens++
+            f.inputStream()
+        })
+        assertEquals(listOf("from-bak"), store.readStream(strings, listOf("fallback")))
+        assertEquals("主文件只应开流一次（旧实现两次）", 1, mainOpens)
+        assertEquals("恢复备份也应流式开流", 1, bakOpens)
+        assertTrue("应从 .bak 回写主文件", file.readText().contains("from-bak"))
+    }
 }

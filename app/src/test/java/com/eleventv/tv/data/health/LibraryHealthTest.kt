@@ -212,4 +212,22 @@ class LibraryHealthTest {
         assertTrue(LibraryHealthKind.SCAN_FAILED in report.issues.map { it.kind })
         assertFalse(LibraryHealthKind.SCAN_FAILED_DIRS in report.issues.map { it.kind })
     }
+
+    /** 2.4.4（审查 #6）：单季集数 ≥ 10,000 时跨季键不再碰撞，不能把两集误算成一集 */
+    @Test
+    fun `大集号跨季不会因集键碰撞误判缺集`() {
+        val files = listOf(file("a", season = 1, episode = 10_001), file("b", season = 2, episode = 1))
+        val item = entry(
+            "big",
+            "Big",
+            kind = MediaKind.SERIES,
+            files = files,
+            totalEpisodes = 2,
+        )
+        val report = analyzeLibraryHealth(listOf(item), emptyMap(), cleanScan, false)
+        assertTrue(
+            "两集应分别计数，不应报缺集：${report.issues}",
+            report.issues.none { it.kind == LibraryHealthKind.EPISODE_GAP },
+        )
+    }
 }

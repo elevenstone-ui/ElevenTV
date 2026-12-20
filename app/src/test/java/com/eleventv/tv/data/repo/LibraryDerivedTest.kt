@@ -10,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 /**
  * 媒体库派生索引单测（2.3.9 / 审查 P2-6 表 P2-6）。
@@ -193,5 +194,45 @@ class LibraryDerivedTest {
         )
         // 与 HomeFeed.recentlyAdded 的排序键一致：addedAt 倒序、同刻 id 升序
         assertEquals(listOf("c", "a", "b"), d.recentEntries.map { it.id })
+    }
+
+    /** 2.4.4（审查 #2）：系列名带首尾空格时，系列列表与 titlesOfFranchise 的 key 必须一致 */
+    @Test
+    fun `franchise bucket keys are trimmed like franchise list and lookup`() {
+        val d = LibraryDerived(
+            listOf(
+                entry("a1", addedAt = 10, franchise = " 异形 "),
+                entry("a2", addedAt = 20, franchise = "异形"),
+            ),
+        )
+        assertEquals("异形", d.franchises.single().name)
+        assertEquals(2, d.franchises.single().count)
+        assertEquals(setOf("a1", "a2"), d.titlesOfFranchise("异形").map { it.id }.toSet())
+        assertEquals(setOf("a1", "a2"), d.titlesOfFranchise(" 异形 ").map { it.id }.toSet())
+    }
+
+    /** 2.4.4（审查 #10）：标签/演员索引固定 Locale.ROOT，不受土耳其语等默认 Locale 影响 */
+    @Test
+    fun `genre and cast indexes ignore default locale`() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            val d = LibraryDerived(
+                listOf(
+                    entry(
+                        "m1",
+                        addedAt = 10,
+                        genres = listOf("Sci-Fi"),
+                        cast = listOf("Nick Fury"),
+                    ),
+                ),
+            )
+            assertEquals(listOf("m1"), d.titlesOfGenre("sci-fi", moviesOnly = true).map { it.id })
+            assertEquals(listOf("m1"), d.titlesOfGenre("SCI-FI", moviesOnly = true).map { it.id })
+            assertEquals(listOf("m1"), d.titlesOfCast("nick fury", moviesOnly = true).map { it.id })
+            assertEquals(listOf("m1"), d.titlesOfCast("NICK FURY", moviesOnly = true).map { it.id })
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 }

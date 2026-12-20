@@ -50,13 +50,17 @@ fun analyzeLibraryHealth(
     }
 
     // 同名同年份重复候选：仅在标题非空且分组 >1 时给出 INFO 提示（不自动处理）。
+    // 2.4.4（审查 #6）：每个条目的重复键只算一次，第二遍按索引复用，避免重复规范化。
     val duplicateGroups = HashMap<String, MutableList<LibraryEntry>>()
+    val entryKeys = ArrayList<String?>(entries.size)
     for (entry in entries) {
-        val key = duplicateKey(entry) ?: continue
-        duplicateGroups.getOrPut(key) { ArrayList() } += entry
+        val key = duplicateKey(entry)
+        entryKeys += key
+        if (key != null) duplicateGroups.getOrPut(key) { ArrayList() } += entry
     }
 
-    for (entry in entries) {
+    for (i in entries.indices) {
+        val entry = entries[i]
         val title = entry.displayTitle
         if (!entry.scraped && !entry.matchLocked) {
             val failure = scrapeFailures[entry.id]
@@ -127,7 +131,7 @@ fun analyzeLibraryHealth(
                 )
             }
         }
-        val key = duplicateKey(entry)
+        val key = entryKeys[i]
         if (key != null) {
             val groupSize = duplicateGroups[key]?.size ?: 1
             if (groupSize > 1) {
@@ -152,12 +156,22 @@ fun analyzeLibraryHealth(
     return LibraryHealthReport(totalEntries = entries.size, issues = issues)
 }
 
+/** 合并空白用的预编译正则（2.4.4 / 审查 #6：不能每条目重复编译） */
+private val WHITESPACE_REGEX = Regex("\\s+")
+
 /** 同名（trim/小写/折叠空白）+ 同年份的保守重复提示键；标题为空不入组。 */
 private fun duplicateKey(entry: LibraryEntry): String? {
-    val name = entry.displayTitle.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+    val name = WHITESPACE_REGEX.replace(entry.displayTitle.trim().lowercase(Locale.ROOT), " ")
     if (name.isEmpty()) return null
     return "$name|${entry.year ?: 0}"
 }
+
+/**
+ * 季/集号的无碰撞打包键（2.4.4 / 审查 #6）：高位放季号、低 32 位放集号，
+ * 取代 `season * 10_000 + episode`（单季集数 ≥ 10,000 时理论上会与其它季碰撞）。
+ */
+private fun episodeKey(season: Int, episode: Int): Long =
+    (season.toLong() shl 32) or (episode.toLong() and 0xFFFF_FFFFL)
 
 /**
  * 疑似缺集判定：优先按每季官方集数逐季核对（只计库里识别得出的集，避免重复文件虚高），
@@ -166,22 +180,21 @@ private fun duplicateKey(entry: LibraryEntry): String? {
 private fun episodeGapOf(entry: LibraryEntry): Pair<Int, Int>? {
     val seasonCounts = entry.seasonEpisodeCounts.filterValues { it > 0 }
     if (seasonCounts.isNotEmpty()) {
+        val seenBySeason = HashMap<Int, HashSet<Long>>()
+        for (f in entry.files) {
+            seenBySeason.getOrPut(f.seasonNumber) { HashSet() } += episodeKey(f.seasonNumber, f.episodeNumber)
+        }
         var expected = 0
         var actual = 0
         for ((season, perSeason) in seasonCounts) {
             expected += perSeason
-            val inLib = entry.files
-                .asSequence()
-                .filter { it.seasonNumber == season }
-                .map { it.seasonNumber * 10_000 + it.episodeNumber }
-                .distinct()
-                .count()
-            actual += minOf(perSeason, inLib)
+            actual += minOf(perSeason, seenBySeason[season]?.size ?: 0)
         }
         return if (expected > actual) expected to actual else null
     }
     val total = entry.totalEpisodes ?: 0
     if (total <= 0) return null
-    val actual = entry.files.map { it.seasonNumber * 10_000 + it.episodeNumber }.distinct().size
-    return if (total > actual) total to actual else null
+    val seen = HashSet<Long>()
+    for (f in entry.files) seen += episodeKey(f.seasonNumber, f.episodeNumber)
+    return if (total > seen.size) total to seen.size else null
 }

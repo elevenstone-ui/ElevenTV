@@ -3,6 +3,7 @@ package com.eleventv.tv.data.repo
 import com.eleventv.tv.data.model.Franchise
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaKind
+import java.util.Locale
 
 /**
  * 媒体库派生索引（2.3.9 / 审查 P2-6 表 P2-6：主线程整库排序/过滤）。
@@ -24,7 +25,7 @@ import com.eleventv.tv.data.model.MediaKind
  * 只在库快照变化时重建；播放进度变化不影响这些派生结果（`homeRows` 只在查表后按播放记录
  * 映射摘要，成本与条目数无关）。
  */
-internal class LibraryDerived(entries: List<LibraryEntry>) {
+internal class LibraryDerived(private val entries: List<LibraryEntry>) {
 
     /** 按有效类型分桶，桶内按入库时间倒序（稳定排序，与旧 `titlesOf` 一致） */
     private val byKind: Map<MediaKind, List<LibraryEntry>> =
@@ -68,8 +69,9 @@ internal class LibraryDerived(entries: List<LibraryEntry>) {
         .sortedBy { it.name }
 
     /**
-     * 系列名（小写、未 trim，与原 `franchise?.equals(key, ignoreCase=true)` 的匹配面一致）→ 该系列电影，
-     * 按 故事线序号 → 上映年 → 片名尾编号数值 → 片名字典序 排序。
+     * 系列名（trim 后小写）→ 该系列电影，按 故事线序号 → 上映年 → 片名尾编号数值 → 片名字典序 排序。
+     * 2.4.4（审查 #2）：分桶键与 [franchises] / [titlesOfFranchise] 统一先 trim 再小写，
+     * 否则元数据里带首尾空格的系列在列表可见、点进去却查不到任何条目。
      */
     private val franchiseTitles: Map<String, List<LibraryEntry>> = run {
         val nullsLast = Comparator<LibraryEntry> { a, b ->
@@ -96,19 +98,24 @@ internal class LibraryDerived(entries: List<LibraryEntry>) {
             .thenComparing(Comparator.comparing { e: LibraryEntry -> e.displayTitle })
         entries
             .filter { it.kind == MediaKind.MOVIE }
-            .mapNotNull { e -> e.franchise?.lowercase()?.let { it to e } }
+            .mapNotNull { e ->
+                e.franchise?.trim()?.takeIf { it.isNotEmpty() }?.lowercase(Locale.ROOT)?.let { it to e }
+            }
             .groupBy({ it.first }, { it.second })
             .mapValues { (_, list) -> list.sortedWith(comparator) }
     }
 
-    /** 类型标签（小写原串 + 是否电影）→ 条目，桶内按入库时间倒序 */
-    private val genreTitles: Map<Pair<String, Boolean>, List<LibraryEntry>> = run {
+    /**
+     * 类型标签（小写原串 + 是否电影）→ 条目，桶内按入库时间倒序。
+     * 2.4.4（审查 #10）：按需构建（未浏览标签页不付排序/分桶成本）并固定 Locale.ROOT。
+     */
+    private val genreTitles: Map<Pair<String, Boolean>, List<LibraryEntry>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val buckets = HashMap<Pair<String, Boolean>, MutableList<LibraryEntry>>()
         for (e in entries) {
             val isMovie = e.kind == MediaKind.MOVIE
             val seen = HashSet<String>()
             for (g in e.genres) {
-                val lower = g.lowercase()
+                val lower = g.lowercase(Locale.ROOT)
                 if (!seen.add(lower)) continue
                 buckets.getOrPut(lower to isMovie) { ArrayList() } += e
             }
@@ -116,14 +123,14 @@ internal class LibraryDerived(entries: List<LibraryEntry>) {
         buckets.mapValues { (_, list) -> list.sortedByDescending { it.addedAt } }
     }
 
-    /** 演员名（小写原串 + 是否电影）→ 条目，桶内按入库时间倒序 */
-    private val castTitles: Map<Pair<String, Boolean>, List<LibraryEntry>> = run {
+    /** 演员名（小写原串 + 是否电影）→ 条目，桶内按入库时间倒序；按需构建与 Locale.ROOT 同 [genreTitles] */
+    private val castTitles: Map<Pair<String, Boolean>, List<LibraryEntry>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val buckets = HashMap<Pair<String, Boolean>, MutableList<LibraryEntry>>()
         for (e in entries) {
             val isMovie = e.kind == MediaKind.MOVIE
             val seen = HashSet<String>()
             for (c in e.cast) {
-                val lower = c.name.lowercase()
+                val lower = c.name.lowercase(Locale.ROOT)
                 if (!seen.add(lower)) continue
                 buckets.getOrPut(lower to isMovie) { ArrayList() } += e
             }
@@ -136,19 +143,19 @@ internal class LibraryDerived(entries: List<LibraryEntry>) {
     fun titlesOfGenre(genre: String, moviesOnly: Boolean): List<LibraryEntry> {
         val key = genre.trim()
         if (key.isEmpty()) return emptyList()
-        return genreTitles[key.lowercase() to moviesOnly].orEmpty()
+        return genreTitles[key.lowercase(Locale.ROOT) to moviesOnly].orEmpty()
     }
 
     fun titlesOfCast(name: String, moviesOnly: Boolean): List<LibraryEntry> {
         val key = name.trim()
         if (key.isEmpty()) return emptyList()
-        return castTitles[key.lowercase() to moviesOnly].orEmpty()
+        return castTitles[key.lowercase(Locale.ROOT) to moviesOnly].orEmpty()
     }
 
     fun titlesOfFranchise(name: String): List<LibraryEntry> {
         val key = name.trim()
         if (key.isEmpty()) return emptyList()
-        return franchiseTitles[key.lowercase()].orEmpty()
+        return franchiseTitles[key.lowercase(Locale.ROOT)].orEmpty()
     }
 
     private companion object {

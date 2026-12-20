@@ -2,13 +2,14 @@
 
 ## 当前版本
 
-- **2.4.3-webdav**（versionCode 159）
-- 交付文件：`ElevenTV-2.4.3-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.3.zip`
-- 本版变化：**Fanart 纳入手动候选**——
-  - 详情页「更换图片」的海报 / 背景图候选同时来自 TMDB 与 Fanart：电影取 `movieposter` / `moviebackground`，剧集取 `tvposter` / `showbackground`（含旧 `tvbackground`），每类最多 24 张；排序仍按刮削语言优先（无文字/`00`/`xx` → 英文 → 其它）同级按 likes 降序，URL 去重，只接受 http(s) 地址。
-  - TMDB 与 Fanart 并行拉取、结果按「TMDB 在前 + Fanart 追加」合并去重；未配置 Fanart API Key 时不发请求，Fanart 请求失败静默忽略，不影响 TMDB 候选；TMDB 失败但 Fanart 有候选时仍可正常挑选；两者都无候选才标为整体失败并提供重试。
-  - 单集剧照（Fanart 无单集接口）与系列封面（Fanart 无合集接口，仍为 TMDB 系列图 + 成员电影已有海报）来源不变。
-- 上一版（2.4.2）：图片选择扩展到剧集单集剧照与系列封面。
+- **2.4.4-webdav**（versionCode 160）
+- 交付文件：`ElevenTV-2.4.4-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.4.zip`
+- 本版变化：**2.4.3 源码审查 11 项缺陷的最小修复**——
+  - 高：① WebDAV 播放 `open()`/`close()` 竞态修复：`execute()` 期间或登记字段前被并发关闭时立即关闭新建响应/流并抛 IOException，错误体读取放 finally 关闭，杜绝悬挂流和连接泄漏；② 系列分桶键统一 trim 后小写，修复元数据带首尾空格时系列页可见但点进去为空；③ WebDAV 闸门改单调时钟（`System.nanoTime()`）与 `ReentrantLock` 条件等待，`onSuccess()`/`onCancelled()` 立即唤醒等待者（不再睡满冷却），时钟负值/跳变不再误判。
+  - 中：④ 扫描索引懒解析 `loadFiles` 回到同一把锁并校验持久化实例，关闭/备份恢复后安全返回 null；⑤ 播放 WAL 重放改 `LinkedHashMap`（O(L+N)）并逐行流式加载；⑥ 健康中心重复键只算一次、空白正则预编译、集键改 64 位打包（消除单季 ≥10,000 集碰撞）；⑦ `library.db`/`scan_index.db` 写入改用事务内复用 `SQLiteStatement`，字节统计改无分配 `utf8ByteLength`；⑧ `JsonStore.readStream` 单次开流完成空白检测与解析、`.bak` 恢复也改流式解码；⑨ `Range` 终点溢出/非法长度退化为开放区间，畸形 `Content-Range` 不再产出负数或溢出长度。
+  - 低：⑩ 标签/演员派生索引改 `by lazy` 按需构建并统一 `Locale.ROOT`；⑪ 刮削中途落盘按「距上次落盘的完成数 ≥ batch」判定，跨时间窗后不再等待 batch 整数倍。
+- 上一版（2.4.3）：Fanart 纳入手动候选（海报/背景图）。
+- 再上一版（2.4.2）：图片选择扩展到剧集单集剧照与系列封面。
 - 再上一版（2.4.1）：海报 / 背景图手动选择与锁定。
 - 再上一版（2.4.0）：媒体库健康中心、播放失败智能恢复与诊断、NAS 存储健康面板（按需检测）。
 - 再上一版（2.3.12）：凭证密文长度判定补齐 GCM 认证标签（13–28 字节伪密文按明文处理）。

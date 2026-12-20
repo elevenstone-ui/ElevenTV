@@ -43,6 +43,22 @@ class ScrapePacerTest {
         assertTrue("满 10s 后应放行", pacer.due(300))
     }
 
+    /** 2.4.4（审查 #11）：时间窗后按距上次落盘的增量判 batch，不再等 batch 整数倍 */
+    @Test
+    fun `时间窗后非整批完成数也能立即落盘`() {
+        var now = 100_000L
+        val pacer = ScrapePacer(batch = 100, minIntervalMs = 10_000L, clock = { now })
+        assertTrue(pacer.due(100))
+        now += 9_999L
+        assertFalse("时间窗未到", pacer.due(250))
+        now += 1L
+        assertTrue("满窗后累计已增 150 条，应放行（旧实现要等到 300）", pacer.due(250))
+        now += 1_000L
+        assertFalse("距上次落盘仅增 80 条，不足 batch", pacer.due(330))
+        now += 9_000L
+        assertTrue("满窗且增量达 batch，应放行", pacer.due(360))
+    }
+
     @Test
     fun `reset 后本轮首次满批重新立即放行`() {
         val now = 100_000L

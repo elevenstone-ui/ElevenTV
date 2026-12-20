@@ -10,9 +10,12 @@ import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.encodeToStream
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.SequenceInputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
@@ -122,43 +125,61 @@ class JsonStore(
         fallback: T,
     ): T = synchronized(lock) {
         if (!file.exists()) return fallback
-        // 1) 只扫前导空白判断「空文件」，不把整份内容读进内存。
-        //    （写入路径永远序列化成至少 `{}` / `[]`，0 字节或纯空白只可能是断电截断。）
-        val blank = try {
-            openStream(file).use { raw ->
-                val input = if (raw is BufferedInputStream) raw else BufferedInputStream(raw, READ_BUFFER_BYTES)
-                var b = input.read()
-                while (b >= 0 && b <= 0x20) b = input.read()
-                b < 0
-            }
+        // 2.4.4（审查 #8）：单次开流完成「空白检测 + 流式解析」。先扫前导空白：
+        // - 读到 EOF 说明是空白文件（按损坏隔离）；
+        // - 读到首个非空白字节后，把它（以及非 JSON 空白的控制字符）放进前缀缓冲，
+        //   与剩余流拼成 SequenceInputStream 交给 decodeFromStream。
+        // 旧实现为检测空白先开一次流、关掉再开一次，冷启动多一次 open/close。
+        val input = try {
+            openStream(file)
         } catch (e: Exception) {
             runCatching { Log.w(TAG, "读取 ${file.name} 失败，保留原文件、本次使用回退值", e) }
+            return fallback
+        }
+        var blank = false
+        var result: Result<T>? = null
+        try {
+            input.use { raw ->
+                val buffered = if (raw is BufferedInputStream) raw else BufferedInputStream(raw, READ_BUFFER_BYTES)
+                val prefix = ByteArrayOutputStream(4)
+                while (true) {
+                    val b = buffered.read()
+                    if (b < 0) {
+                        blank = true
+                        break
+                    }
+                    if (b > 0x20) {
+                        prefix.write(b)
+                        break
+                    }
+                    // 只丢 JSON 合法空白（空格/TAB/LF/CR）；其它 <=0x20 控制字符保留给解析器按坏内容处理
+                    if (b != 0x20 && b != 0x09 && b != 0x0A && b != 0x0D) prefix.write(b)
+                }
+                if (!blank) {
+                    val replay = SequenceInputStream(ByteArrayInputStream(prefix.toByteArray()), buffered)
+                    result = try {
+                        Result.success(json.decodeFromStream(deserializer, replay))
+                    } catch (e: java.io.IOException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+            }
+        } catch (e: java.io.IOException) {
+            // 读流中途 IO 异常：不能把主文件当损坏挪走（同 read 的 P0-2 语义）
+            runCatching { Log.w(TAG, "读取 ${file.name} 中断，保留原文件、本次使用回退值", e) }
             return fallback
         }
         if (blank) {
             quarantine("文件为空（疑似断电截断）")
             return restoreFromBackup(deserializer) ?: fallback
         }
-        // 2) 流式解析：IO 失败与解析失败要分开——读盘失败不碰磁盘，坏内容才隔离
-        val input: InputStream = try {
-            openStream(file)
-        } catch (e: Exception) {
-            runCatching { Log.w(TAG, "读取 ${file.name} 失败，保留原文件、本次使用回退值", e) }
-            return fallback
-        }
-        return try {
-            input.use { raw ->
-                val buffered = if (raw is BufferedInputStream) raw else BufferedInputStream(raw, READ_BUFFER_BYTES)
-                json.decodeFromStream(deserializer, buffered)
-            }
-        } catch (e: java.io.IOException) {
-            // 读流中途 IO 异常：不能把主文件当损坏挪走（同 read 的 P0-2 语义）
-            runCatching { Log.w(TAG, "读取 ${file.name} 中断，保留原文件、本次使用回退值", e) }
-            fallback
-        } catch (e: Exception) {
-            quarantine(e.message ?: "反序列化失败")
-            restoreFromBackup(deserializer) ?: fallback
-        }
+        val decoded = result
+        if (decoded != null && decoded.isSuccess) return decoded.getOrThrow()
+        val error = decoded?.exceptionOrNull()
+        quarantine(error?.message ?: "反序列化失败")
+        restoreFromBackup(deserializer) ?: fallback
     }
 
     /**
@@ -193,13 +214,18 @@ class JsonStore(
         ok
     }
 
-    /** 主文件坏了：用备份顶上，并把它写回主文件，避免下次再走这条路 */
+    /** 主文件坏了：用备份顶上，并把它写回主文件，避免下次再走这条路（2.4.4 流式解析备份） */
+    @OptIn(ExperimentalSerializationApi::class)
     private fun <T> restoreFromBackup(deserializer: DeserializationStrategy<T>): T? {
         val bak = File(file.parentFile, "$BACKUP_SUFFIX")
         if (!bak.exists()) return null
-        val text = runCatching { bak.readText() }.getOrNull()
-        if (text.isNullOrBlank()) return null
-        val value = runCatching { json.decodeFromString(deserializer, text) }.getOrNull()
+        if (bak.length() == 0L) return null
+        val value = runCatching {
+            openStream(bak).use { raw ->
+                val buffered = if (raw is BufferedInputStream) raw else BufferedInputStream(raw, READ_BUFFER_BYTES)
+                json.decodeFromStream(deserializer, buffered)
+            }
+        }.getOrNull()
         if (value == null) {
             logW("${bak.name} 也读不出来，只能从空数据开始")
             return null

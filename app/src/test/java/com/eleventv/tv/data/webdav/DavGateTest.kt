@@ -203,8 +203,7 @@ class DavGateTest {
 
     /** P0-1：探测在途且持续失败超过 giveUpAfterMs 时，等待者快速失败而不是空转 */
     @Test(timeout = 5_000)
-    fun `探测在途且已超放弃阈值时等待者快速失败`() {
-        val clock = FakeClock()
+    fun `探测在途且已超放弃阈值时等待者快速失败`() {        val clock = FakeClock()
         val g = DavGate(
             baseBackoffMs = 100,
             maxBackoffMs = 400,
@@ -226,5 +225,76 @@ class DavGateTest {
         } catch (e: DavException) {
             assertFalse("快速失败不应可重试", e.retryable)
         }
+    }
+
+    /** 2.4.4（审查 #3）：onSuccess() 唤醒正在退避的线程，不能让它睡满旧冷却窗口 */
+    @Test(timeout = 5_000)
+    fun `成功事件立即唤醒退避中的等待者而不必睡满冷却`() {
+        val g = DavGate(
+            baseBackoffMs = 30_000,
+            maxBackoffMs = 30_000,
+            openAfterFailures = 9,
+            openCooldownMs = 30_000,
+            maxOpenCooldownMs = 30_000,
+            giveUpAfterMs = 120_000,
+        )
+        g.onFailure("f", null)
+        val started = CountDownLatch(1)
+        val done = CountDownLatch(1)
+        val t = thread(isDaemon = true) {
+            started.countDown()
+            g.awaitReadyBlocking()
+            done.countDown()
+        }
+        assertTrue(started.await(1, TimeUnit.SECONDS))
+        var waiting = false
+        for (i in 0 until 400) {
+            val state = t.state
+            if (state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING) {
+                waiting = true
+                break
+            }
+            Thread.sleep(5)
+        }
+        assertTrue("等待线程应进入条件等待", waiting)
+
+        val beginNs = System.nanoTime()
+        g.onSuccess()
+        assertTrue("onSuccess 应立即唤醒等待者", done.await(1, TimeUnit.SECONDS))
+        val elapsedMs = (System.nanoTime() - beginNs) / 1_000_000L
+        assertTrue("不应睡满 30s 冷却：elapsed=$elapsedMs", elapsedMs < 1_000)
+        t.join(1_000)
+    }
+
+    /** 2.4.4（审查 #3）：单调时钟可能为负，持续失败判定与复位不能依赖「>= 0 / 0」哨兵 */
+    @Test
+    fun `负值单调时钟下持续失败判定与复位仍正常`() {
+        var now = -1_000_000L
+        val sleeps = mutableListOf<Long>()
+        val g = DavGate(
+            baseBackoffMs = 1_000,
+            maxBackoffMs = 1_000,
+            openAfterFailures = 9,
+            openCooldownMs = 1_000,
+            maxOpenCooldownMs = 1_000,
+            giveUpAfterMs = 500,
+            nowMs = { now },
+            sleepMs = { sleeps += it; now += it },
+        )
+        g.onFailure("f1", null)
+        g.awaitReadyBlocking()
+        assertEquals("首次失败应睡满退避", listOf(1_000L), sleeps)
+
+        g.onFailure("f2", null)
+        try {
+            g.awaitReadyBlocking()
+            fail("负值时钟下超过 giveUpAfterMs 也应快速失败")
+        } catch (e: DavException) {
+            assertTrue("应带最后一次失败原因：${e.message}", e.message.orEmpty().contains("f2"))
+            assertFalse(e.retryable)
+        }
+        g.onSuccess()
+        g.awaitReadyBlocking()
+        assertEquals("复位后不应再等待", listOf(1_000L), sleeps)
     }
 }
