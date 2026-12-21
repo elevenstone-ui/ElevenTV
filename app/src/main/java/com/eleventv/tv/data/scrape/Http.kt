@@ -131,8 +131,23 @@ object Http {
      */
     private val hostDownUntil = ConcurrentHashMap<String, Long>()
     private val hostFailStreak = ConcurrentHashMap<String, Int>()
-    private const val HOST_UNREACHABLE_THRESHOLD = 3
-    private const val HOST_DOWN_BACKOFF_MS = 10 * 60 * 1000L
+    private const val HOST_UNREACHABLE_THRESHOLD = 4
+    private const val HOST_DOWN_BACKOFF_MS = 2 * 60 * 1000L
+
+    /**
+     * 2.4.10：区分「调用方取消」与真正的网络失败。
+     *
+     * Coil 在列表滚动/切页时会主动 cancel 图片请求，OkHttp 抛 `IOException("Canceled")`
+     * 或 `SocketException("Socket closed")`——这不是域名不可达，旧逻辑把它计入连续失败，
+     * 滚动几下就能把 `assets.fanart.tv` 误拉黑 10 分钟（真机 02:59 连续 6 次 Canceled 触发）。
+     */
+    internal fun isImageLoadCancellation(e: Exception): Boolean {
+        if (e is CancellationException) return true
+        val msg = e.message ?: return false
+        return msg.equals("Canceled", ignoreCase = true) ||
+            msg.equals("Socket closed", ignoreCase = true) ||
+            msg.contains("canceled", ignoreCase = true)
+    }
 
     /** 该 host 是否处于「整站不可达」退避期（期间请求直接失败，不再发网络请求）。 */
     fun isImageHostDown(host: String): Boolean {
@@ -379,9 +394,12 @@ object Http {
                 // 出问题时 logcat 里能直接看到是哪个 host、哪类原因（SSL/超时/HTTP 状态）。
                 val sourceHost = original.url.host.lowercase()
                 val tracked = sourceHost in artworkHosts
+                // 2.4.10：请求被改写到反代（host 变了）时，TV 只和反代通信；上游偶发 502 是
+                // 单图问题，不能把整个源域名拉黑（否则一次抖动就全站图片 10 分钟不可用）。
+                val proxied = !req.url.host.equals(sourceHost, ignoreCase = true)
                 // 2.4.5：该域名已判定「整站不可达」（连续失败后进入退避期）→ 直接失败，
                 // 不发起网络请求：避免每次打开图片弹窗都按「每张候选 15 秒连接超时」再等一遍。
-                if (tracked && isImageHostDown(sourceHost)) {
+                if (tracked && !proxied && isImageHostDown(sourceHost)) {
                     throw IOException("Host is down (backoff): $sourceHost")
                 }
                 val startedNs = if (tracked) System.nanoTime() else 0L
@@ -395,16 +413,16 @@ object Http {
                             lastImageSuccessAt = System.currentTimeMillis()
                         } else {
                             recordImageHostFailure(sourceHost, "HTTP ${resp.code}")
-                            noteImageHostFailure(sourceHost)
+                            if (!proxied) noteImageHostFailure(sourceHost)
                             logW("图片加载失败 host=$sourceHost HTTP ${resp.code} (${costMs}ms) ${url.redact()}")
                         }
                     }
                     resp
                 } catch (e: Exception) {
-                    if (tracked) {
+                    if (tracked && !isImageLoadCancellation(e)) {
                         val costMs = (System.nanoTime() - startedNs) / 1_000_000L
                         recordImageHostFailure(sourceHost, e.javaClass.simpleName + ": " + (e.message ?: ""))
-                        noteImageHostFailure(sourceHost)
+                        if (!proxied) noteImageHostFailure(sourceHost)
                         logW("图片加载失败 host=$sourceHost ${e.javaClass.simpleName}: ${e.message?.take(120)} (${costMs}ms) ${url.redact()}")
                     }
                     throw e

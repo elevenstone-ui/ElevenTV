@@ -59,18 +59,19 @@ class HttpTest {
         try {
             val host = "assets.fanart.tv"
             assertFalse(Http.isImageHostDown(host))
-            // 前两次失败不触发退避
+            // 2.4.10：前三次失败不触发退避（阈值 3 → 4，容忍瞬时重置抖动）
+            Http.noteImageHostFailureForTest(host)
             Http.noteImageHostFailureForTest(host)
             Http.noteImageHostFailureForTest(host)
             assertFalse(Http.isImageHostDown(host))
-            // 第三次失败 → 进入 10 分钟退避期
+            // 第四次失败 → 进入 2 分钟退避期
             Http.noteImageHostFailureForTest(host)
             assertTrue(Http.isImageHostDown(host))
-            // 退避期内时钟前移 9 分钟仍在退避
-            Http.nowMsForTest = { 1_000_000L + 9 * 60 * 1000L }
+            // 退避期内时钟前移 1 分 59 秒仍在退避
+            Http.nowMsForTest = { 1_000_000L + 119_000L }
             assertTrue(Http.isImageHostDown(host))
             // 到期后自动恢复
-            Http.nowMsForTest = { 1_000_000L + 10 * 60 * 1000L }
+            Http.nowMsForTest = { 1_000_000L + 2 * 60 * 1000L }
             assertFalse(Http.isImageHostDown(host))
             // 恢复后再次失败只算 1 次，不会立即退避
             Http.noteImageHostFailureForTest(host)
@@ -87,17 +88,29 @@ class HttpTest {
         Http.nowMsForTest = { 2_000_000L }
         try {
             val host = "assets.fanart.tv"
-            repeat(3) { Http.noteImageHostFailureForTest(host) }
+            repeat(4) { Http.noteImageHostFailureForTest(host) }
             assertTrue(Http.isImageHostDown(host))
             Http.noteImageHostSuccessForTest(host)
             assertFalse(Http.isImageHostDown(host))
-            // 成功后再失败 2 次也不退避（计数已清）
-            repeat(2) { Http.noteImageHostFailureForTest(host) }
+            // 成功后再失败 3 次也不退避（计数已清）
+            repeat(3) { Http.noteImageHostFailureForTest(host) }
             assertFalse(Http.isImageHostDown(host))
         } finally {
             Http.nowMsForTest = null
             Http.resetImageHostBackoff()
         }
+    }
+
+    @Test
+    fun `调用方取消图片请求不算域名失败`() {
+        // 2.4.10：Coil 滚动/切页 cancel 抛出的 Canceled / Socket closed 不计入域名退避
+        assertTrue(Http.isImageLoadCancellation(java.io.IOException("Canceled")))
+        assertTrue(Http.isImageLoadCancellation(java.net.SocketException("Socket closed")))
+        assertTrue(Http.isImageLoadCancellation(java.io.IOException("Call canceled by client")))
+        // 真正的网络错误仍按失败计数
+        assertFalse(Http.isImageLoadCancellation(java.io.IOException("Connection reset by peer")))
+        assertFalse(Http.isImageLoadCancellation(java.net.SocketTimeoutException("timeout")))
+        assertFalse(Http.isImageLoadCancellation(java.io.IOException("Host is down (backoff): image.tmdb.org")))
     }
 
     @Test

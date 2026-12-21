@@ -2,9 +2,15 @@
 
 ## 当前版本
 
-- **2.4.9-webdav**（versionCode 165）
-- 交付文件：`ElevenTV-2.4.9-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.9.zip`
-- 本版变化：**缺剧照的单集自动用 Fanart 点赞最多的横版图兜底**——
+- **2.4.10-webdav**（versionCode 166）
+- 交付文件：`ElevenTV-2.4.10-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.10.zip`
+- 本版变化：**修复「TMDB / Fanart 图片突然全部不显示」的误拉黑问题**——
+  - **走反代的图片不再触发域名退避**：配置了图片反代前缀 / Fanart 图片反代前缀后，请求被改写到反代地址，原域名（`image.tmdb.org` / `assets.fanart.tv`）的 10 分钟退避判定不再生效——反代返回的单图 502 只记录到诊断，不会把整个源域名在 App 内拉黑（此前 NAS 上游偶发 TLS 重置产生几次 502，就会导致全站图片 10 分钟内全部直接失败，设置页「网络诊断」也随之显示 TMDB 图片 CDN / Fanart 图片 CDN 失败）。
+  - **调用方取消不算失败**：Coil 在列表滚动 / 切页时取消图片请求抛出的 `Canceled` / `Socket closed` 不再计入域名连续失败（此前 Fanart 单集剧照滚动取消连续 6 次，直接把 `assets.fanart.tv` 拉黑 10 分钟）。
+  - **直连退避参数优化**：阈值 3 → 4 次、退避时长 10 分钟 → 2 分钟，更能容忍瞬时 TLS 重置抖动，且退避后恢复更快。
+  - 配套 NAS 反代（本仓外 `deploy/`，需重新部署）：上游尝试 3 → 4 次、单次超时 8s → 6s、重试退避加随机抖动；瞬时失败（连接重置 / 5xx）负缓存 60s → 10s，确定性 4xx 仍 60s。
+  - 单测新增「调用方取消不算域名失败」用例，退避阈值 / 时长相关用例同步更新。
+- 上一版（2.4.9）：**缺剧照的单集自动用 Fanart 点赞最多的横版图兜底**——
   - 刮削剧集时，若库里有未锁定且没有剧照（TMDB 该集无 `still_path`）的单集，且配置了 Fanart API Key，会自动拉一次 Fanart `tv/{id}`：**本季 `seasonthumb` 里点赞最多的一张**优先；该季没有季缩略图时，用整剧 `tvthumb` / `showbackground` 里点赞最多的一张兜底；同赞按刮削语言、再按地址稳定排序。
   - 兜底图写入单集剧照字段（`stillUrl`），写回规则仍是「手动锁定的剧照优先、TMDB 有剧照时以 TMDB 为准」；Fanart 没 key / 请求失败 / 没有可用图时静默忽略，保留原值。没有缺剧照的单集不发请求。
   - 相关代码：`ArtworkOptions.kt` 新增 `FanartEpisodeFallback` 与 `parseFanartEpisodeFallback` 纯函数（单测覆盖点赞排序/语言 tie-break/URL 规范化/空响应）；`FanartSource.episodeFallback` 拉取解析；`Scraper.enrich` 并行请求、`applyResult` 写回。
