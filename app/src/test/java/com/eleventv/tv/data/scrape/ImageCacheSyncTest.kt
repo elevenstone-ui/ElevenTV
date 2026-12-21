@@ -115,4 +115,47 @@ class ImageCacheSyncTest {
             ),
         )
     }
+
+    @Test
+    fun `upload sends X-Sync-Token header only when token is configured`() = runBlocking {
+        val tokens = mutableListOf<String?>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/__sync") { ex ->
+            tokens.add(ex.requestHeaders.getFirst("X-Sync-Token"))
+            ex.sendResponseHeaders(200, 0)
+            ex.close()
+        }
+        server.start()
+        try {
+            val tmp = File.createTempFile("eleventv-sync", ".db")
+            tmp.writeBytes("abc".toByteArray())
+            try {
+                val endpoint = "http://127.0.0.1:${server.address.port}/__sync"
+                assertTrue(ImageCacheSync.upload(endpoint, tmp, OkHttpClient(), token = "  tok123  "))
+                assertTrue(ImageCacheSync.upload(endpoint, tmp, OkHttpClient()))
+                assertEquals(listOf("tok123", null), tokens)
+            } finally {
+                tmp.delete()
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `digestOf hashes file content and returns null for missing file`() {
+        val tmp = File.createTempFile("eleventv-digest", ".db")
+        tmp.writeBytes("same-content".toByteArray())
+        try {
+            val d1 = ImageCacheSync.digestOf(tmp)
+            val d2 = ImageCacheSync.digestOf(tmp)
+            assertEquals(32, d1?.length)
+            assertEquals(d1, d2)
+            tmp.writeBytes("other-content".toByteArray())
+            assertTrue(ImageCacheSync.digestOf(tmp) != d1)
+        } finally {
+            tmp.delete()
+        }
+        assertNull(ImageCacheSync.digestOf(File("/nonexistent/x.db")))
+    }
 }

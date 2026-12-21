@@ -15,7 +15,8 @@ internal const val LIBRARY_LEGACY_FILE = "library.json"
 internal const val LIBRARY_DB_FILE = "library.db"
 private const val LEGACY_BACKUP_FILE = "library.json.bak"
 private const val DB_BACKUP_FILE = "library.db.bak"
-private const val DB_EXPORT_FILE = "library.db.export.tmp"
+private const val DB_EXPORT_PREFIX = "library.db.export."
+private const val DB_EXPORT_SUFFIX = ".tmp"
 private const val META_INITIALIZED = "initialized"
 private const val META_LEGACY_SIZE = "legacy_size"
 private const val META_LEGACY_MTIME = "legacy_mtime"
@@ -724,7 +725,8 @@ class LibraryStore internal constructor(
             loadLocked()
             if (legacyMode || persistence == null) return@synchronized LibraryExportSnapshot.LegacyJson(legacyFile)
         }
-        val dest = File(dir, DB_EXPORT_FILE)
+        // 每次导出用唯一临时名：刮削后推库与备份导出可能并发，共用一个固定文件名会互相覆盖/误删
+        val dest = File(dir, DB_EXPORT_PREFIX + System.nanoTime() + DB_EXPORT_SUFFIX)
         dest.delete()
         val ok = runCatching { p.snapshotTo(dest) }.getOrDefault(false)
         if (!ok || !dest.isFile) {

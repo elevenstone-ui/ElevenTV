@@ -97,6 +97,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -273,6 +274,15 @@ class LocalRepository(
 
     private val scanMutex = Mutex()
     private val scrapeMutex = Mutex()
+
+    /** 串行化「导出快照 → 上传 NAS → 删临时文件」，避免并发刮削触发多次重叠上传（2.4.7 / S4） */
+    private val imageCacheSyncMutex = Mutex()
+    private val imageSyncLock = Any()
+    private var imageSyncJob: Job? = null
+
+    /** 最近一次成功推给 NAS 的库快照 md5：内容没变就不重复上传/触发预热（2.4.8） */
+    @Volatile
+    private var imageSyncDigest: String? = null
 
     /** 刮削中途落盘节流：SAVE_BATCH 条 + SAVE_MIN_INTERVAL_MS 时间窗双阈值（2.2.30 / S1） */
     private val scrapePacer = ScrapePacer(SAVE_BATCH, SAVE_MIN_INTERVAL_MS)
@@ -1108,22 +1118,43 @@ class LocalRepository(
      * 只在用户配了自建反代前缀时启用；官方直连 / 空配置直接跳过。全程 fire-and-forget：
      * 取一致快照走 [LibraryStore.exportSnapshot]（内部 checkpoint，不会读到写一半的 WAL），
      * 上传失败只记日志，绝不影响刮削结果。快照是临时文件，上传后删除。
+     *
+     * 2.4.8 增强：
+     * - **防抖**：连续重刮多条时，5 秒窗口内只跑最后一次（取消上一次待执行的 job）；
+     * - **内容去重**：快照 md5 与上次成功上传相同则跳过（避免无变化的重复上传+预热）；
+     * - **端点回退**：只配了 Fanart 反代前缀（[AppSettings.fanartImageBaseUrl]）时也能推；
+     * - **令牌**：配置了 [AppSettings.imageSyncToken] 时带 `X-Sync-Token` 头。
      */
     private fun notifyImageCacheAfterScrape() {
-        val endpoint = ImageCacheSync.endpointFrom(_settings.value.imageBaseUrl) ?: return
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                when (val snap = libraryStore.exportSnapshot()) {
-                    is LibraryExportSnapshot.Ready -> {
-                        try {
-                            ImageCacheSync.upload(endpoint, snap.file)
-                        } finally {
-                            runCatching { snap.file.delete() }
+        val settings = _settings.value
+        val endpoint = ImageCacheSync.endpointFrom(settings.imageBaseUrl)
+            ?: ImageCacheSync.endpointFrom(settings.fanartImageBaseUrl)
+            ?: return
+        val token = settings.imageSyncToken
+        synchronized(imageSyncLock) {
+            imageSyncJob?.cancel()
+            imageSyncJob = scope.launch(Dispatchers.IO) {
+                runCatching {
+                    delay(IMAGE_SYNC_DEBOUNCE_MS)
+                    imageCacheSyncMutex.withLock {
+                        when (val snap = libraryStore.exportSnapshot()) {
+                            is LibraryExportSnapshot.Ready -> {
+                                try {
+                                    val digest = ImageCacheSync.digestOf(snap.file)
+                                    if (digest != null && digest == imageSyncDigest) {
+                                        Log.i(TAG, "图片缓存同步：库内容未变，跳过上传")
+                                    } else if (ImageCacheSync.upload(endpoint, snap.file, token = token)) {
+                                        if (digest != null) imageSyncDigest = digest
+                                    }
+                                } finally {
+                                    runCatching { snap.file.delete() }
+                                }
+                            }
+                            else -> Unit
                         }
                     }
-                    else -> Unit
-                }
-            }.onFailure { Log.w(TAG, "图片缓存同步失败：${it.message}") }
+                }.onFailure { Log.w(TAG, "图片缓存同步失败：${it.message}") }
+            }
         }
     }
 
@@ -1249,7 +1280,8 @@ class LocalRepository(
             val elapsedMs = (System.nanoTime() - perfStartedNs) / 1_000_000L
             PerfStats.recordTask("scrape", elapsedMs)
             PerfStats.logDelta("scrape targets=${targets.size} elapsedMs=$elapsedMs", perfBefore)
-            notifyImageCacheAfterScrape()
+            // 2.4.8：全部失败时不推库（库内容没变，推了只会白跑一轮预热）
+            if (success > 0) notifyImageCacheAfterScrape()
         } catch (e: CancellationException) {
             _scrapeJob.value = JobState(JobStatus.Failed, error = text(TextId.SCRAPE_CANCELLED))
             throw e
@@ -1284,7 +1316,8 @@ class LocalRepository(
         refreshLibraryHealth()
         val merged = ConcurrentHashMap<String, LibraryEntry>().apply { put(entryId, result) }
         mergeAndSave(merged)
-        notifyImageCacheAfterScrape()
+        // 2.4.8：单条刮削失败时 result === entry（元数据没变），不推库
+        if (result != entry) notifyImageCacheAfterScrape()
     }
 
     override suspend fun clearScraped() = withContext(Dispatchers.IO) {
@@ -2329,6 +2362,9 @@ class LocalRepository(
          * 间隔也先攒着，避免网络很快（或命中缓存重刮）时退化成高频整表写。
          */
         const val SAVE_MIN_INTERVAL_MS = 10_000L
+
+        /** 刮削后推库的防抖窗口：连续重刮多条合并成一次上传+预热（2.4.8） */
+        const val IMAGE_SYNC_DEBOUNCE_MS = 5_000L
 
         /** 测速读取量：8MB 够摊平首包抖动；太大会让用户干等好几秒 */
         const val SPEED_SAMPLE_BYTES = 8L * 1024 * 1024

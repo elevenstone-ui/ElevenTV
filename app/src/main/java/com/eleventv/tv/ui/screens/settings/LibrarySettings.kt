@@ -406,6 +406,22 @@ fun LibrarySettings(
                         )
                     },
                 )
+                // 2.4.8：/__sync 同步令牌（可选）。与 NAS 的 sync_token.txt 一致；
+                // 留空则不带头（NAS 未配置令牌文件时也能工作）。
+                val syncTokenLabel = stringResource(R.string.settings_image_sync_token)
+                KeyRow(
+                    label = syncTokenLabel,
+                    value = settings.imageSyncToken,
+                    onEdit = {
+                        keyEdit = KeyEdit(
+                            label = syncTokenLabel,
+                            value = settings.imageSyncToken,
+                            fieldLabel = syncTokenLabel,
+                            placeholder = keyValuePh,
+                            apply = { s, v -> s.copy(imageSyncToken = v) },
+                        )
+                    },
+                )
                 ToggleRow(
                     modifier = focus.bind("toggle_prefer_douban"),
                     label = stringResource(R.string.settings_prefer_douban),

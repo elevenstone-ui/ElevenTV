@@ -7,6 +7,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -401,7 +402,26 @@ class LibraryStoreTest {
         store.writeAll(listOf(entry("a")))
 
         assertEquals(LibraryExportSnapshot.Failed, store.exportSnapshot())
-        assertFalse("失败时不能残留导出临时文件", File(dir, "library.db.export.tmp").exists())
+        val leftovers = dir.listFiles()?.filter { it.name.startsWith("library.db.export.") } ?: emptyList()
+        assertTrue("失败时不能残留导出临时文件", leftovers.isEmpty())
+    }
+
+    @Test
+    fun `concurrent export snapshots use distinct temp files`() {
+        val fake = FakePersistence()
+        val store = store(fake)
+        store.writeAll(listOf(entry("a")))
+
+        val s1 = store.exportSnapshot()
+        val s2 = store.exportSnapshot()
+        assertTrue(s1 is LibraryExportSnapshot.Ready && s2 is LibraryExportSnapshot.Ready)
+        val f1 = (s1 as LibraryExportSnapshot.Ready).file
+        val f2 = (s2 as LibraryExportSnapshot.Ready).file
+        assertNotEquals("两次导出必须用不同的临时文件", f1.name, f2.name)
+        assertTrue("第一次导出的快照不能被第二次导出删掉", f1.isFile)
+        assertTrue(f2.isFile)
+        f1.delete()
+        f2.delete()
     }
 
     @Test

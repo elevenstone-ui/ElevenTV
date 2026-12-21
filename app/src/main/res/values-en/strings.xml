@@ -220,6 +220,7 @@
     <string name="settings_key_fanart">Fanart API Key</string>
     <string name="settings_image_base">Image proxy prefix (optional)</string>
     <string name="settings_fanart_image_base">Fanart image proxy prefix (optional)</string>
+    <string name="settings_image_sync_token">Image cache sync token (optional)</string>
 
     <string name="settings_scrape_ops">Scraping tools</string>
     <string name="settings_prefer_douban">Prefer Douban posters</string>

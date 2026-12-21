@@ -221,6 +221,7 @@
     <string name="settings_key_fanart">Fanart API Key</string>
     <string name="settings_image_base">图片反代前缀（可选）</string>
     <string name="settings_fanart_image_base">Fanart 图片反代前缀（可选）</string>
+    <string name="settings_image_sync_token">图片缓存同步令牌（可选）</string>
 
     <string name="settings_scrape_ops">刮削操作</string>
     <string name="settings_prefer_douban">豆瓣海报优先</string>

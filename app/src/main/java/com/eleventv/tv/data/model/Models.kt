@@ -810,6 +810,12 @@ data class AppSettings(
      */
     val fanartImageBaseUrl: String = "",
     /**
+     * 图片反代同步令牌（2.4.8，可选）：与 NAS 上 `sync_token.txt` 的内容一致时，
+     * 推库请求（`POST /__sync`）会带 `X-Sync-Token` 头；留空则不带头
+     * （NAS 没放令牌文件时 /__sync 不校验，两者需同时配置或同时留空）。
+     */
+    val imageSyncToken: String = "",
+    /**
      * 豆瓣海报优先。豆瓣图片 CDN（img*.doubanio.com）在国内可达，
      * 能在 TMDB 海报 CDN 被阻断时让中文片立刻出图；关掉则用回 TMDB 高清海报。
      */

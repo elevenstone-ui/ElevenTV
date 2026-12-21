@@ -12,6 +12,7 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.Response
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -59,23 +60,47 @@ object ImageCacheSync {
      * 协程取消时立刻 `call.cancel()` 断开 socket（与 [Http] 的其它请求一致）。
      *
      * @param client 可注入以便单测用本地 HttpServer；生产走共享客户端。
+     * @param token 可选同步令牌（NAS 的 `sync_token.txt`）；非空时带 `X-Sync-Token` 头。
      * @return 成功 true；任何异常、4xx/5xx 或取消都返回 false（调用方只记日志）。
      */
     suspend fun upload(
         endpoint: String,
         db: File,
         client: OkHttpClient = Http.client,
+        token: String = "",
     ): Boolean {
         if (!db.isFile) return false
         return try {
             val body = db.asRequestBody(OCTET_STREAM)
-            val request = Request.Builder().url(endpoint).post(body).build()
+            val builder = Request.Builder().url(endpoint).post(body)
+            val tok = token.trim()
+            if (tok.isNotEmpty()) builder.header("X-Sync-Token", tok)
+            val request = builder.build()
             executeCancellable(request, client).use { it.isSuccessful }
         } catch (e: CancellationException) {
             false
         } catch (e: Exception) {
             false
         }
+    }
+
+    /**
+     * 快照文件内容 md5（流式 64KB 缓冲），用于「内容没变就不重复上传」判断。
+     * 失败（文件缺失/读异常）返回 null，调用方退化为照常上传。
+     */
+    fun digestOf(db: File): String? = try {
+        val md = MessageDigest.getInstance("MD5")
+        db.inputStream().use { ins ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        md.digest().joinToString("") { "%02x".format(it) }
+    } catch (e: Exception) {
+        null
     }
 
     private suspend fun executeCancellable(

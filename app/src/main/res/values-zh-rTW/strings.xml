@@ -216,6 +216,7 @@
     <string name="settings_key_fanart">Fanart API Key</string>
     <string name="settings_image_base">圖片反向代理前綴（選填）</string>
     <string name="settings_fanart_image_base">Fanart 圖片反向代理前綴（選填）</string>
+    <string name="settings_image_sync_token">圖片快取同步權杖（選填）</string>
 
     <string name="settings_scrape_ops">刮削操作</string>
     <string name="settings_prefer_douban">豆瓣海報優先</string>
