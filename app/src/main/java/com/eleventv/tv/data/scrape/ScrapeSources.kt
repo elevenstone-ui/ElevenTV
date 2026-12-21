@@ -62,6 +62,8 @@ data class ScrapeResult(
      * （清空旧值）；不在集合里 = 季请求失败/被季数上限截断（保留旧值，别因网络抖动丢数据）。
      */
     val fetchedSeasons: Set<Int> = emptySet(),
+    /** Fanart 单集剧照兜底（2.4.9）：TMDB 没给 still_path 的集用它按季 / 整剧补剧照 */
+    val episodeStillFallback: FanartEpisodeFallback? = null,
     val source: String = "",
 )
 
@@ -879,6 +881,31 @@ object FanartSource {
             Log.i(TAG, "fanart 无可用候选：$type/$tmdbId")
         }
         return images
+    }
+
+    /**
+     * 拉取 Fanart 的单集剧照兜底图集（2.4.9）：仅剧集，解析见 [parseFanartEpisodeFallback]。
+     *
+     * 按点赞最多挑出每季的 seasonthumb 与整剧横版图（tvthumb/showbackground），
+     * 给 TMDB 没有剧照的单集补图。没有 key 或请求失败返回 null（调用方静默忽略，
+     * 不影响 TMDB 剧照）。请求失败记一行日志，便于区分「没配置」与「网络/接口不可达」。
+     */
+    suspend fun episodeFallback(
+        tmdbId: Int,
+        apiKey: String?,
+        scrapeLanguage: String?,
+    ): FanartEpisodeFallback? {
+        if (apiKey.isNullOrBlank()) return null
+        val body = Http.getJson("https://webservice.fanart.tv/v3/tv/$tmdbId?api_key=${apiKey.orEmpty()}")
+            ?.obj() ?: run {
+                Log.w(TAG, "fanart 单集剧照兜底拉取失败（网络/接口不可达）：tv/$tmdbId")
+                return null
+            }
+        val fallback = parseFanartEpisodeFallback(body, scrapeLanguage.orEmpty())
+        if (fallback.bySeason.isEmpty() && fallback.showWide == null) {
+            Log.i(TAG, "fanart 无可用单集剧照兜底图：tv/$tmdbId")
+        }
+        return fallback
     }
     private const val TAG = "ElevenTV"
 }

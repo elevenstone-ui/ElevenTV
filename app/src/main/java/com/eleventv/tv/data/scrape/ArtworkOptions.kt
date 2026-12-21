@@ -255,6 +255,66 @@ private fun fanartOptions(
 }
 
 /**
+ * Fanart 单集剧照兜底图集（2.4.9）。
+ *
+ * TMDB 部分剧集（日漫尤甚）的单集没有 still_path，详情页只能用整剧背景图占位。
+ * Fanart 的 `tv/{id}` 没有 per-episode 字段，但提供 `seasonthumb`（带 season 的季缩略图）
+ * 与 `tvthumb` / `showbackground`（整剧 16:9 横版图）——这里按「点赞最多」挑图：
+ * 本季 seasonthumb 优先，没有则用整剧横版图兜底，给缺剧照的单集补一张横版图。
+ *
+ * [bySeason]：季号 → 该季点赞最多的 seasonthumb；
+ * [showWide]：整剧点赞最多的 tvthumb / showbackground。
+ */
+data class FanartEpisodeFallback(
+    val bySeason: Map<Int, String>,
+    val showWide: String?,
+) {
+    /** 取某季的单集兜底图：本季 seasonthumb 优先，没有则回落到整剧横版图。 */
+    fun pick(seasonNumber: Int): String? = bySeason[seasonNumber] ?: showWide
+}
+
+/**
+ * 解析 Fanart `/tv/{id}` 响应为单集剧照兜底图集（2.4.9 纯函数）。
+ *
+ * 排序规则：**likes 降序优先**（用户指定「用点赞最多的」），同赞时刮削语言优先，
+ * 再按 URL 字典序（保证结果稳定可测）。URL 经 [normalizeFanartUrl] 规范化，非法丢弃；
+ * `seasonthumb` 的 `season` 非正整数（如 "all"）丢弃。
+ */
+internal fun parseFanartEpisodeFallback(
+    json: JsonObject,
+    scrapeLanguage: String = "",
+): FanartEpisodeFallback {
+    val preferred = preferredLanguagePrefix(scrapeLanguage)
+    val bestOrder = compareByDescending<FanartImageFile> { it.likes }
+        .thenBy { fanartLanguageRank(it.language, preferred) }
+        .thenBy { it.url }
+    fun toFile(o: JsonObject): FanartImageFile? {
+        val url = normalizeFanartUrl(o.str("url")) ?: return null
+        return FanartImageFile(
+            url = url,
+            language = o.str("lang")?.trim()?.takeIf { it.isNotEmpty() },
+            likes = o.int("likes") ?: 0,
+        )
+    }
+    val bySeason = LinkedHashMap<Int, FanartImageFile>()
+    for (el in json.arr("seasonthumb").orEmpty()) {
+        val o = el.obj() ?: continue
+        val season = o.int("season") ?: continue
+        if (season <= 0) continue
+        val file = toFile(o) ?: continue
+        val cur = bySeason[season]
+        if (cur == null || bestOrder.compare(file, cur) < 0) bySeason[season] = file
+    }
+    val show = listOf("tvthumb", "showbackground").flatMap { key ->
+        json.arr(key).orEmpty().mapNotNull { it.obj()?.let(::toFile) }
+    }.minWithOrNull(bestOrder)
+    return FanartEpisodeFallback(
+        bySeason = bySeason.mapValues { it.value.url },
+        showWide = show?.url,
+    )
+}
+
+/**
  * 合并两个来源的候选（2.4.3 纯函数）：主来源（TMDB）在前，补充来源（Fanart）在后，
  * 按 URL 去重且不截断总数（各源已各自限制上限，合并后 Fanart 候选不会因 TMDB 满额被挤掉）。
  */

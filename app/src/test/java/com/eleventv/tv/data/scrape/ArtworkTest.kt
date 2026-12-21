@@ -593,4 +593,66 @@ class ArtworkTest {
         ArtworkLoadFailures.clearAll()
         assertEquals(0, ArtworkLoadFailures.size())
     }
+
+    @Test
+    fun `Fanart 单集剧照兜底按点赞最多挑季缩略图与整剧横版图`() {
+        val json = Http.json.parseToJsonElement(
+            """
+            {
+              "seasonthumb": [
+                {"url": "https://assets.fanart.tv/tv/5/s1_low.jpg", "lang": "zh", "likes": "3", "season": "1"},
+                {"url": "https://assets.fanart.tv/tv/5/s1_high.jpg", "lang": "en", "likes": "40", "season": "1"},
+                {"url": "https://assets.fanart.tv/tv/5/s2_only.jpg", "lang": "zh", "likes": "7", "season": "2"},
+                {"url": "ftp://bad/s1.jpg", "lang": "zh", "likes": "999", "season": "1"},
+                {"url": "https://assets.fanart.tv/tv/5/all.jpg", "lang": "zh", "likes": "500", "season": "all"}
+              ],
+              "tvthumb": [
+                {"url": "http://assets.fanart.tv/tv/5/thumb_zh.jpg", "lang": "zh", "likes": "2"},
+                {"url": "assets.fanart.tv/tv/5/thumb_en.jpg", "lang": "en", "likes": "8"}
+              ],
+              "showbackground": [
+                {"url": "https://assets.fanart.tv/tv/5/bg_top.jpg", "lang": "zh", "likes": "50"}
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val fb = parseFanartEpisodeFallback(json, scrapeLanguage = "zh")
+        // 每季取点赞最高的（语言只做同赞 tie-break），不因 zh 优先选低赞图
+        assertEquals("https://assets.fanart.tv/tv/5/s1_high.jpg", fb.pick(1))
+        assertEquals("https://assets.fanart.tv/tv/5/s2_only.jpg", fb.pick(2))
+        // 整剧横版取 tvthumb/showbackground 里点赞最高（50 > 8 > 2），http 与缺协议都规范成 https
+        assertEquals("https://assets.fanart.tv/tv/5/bg_top.jpg", fb.pick(9))
+        assertEquals("https://assets.fanart.tv/tv/5/bg_top.jpg", fb.showWide)
+        assertNull(fb.bySeason[0])
+    }
+
+    @Test
+    fun `Fanart 单集剧照兜底同赞按语言偏好与地址稳定排序`() {
+        val json = Http.json.parseToJsonElement(
+            """
+            {
+              "seasonthumb": [
+                {"url": "https://assets.fanart.tv/tv/6/s1_en.jpg", "lang": "en", "likes": "10", "season": "1"},
+                {"url": "https://assets.fanart.tv/tv/6/s1_zh.jpg", "lang": "zh", "likes": "10", "season": "1"}
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+        assertEquals(
+            "https://assets.fanart.tv/tv/6/s1_zh.jpg",
+            parseFanartEpisodeFallback(json, scrapeLanguage = "zh").pick(1),
+        )
+        assertEquals(
+            "https://assets.fanart.tv/tv/6/s1_en.jpg",
+            parseFanartEpisodeFallback(json, scrapeLanguage = "en").pick(1),
+        )
+        // 无季图且无整剧横版图 → 返回空兜底，不抛异常
+        val empty = parseFanartEpisodeFallback(
+            Http.json.parseToJsonElement("{}").jsonObject,
+            scrapeLanguage = "zh",
+        )
+        assertTrue(empty.bySeason.isEmpty())
+        assertNull(empty.showWide)
+        assertNull(empty.pick(1))
+    }
 }

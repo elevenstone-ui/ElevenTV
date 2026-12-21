@@ -490,13 +490,28 @@ class Scraper(private val settings: AppSettings) {
                 }
             } else null
 
+            val fanartKey = settings.fanartApiKey.ifBlank { com.eleventv.tv.BuildConfig.FANART_API_KEY }
             // 背景图缺失时用 fanart
             val fanart = if (result.backdropUrl.isNullOrBlank() && settings.scrapeBackdrop) {
-                val key = settings.fanartApiKey.ifBlank { com.eleventv.tv.BuildConfig.FANART_API_KEY }
                 result.tmdbId?.let { id ->
                     async(Dispatchers.IO) {
                         runCatchingCancellable {
-                            FanartSource.backdrop(id, isMovie, key)
+                            FanartSource.backdrop(id, isMovie, fanartKey)
+                        }.getOrNull()
+                    }
+                }
+            } else null
+
+            // 2.4.9：单集剧照兜底——TMDB 没有 still_path 的集用 Fanart 点赞最多的季缩略图
+            // （seasonthumb）/ 整剧横版图兜底。只在「剧集 + 有 key + 库里确实有未锁定且缺剧照
+            // 的集」时才发请求，没有缺口就不打扰 Fanart；失败静默忽略，不影响 TMDB 剧照。
+            val needStillFallback = !isMovie && fanartKey.isNotBlank() &&
+                entry.files.any { it.seasonKnown && !it.stillLocked && it.stillUrl.isNullOrBlank() }
+            val fanartStills = if (needStillFallback) {
+                result.tmdbId?.let { id ->
+                    async(Dispatchers.IO) {
+                        runCatchingCancellable {
+                            FanartSource.episodeFallback(id, fanartKey, settings.scrapeLanguage)
                         }.getOrNull()
                     }
                 }
@@ -529,6 +544,11 @@ class Scraper(private val settings: AppSettings) {
             // 「热度排名 rank/10」当分数展示是假数据；等有可靠评分源再接回来
 
             fanart?.await()?.let { result = result.copy(backdropUrl = it) }
+            fanartStills?.await()?.let { fb ->
+                if (fb.bySeason.isNotEmpty() || fb.showWide != null) {
+                    result = result.copy(episodeStillFallback = fb)
+                }
+            }
             result
         }
 
@@ -562,7 +582,12 @@ class Scraper(private val settings: AppSettings) {
             file.copy(
                 episodeTitle = mergeLocalizedText(file.episodeTitle, scraped?.title, strict),
                 episodeOverview = mergeLocalizedText(file.episodeOverview, scraped?.overview, strict),
-                stillUrl = mergeEpisodeStillUrl(file, scraped?.stillUrl),
+                // 2.4.9：TMDB 没给剧照时用 Fanart 点赞最多的季缩略 / 整剧横版图兜底
+                // （手动锁定的剧照仍优先，见 mergeEpisodeStillUrl）
+                stillUrl = mergeEpisodeStillUrl(
+                    file,
+                    scraped?.stillUrl ?: r.episodeStillFallback?.pick(file.seasonNumber),
+                ),
                 rating = scraped?.rating ?: file.rating,
             )
         }
