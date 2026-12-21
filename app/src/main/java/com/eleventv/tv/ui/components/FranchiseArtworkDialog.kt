@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -17,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.ArtworkCandidates
 import com.eleventv.tv.data.model.ArtworkKind
+import kotlinx.coroutines.delay
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
@@ -44,6 +46,16 @@ fun FranchiseArtworkDialog(
     val failed = candidates?.fetchFailed == true
     val firstFocus = remember { FocusRequester() }
     val closeFocus = remember { FocusRequester() }
+    // 2.4.5：加载失败的候选卡（同 ArtworkDialog，点失败卡只重试加载、不选中）
+    val failedUrls = remember(options) { mutableStateListOf<String>() }
+    LaunchedEffect(options) {
+        while (true) {
+            delay(1500)
+            if (failedUrls.isNotEmpty()) {
+                failedUrls.removeAll { !ArtworkLoadFailures.contains(it) }
+            }
+        }
+    }
 
     TvDialog(
         title = stringResource(R.string.artwork_title_fmt, name),
@@ -120,6 +132,7 @@ fun FranchiseArtworkDialog(
                             kind = ArtworkKind.POSTER,
                             isCurrent = option.url == currentUrl,
                             focusRequester = if (index == 0) firstFocus else null,
+                            onLoadFailed = { url -> if (url !in failedUrls) failedUrls.add(url) },
                             onClick = { onChoose(option.url) },
                         )
                     }
@@ -130,6 +143,14 @@ fun FranchiseArtworkDialog(
                     color = C.Text3,
                     maxLines = 2,
                 )
+                if (failedUrls.isNotEmpty()) {
+                    TvText(
+                        text = stringResource(R.string.artwork_image_unavailable_hint),
+                        style = T.Caption,
+                        color = C.Text3,
+                        maxLines = 3,
+                    )
+                }
             }
         }
         VSpace(D.Md)

@@ -802,6 +802,14 @@ data class AppSettings(
      */
     val imageBaseUrl: String = "",
     /**
+     * Fanart 图片 CDN（`assets.fanart.tv`）反代前缀（2.4.6，可选）。
+     *
+     * 该域名在国内常被 TLS 重置；填一个带 `assets.fanart.tv` 的反代地址
+     * （如 `https://fanart.example.com/assets.fanart.tv`）即可把 Fanart 候选图拉通。
+     * 留空则直连。
+     */
+    val fanartImageBaseUrl: String = "",
+    /**
      * 豆瓣海报优先。豆瓣图片 CDN（img*.doubanio.com）在国内可达，
      * 能在 TMDB 海报 CDN 被阻断时让中文片立刻出图；关掉则用回 TMDB 高清海报。
      */

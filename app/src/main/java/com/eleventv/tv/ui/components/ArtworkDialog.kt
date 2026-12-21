@@ -17,9 +17,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +30,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.ArtworkCandidates
 import com.eleventv.tv.data.model.ArtworkKind
@@ -111,6 +114,20 @@ fun ArtworkDialog(
     val activeLoading = if (stillTab) stillLoading else loading
     val firstFocus = remember(activeTab) { FocusRequester() }
     val closeFocus = remember { FocusRequester() }
+    // 2.4.5：当前页里已判定加载失败的候选（进程级失败记录 + 重组订阅）。只要有失败卡，
+    // 底部给一句说明，让用户知道是「图源挂了」而不是还在加载或应用坏了。
+    val failedUrls = remember(activeTab, options) { mutableStateListOf<String>() }
+    // 卡片自己点失败卡重试时不走外层 onClick，失败记录被清掉后这里也要同步移除，
+    // 否则底部「部分图片无法加载」提示会一直挂着
+    LaunchedEffect(activeTab, options) {
+        while (true) {
+            delay(1500)
+            if (failedUrls.isNotEmpty()) {
+                failedUrls.removeAll { !ArtworkLoadFailures.contains(it) }
+            }
+        }
+    }
+    val failedImageCount = failedUrls.size
 
     TvDialog(
         title = stringResource(R.string.artwork_title_fmt, entry.displayTitle),
@@ -252,6 +269,9 @@ fun ArtworkDialog(
                             kind = activeTab.toArtworkKind(),
                             isCurrent = option.url == currentUrl,
                             focusRequester = if (index == 0) firstFocus else null,
+                            onLoadFailed = { url ->
+                                if (url !in failedUrls) failedUrls.add(url)
+                            },
                             onClick = {
                                 if (stillTab) {
                                     selectedStill?.let { onChooseStill(it.id, option.url) }
@@ -268,6 +288,14 @@ fun ArtworkDialog(
                     color = C.Text3,
                     maxLines = 2,
                 )
+                if (failedImageCount > 0) {
+                    TvText(
+                        text = stringResource(R.string.artwork_image_unavailable_hint),
+                        style = T.Caption,
+                        color = C.Text3,
+                        maxLines = 3,
+                    )
+                }
             }
         }
         VSpace(D.Md)
@@ -311,8 +339,54 @@ private fun stillChipLabel(file: MediaFile, multiSeason: Boolean): String {
 }
 
 /**
+ * 本进程内加载失败过的候选图片 URL（2.4.5）。
+ *
+ * 某张 Fanart 等外部图源地址在当前网络不可达时，Coil 的请求会先经历 DNS/TLS/超时
+ * 才失败；记住失败地址后，同一个 URL 在其它条目弹窗里直接显示「图片无法加载」占位，
+ * 不再每张卡都重新等一次超时。不落盘、不做永久黑名单：点击占位卡可重新加载并移除记录。
+ *
+ * 纯 Kotlin 对象（不依赖 Compose/Android），JVM 单测可直接验证淘汰与重试语义；
+ * 上限 [MAX_FAILED_ARTWORK_URLS] 条，超出淘汰最早记录。
+ */
+internal object ArtworkLoadFailures {
+    /** 最多记住多少条失败地址（进程级，按插入顺序淘汰） */
+    const val MAX_FAILED_ARTWORK_URLS = 256
+
+    private val entries = object : java.util.LinkedHashMap<String, Boolean>(16, 0.75f, false) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, Boolean>?,
+        ): Boolean = size > MAX_FAILED_ARTWORK_URLS
+    }
+
+    fun contains(url: String): Boolean = synchronized(entries) { entries.containsKey(url) }
+
+    fun mark(url: String) {
+        synchronized(entries) {
+            // 先删再插，让「重试过又失败」的地址排到最新，不因仍是错误状态提前被淘汰
+            entries.remove(url)
+            entries[url] = true
+        }
+    }
+
+    fun clear(url: String) {
+        synchronized(entries) { entries.remove(url) }
+    }
+
+    fun clearAll() {
+        synchronized(entries) { entries.clear() }
+    }
+
+    /** 当前记录数（供单测/诊断使用） */
+    fun size(): Int = synchronized(entries) { entries.size }
+}
+
+/**
  * 候选图片卡片（2.4.1 / 2.4.2 共用；系列封面弹窗也复用它）。
  * 海报 2:3（112×168dp），背景图/单集剧照 16:9（208×117dp）。
+ *
+ * 2.4.5：图片加载失败时不再只显示一块空白占位底色——在卡片上明确提示「图片无法加载」，
+ * 点击占位卡可重试（移除失败记录后 Coil 重新拉取）；这样外部图源（如 Fanart CDN）
+ * 在当前网络不可达时，用户能一眼区分「图源挂了」和「图片还在加载」。
  */
 @Composable
 internal fun ArtworkOptionCard(
@@ -321,15 +395,32 @@ internal fun ArtworkOptionCard(
     isCurrent: Boolean,
     focusRequester: FocusRequester?,
     onClick: () -> Unit,
+    onLoadFailed: (String) -> Unit = {},
 ) {
     val poster = kind == ArtworkKind.POSTER
+    // 失败记录是跨弹窗的进程级状态；用 state 驱动重组，Coil 状态变化会触发
+    var failed by remember(option.url) { mutableStateOf(ArtworkLoadFailures.contains(option.url)) }
+    // 本地重试代数：非 0 时拼成带 #retry 的请求键，让 Coil 忽略上一次的错误结果重新请求
+    // （Coil 对相同 URL 会缓存失败结果，不换 key 点「重试」不会重新发请求）。
+    var retryToken by remember(option.url) { mutableStateOf(0) }
+    val requestModel = if (retryToken == 0) option.url else "${option.url}#eleventv-retry=$retryToken"
     Box(
         modifier = Modifier
             .width(if (poster) 112.dp else 208.dp)
             .height(if (poster) 168.dp else 117.dp)
             // 焦点环必须挂在卡片节点上（同 RematchCandidateRow / CastCard），requester 走参数
             .focusRing(
-                onClick = onClick,
+                onClick = {
+                    // 2.4.5：失败占位卡点击 = 重试加载（清掉失败记录 + 换请求键），不改变选择；
+                    // 有效卡片走原回调。
+                    if (failed || ArtworkLoadFailures.contains(option.url)) {
+                        ArtworkLoadFailures.clear(option.url)
+                        retryToken += 1
+                        failed = false
+                    } else {
+                        onClick()
+                    }
+                },
                 scale = 1.05f,
                 shape = RoundedCornerShape(D.RadiusPoster),
                 requester = focusRequester,
@@ -337,12 +428,38 @@ internal fun ArtworkOptionCard(
             .clip(RoundedCornerShape(D.RadiusPoster))
             .background(C.placeholder(option.url)),
     ) {
-        AsyncImage(
-            model = option.url,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (!failed) {
+            AsyncImage(
+                model = requestModel,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onState = { state ->
+                    if (state is AsyncImagePainter.State.Error) {
+                        ArtworkLoadFailures.mark(option.url)
+                        failed = true
+                        onLoadFailed(option.url)
+                    } else if (state is AsyncImagePainter.State.Success) {
+                        ArtworkLoadFailures.clear(option.url)
+                        failed = false
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            // 失败占位：明确文字提示（点击由外层 focusRing 统一处理为重试，内层不再挂 clickable，
+            // 否则会和焦点节点抢 OK 键）。
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                TvText(
+                    text = stringResource(R.string.artwork_image_unavailable),
+                    style = T.Micro,
+                    color = C.Text3,
+                    maxLines = 2,
+                )
+            }
+        }
         if (isCurrent) {
             Box(
                 contentAlignment = Alignment.Center,

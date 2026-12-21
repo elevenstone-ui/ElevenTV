@@ -9,6 +9,7 @@ import com.eleventv.tv.data.scrape.Http.int
 import com.eleventv.tv.data.scrape.Http.obj
 import com.eleventv.tv.data.scrape.Http.str
 import kotlinx.serialization.json.JsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
 
 /** 单个类型最多展示多少张候选（2.4.1）：24 张在电视弹窗里够挑，也不至于拉整页几百张。 */
@@ -131,14 +132,74 @@ internal data class FanartImageFile(
     val likes: Int,
 )
 
+private val ARTWORK_URL_WHITESPACE = Regex("""\s+""")
+
+/**
+ * 规范化 Fanart 候选地址（2.4.5 图片不展示修复）：
+ * - 去首尾空白；`//host/path` 补 `https:`；
+ * - `http://` 升级为 `https://`：Fanart 素材 CDN（assets.fanart.tv）同时提供两种协议，
+ *   但明文 http 在 Android 9+ 默认被 cleartext 策略拦截（targetSdk 36），Coil 会
+ *   直接抛 `Cleartext HTTP traffic not permitted` → 候选卡只剩占位底色；
+ * - `assets.fanart.tv/...` 缺协议（老数据/第三方响应）补 `https://`；
+ * - 接受后才把 URL 解析校验一遍（非法地址返回 null，避免 `AsyncImage` 加载时异常）。
+ *
+ * 非 Fanart 地址（如 TMDB 相对路径）不在这里处理，由各自解析器负责。
+ */
+internal fun normalizeFanartUrl(raw: String?): String? {
+    var url = raw?.trim().orEmpty()
+    if (url.isEmpty()) return null
+    if (url.startsWith("//")) url = "https:$url"
+    // 仅在 URL 含空白（作者误做成「http://bad host」这种坏地址）时先剔除；正常地址不动原文
+    if (url.any(Char::isWhitespace)) url = url.replace(ARTWORK_URL_WHITESPACE, "")
+    val lower = url.lowercase(Locale.ROOT)
+    when {
+        lower.startsWith("http://") -> url = "https://" + url.substring("http://".length)
+        lower.startsWith("https://") -> Unit
+        lower.startsWith("assets.fanart.tv/") || lower.startsWith("fanart.tv/") -> url = "https://$url"
+        else -> return null
+    }
+    // 校验：必须带主机名且解析器认可（OkHttp 规则与 Coil 一致）
+    return url.takeIf { it.toHttpUrlOrNull() != null }
+}
+
+/**
+ * 合并候选时对「同一张图的不同写法」也去重（2.4.5）。
+ *
+ * Coil / 网络层对 URL 按原文区分：`http://` 与 `https://`、`//host/x.jpg` 与
+ * `https://host/x.jpg` 在用户眼里是同一张候选，同时出现会出现两张一样的卡（其中一张
+ * 哪怕规范化过也可能因来源不同重复）。去重键：协议统一为 https（TMDB 反代前缀是
+ * 完整 https 地址，不会误伤），主机名小写，其余路径保持原样。
+ */
+internal fun artworkDedupeKey(url: String): String {
+    val trimmed = url.trim()
+    if (trimmed.isEmpty()) return ""
+    var u = trimmed
+    if (u.startsWith("//")) {
+        u = "https:$u"
+    } else if (u.startsWith("http://", ignoreCase = true)) {
+        u = "https://" + u.substring("http://".length)
+    }
+    val schemeEnd = u.indexOf("://")
+    if (schemeEnd < 0) return u
+    val prefix = u.substring(0, schemeEnd + 3).lowercase(Locale.ROOT)
+    val rest = u.substring(schemeEnd + 3)
+    val hostEnd = rest.indexOf('/')
+    if (hostEnd < 0) return prefix + rest.lowercase(Locale.ROOT)
+    return prefix + rest.substring(0, hostEnd).lowercase(Locale.ROOT) + rest.substring(hostEnd)
+}
+
 /**
  * 解析 Fanart `/movies/{id}` 或 `/tv/{id}` 响应中的海报/背景图（2.4.3 纯函数）。
  *
+ * 字段映射（2.4.5 修正为 Fanart API 实际字段名）：
  * - 电影：`movieposter` → 海报，`moviebackground` → 背景图；
- * - 剧集：`tvposter` → 海报，`showbackground` 与旧 `tvbackground` 均收集 → 背景图；
+ * - 剧集：`tvposter` → 海报；背景图取 `showbackground` 与旧 `tvbackground`；
+ *   另把 `showthumbs` / `tvthumb`（16:9 横版缩略图）也并入背景图候选——Fanart 不少
+ *   剧集没有 showbackground 但有 showthumb，继续丢掉会让背景图页只剩 TMDB 候选或空；
  * - 语言顺序与 TMDB 候选一致（刮削语言 → 无文字/00/xx → 英文 → 其它），
  *   同级按 likes 降序、URL 字典序；同 URL 去重，各最多 [limit] 张；
- * - 只接受 http(s) URL；`lang` 为 00/xx 等无文字标记时输出 language=null。
+ * - URL 先经 [normalizeFanartUrl] 规范（http→https、补协议），非法地址丢弃；
+ *   `lang` 为 00/xx 等无文字标记时输出 language=null。
  */
 internal fun parseFanartArtwork(
     json: JsonObject,
@@ -150,7 +211,7 @@ internal fun parseFanartArtwork(
     val backdropKeys = if (isMovie) {
         listOf("moviebackground")
     } else {
-        listOf("showbackground", "tvbackground")
+        listOf("showbackground", "tvbackground", "showthumbs", "tvthumb")
     }
     return ArtworkImages(
         posters = fanartOptions(json, posterKeys, scrapeLanguage, limit),
@@ -169,9 +230,7 @@ private fun fanartOptions(
     val files = keys.flatMap { key ->
         json.arr(key).orEmpty().mapNotNull { el ->
             val o = el.obj() ?: return@mapNotNull null
-            val url = o.str("url")?.trim()
-                ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
-                ?: return@mapNotNull null
+            val url = normalizeFanartUrl(o.str("url")) ?: return@mapNotNull null
             FanartImageFile(
                 url = url,
                 language = o.str("lang")?.trim()?.takeIf { it.isNotEmpty() },
@@ -205,10 +264,19 @@ internal fun mergeArtworkOptions(
 ): List<ArtworkOption> {
     if (extra.isEmpty()) return primary
     if (primary.isEmpty()) return extra.distinctBy { it.url }
-    val seen = HashSet<String>(primary.size + extra.size)
+    val seenUrls = HashSet<String>(primary.size + extra.size)
+    val seenKeys = HashSet<String>(primary.size + extra.size)
     val out = ArrayList<ArtworkOption>(primary.size + extra.size)
-    for (o in primary) if (seen.add(o.url)) out += o
-    for (o in extra) if (seen.add(o.url)) out += o
+    fun add(o: ArtworkOption) {
+        // 原文完全相同 → 去重；同一张图的 http/https、主机名大小写写法 → 也去重
+        // （见 [artworkDedupeKey]），避免弹窗里出现两张一样的候选卡。
+        val key = artworkDedupeKey(o.url)
+        if (!seenUrls.add(o.url)) return
+        if (key.isNotEmpty() && !seenKeys.add(key)) return
+        out += o
+    }
+    for (o in primary) add(o)
+    for (o in extra) add(o)
     return out
 }
 

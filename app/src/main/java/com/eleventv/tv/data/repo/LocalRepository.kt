@@ -60,6 +60,7 @@ import com.eleventv.tv.data.iptv.LiveChannel
 import com.eleventv.tv.data.iptv.LiveProbe
 import com.eleventv.tv.data.iptv.LiveProbeService
 import com.eleventv.tv.data.scrape.Http
+import com.eleventv.tv.data.scrape.ImageCacheSync
 import com.eleventv.tv.data.scrape.ScrapeHit
 import com.eleventv.tv.data.scrape.ScrapeFailure
 import com.eleventv.tv.data.scrape.Scraper
@@ -1101,6 +1102,31 @@ class LocalRepository(
 
     // ---------------- 刮削 ----------------
 
+    /**
+     * 刮削收尾后把最新 `library.db` 推给图片反代（NAS），触发缓存预热（2.4.7）。
+     *
+     * 只在用户配了自建反代前缀时启用；官方直连 / 空配置直接跳过。全程 fire-and-forget：
+     * 取一致快照走 [LibraryStore.exportSnapshot]（内部 checkpoint，不会读到写一半的 WAL），
+     * 上传失败只记日志，绝不影响刮削结果。快照是临时文件，上传后删除。
+     */
+    private fun notifyImageCacheAfterScrape() {
+        val endpoint = ImageCacheSync.endpointFrom(_settings.value.imageBaseUrl) ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                when (val snap = libraryStore.exportSnapshot()) {
+                    is LibraryExportSnapshot.Ready -> {
+                        try {
+                            ImageCacheSync.upload(endpoint, snap.file)
+                        } finally {
+                            runCatching { snap.file.delete() }
+                        }
+                    }
+                    else -> Unit
+                }
+            }.onFailure { Log.w(TAG, "图片缓存同步失败：${it.message}") }
+        }
+    }
+
     override suspend fun scrapeAll(force: Boolean) {
         if (!scrapeMutex.tryLock()) return
         try {
@@ -1223,6 +1249,7 @@ class LocalRepository(
             val elapsedMs = (System.nanoTime() - perfStartedNs) / 1_000_000L
             PerfStats.recordTask("scrape", elapsedMs)
             PerfStats.logDelta("scrape targets=${targets.size} elapsedMs=$elapsedMs", perfBefore)
+            notifyImageCacheAfterScrape()
         } catch (e: CancellationException) {
             _scrapeJob.value = JobState(JobStatus.Failed, error = text(TextId.SCRAPE_CANCELLED))
             throw e
@@ -1257,6 +1284,7 @@ class LocalRepository(
         refreshLibraryHealth()
         val merged = ConcurrentHashMap<String, LibraryEntry>().apply { put(entryId, result) }
         mergeAndSave(merged)
+        notifyImageCacheAfterScrape()
     }
 
     override suspend fun clearScraped() = withContext(Dispatchers.IO) {

@@ -5,6 +5,9 @@ import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.TextId
 import com.eleventv.tv.data.model.text
+import com.eleventv.tv.data.scrape.Http.arr
+import com.eleventv.tv.data.scrape.Http.obj
+import com.eleventv.tv.data.scrape.Http.str
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -110,6 +113,62 @@ object ScrapeDiagnostics {
             )
         }
 
+        // 快照 4b 探测之前的失败记录（探测本身会走 Http 拦截器并改写失败表）
+        val imageFailuresBeforeProbe = Http.imageHostFailures
+        // 4b. Fanart 图片 CDN（assets.fanart.tv，2.4.5）：手动候选里的 Fanart 图片走这个域名，
+        // 它与 API 域名（webservice.fanart.tv）常被分别处置——API 通不代表图能显示。
+        // 探测 URL 用 Fanart API 返回的真实候选（先请求轻量接口取第一张），这样路径
+        // 一定存在、不会因为写死示例图路径失效而误报；API 不可达时退回域名连通性探测。
+        val assetsUrl = fanartProbeAssetUrl(fanartKey)
+        if (assetsUrl != null) {
+            // 若已配置 Fanart 图片反代前缀，这里测的就是「改写后的地址」，与实际加载路径一致
+            val (faCode, _) = Http.getWithStatus(assetsUrl)
+            items += Item(
+                text(TextId.DIAG_FANART_ASSETS),
+                faCode in 200..399,
+                when {
+                    faCode in 200..399 -> text(TextId.DIAG_OK)
+                    faCode == 0 -> text(TextId.DIAG_CONNECT_FAIL)
+                    else -> text(TextId.DIAG_HTTP, faCode)
+                },
+            )
+        } else {
+            items += Item(
+                text(TextId.DIAG_FANART_ASSETS),
+                false,
+                text(TextId.DIAG_CONNECT_FAIL),
+            )
+        }
+
+        // 4c. 最近一次图片加载失败（2.4.5）：图片拦截器记录的失败域名与原因，
+        // 让「Fanart 候选加入后显示占位」这类问题在诊断页能直接定位到具体域名。
+        // 注意：成功加载（2xx）的域名会从记录里清掉，而「Fanart 图片 CDN 连不上」这一步
+        // 自己产生的失败会被下面的 Http.getWithStatus 记入同一张表——所以这里必须在
+        // 4b 探测**之前**快照一份，否则刚探测出的失败会把真实的使用期失败顶掉；
+        // 同时只有「本次进程至少成功加载过一张图片」时才说「正常」，
+        // 否则「无失败记录」会误导用户以为图片加载正常。
+        val failures = imageFailuresBeforeProbe
+        if (failures.isEmpty()) {
+            val everLoaded = Http.lastImageSuccessAt > 0L
+            items += Item(
+                text(TextId.DIAG_FAILURE_REASON_FMT, "最近图片加载"),
+                everLoaded,
+                if (everLoaded) {
+                    text(TextId.DIAG_NO_FAILURE)
+                } else {
+                    AppText.Raw("本次启动尚未成功加载过图片")
+                },
+            )
+        } else {
+            for ((host, reason) in failures) {
+                items += Item(
+                    text(TextId.DIAG_FAILURE_REASON_FMT, host),
+                    false,
+                    AppText.Raw(reason),
+                )
+            }
+        }
+
         // 5. 豆瓣（中文补充源）
         val (dc, _) = Http.getWithStatus("https://movie.douban.com/j/subject_suggest?q=test", DoubanSource.headers)
         items += Item(
@@ -123,5 +182,26 @@ object ScrapeDiagnostics {
         )
 
         items
+    }
+
+    /**
+     * 取一张真实存在的 Fanart 图片 URL 作为 CDN 探测目标（2.4.5）。
+     *
+     * 优先用 Inception（TMDB 27205）的 Fanart 响应里的第一张候选；请求失败返回 null，
+     * 由调用方按「连不上」处理。
+     */
+    private suspend fun fanartProbeAssetUrl(fanartKey: String): String? {
+        if (fanartKey.isBlank()) return null
+        val body = Http.getJson("https://webservice.fanart.tv/v3/movies/27205?api_key=$fanartKey")
+            ?.obj() ?: return null
+        val keys = listOf("moviebackground", "movieposter")
+        for (key in keys) {
+            val url = body.arr(key).orEmpty()
+                .mapNotNull { it.obj()?.str("url") }
+                .mapNotNull(::normalizeFanartUrl)
+                .firstOrNull()
+            if (url != null) return url
+        }
+        return null
     }
 }

@@ -18,6 +18,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dns
 import okhttp3.Interceptor
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -66,6 +67,124 @@ object Http {
 
     private val dohHosts = setOf("api.tmdb.org", "api.themoviedb.org", "image.tmdb.org")
 
+    /**
+     * 图片/刮削素材域名（2.4.5 图片加载诊断）：这些域名直连失败时只在 logcat 留一行
+     * 「图片加载失败 host=… 原因…」，并把域名记进 [imageHostFailures] 供设置页诊断。
+     *
+     * `assets.fanart.tv` 是 Fanart 候选/背景图 CDN，国内经常被重置或不可达；TMDB 图片域名在
+     * 「图片反代前缀」配置后会被拦截器改成反代地址（host 不再是 image.tmdb.org），
+     * 但仍把原始域名一并记入，方便判断是反代坏了还是源站坏了。
+     */
+    private val artworkHosts = setOf(
+        "image.tmdb.org",
+        "assets.fanart.tv",
+        "webservice.fanart.tv",
+        "fanart.tv",
+        "img1.doubanio.com",
+        "img2.doubanio.com",
+        "img3.doubanio.com",
+        "img9.doubanio.com",
+    )
+
+    /** 最近一次图片/素材域名加载失败（host → 原因）；用于设置页「图片加载诊断」展示。 */
+    @Volatile
+    var imageHostFailures: Map<String, String> = emptyMap()
+        private set
+
+    /** 2.4.5：最近一次图片加载**成功**的时间（毫秒）；0 = 本次进程还没有成功加载过任何图片。 */
+    @Volatile
+    var lastImageSuccessAt: Long = 0L
+        private set
+
+    /** 记录一次图片域名加载失败（纯内存，最多保留 8 条，避免无限增长）。 */
+    private fun recordImageHostFailure(host: String, reason: String) {
+        val key = host.lowercase()
+        if (key !in artworkHosts) return
+        val next = LinkedHashMap<String, String>(imageHostFailures)
+        // 同一 host 只保留最近一次原因，并按最近更新顺序排列
+        next.remove(key)
+        next[key] = reason.take(120)
+        while (next.size > 8) next.remove(next.keys.first())
+        imageHostFailures = next
+    }
+
+    /** 记录一次图片域名加载成功（清掉该 host 的失败记录，避免旧失败一直挂在诊断里）。 */
+    private fun clearImageHostFailure(host: String) {
+        val key = host.lowercase()
+        if (key !in imageHostFailures) return
+        val next = LinkedHashMap(imageHostFailures)
+        next.remove(key)
+        imageHostFailures = next
+    }
+
+    /**
+     * 2.4.5：某个图片域名在本机最近一次探测/加载中「整站不可达」后，多快跳过再次尝试。
+     *
+     * 背景：Fanart 图片 CDN（`assets.fanart.tv`）在部分网络下 TCP 可连、TLS 握手被重置，
+     * 每张候选图都会走一遍 `DoH 超时 + connectTimeout(15s) + retryOnConnectionFailure`
+     * 的最坏路径（真机实测 0.2s~10s 不等）。弹窗一次要并发拉 10~20 张，全部失败会让
+     * 「拉取候选」耗时从 1 秒涨到 20 秒以上，用户以为卡死。
+     *
+     * 规则：某个 host 连续 [HOST_UNREACHABLE_THRESHOLD] 次加载失败后，进入 [HOST_DOWN_BACKOFF_MS]
+     * 的本地退避期，期间该 host 的请求直接失败（不发起网络请求），退避结束后再试一次：
+     * 成功则清除，失败则重新计时。纯内存，不落盘，进程重启即清空。
+     */
+    private val hostDownUntil = ConcurrentHashMap<String, Long>()
+    private val hostFailStreak = ConcurrentHashMap<String, Int>()
+    private const val HOST_UNREACHABLE_THRESHOLD = 3
+    private const val HOST_DOWN_BACKOFF_MS = 10 * 60 * 1000L
+
+    /** 该 host 是否处于「整站不可达」退避期（期间请求直接失败，不再发网络请求）。 */
+    fun isImageHostDown(host: String): Boolean {
+        if (!imageHostBackoffEnabled) return false
+        val key = host.lowercase()
+        val until = hostDownUntil[key] ?: return false
+        if (now() < until) return true
+        hostDownUntil.remove(key)
+        hostFailStreak.remove(key)
+        return false
+    }
+
+    private fun now(): Long = nowMsForTest?.invoke() ?: System.currentTimeMillis()
+
+    /** 供单测/诊断：清空退避状态（不涉及网络）。 */
+    internal fun resetImageHostBackoff() {
+        hostDownUntil.clear()
+        hostFailStreak.clear()
+    }
+
+    /** 供单测：模拟一次图片域名失败（走与拦截器相同的计数/退避路径，不发起网络）。 */
+    internal fun noteImageHostFailureForTest(host: String) = noteImageHostFailure(host)
+
+    /** 供单测：模拟一次图片域名成功（清除失败计数与退避）。 */
+    internal fun noteImageHostSuccessForTest(host: String) = noteImageHostSuccess(host)
+
+
+    /** 供单测：通过为 false 时禁用「连续失败后退避」逻辑，不影响生产行为。 */
+    @Volatile
+    internal var imageHostBackoffEnabled: Boolean = true
+
+    /** 供单测：按当前时间判断 host 是否在退避期（可注入时钟的等价实现走 [nowMsForTest]）。 */
+    @Volatile
+    internal var nowMsForTest: (() -> Long)? = null
+
+    private fun noteImageHostSuccess(host: String) {
+        val key = host.lowercase()
+        hostFailStreak.remove(key)
+        hostDownUntil.remove(key)
+    }
+
+    private fun noteImageHostFailure(host: String) {
+        if (!imageHostBackoffEnabled) return
+        val key = host.lowercase()
+        val streak = (hostFailStreak[key] ?: 0) + 1
+        hostFailStreak[key] = streak
+        if (streak >= HOST_UNREACHABLE_THRESHOLD) {
+            hostDownUntil[key] = now() + HOST_DOWN_BACKOFF_MS
+            logW("图片域名连续 $streak 次失败，$HOST_DOWN_BACKOFF_MS ms 内跳过：$host")
+        }
+    }
+
     /** TMDB 官方图片前缀，重写时按它识别 */
     private const val IMAGE_PREFIX = "https://image.tmdb.org/t/p"
 
@@ -86,6 +205,50 @@ object Http {
         set(value) {
             field = value.trim().trimEnd('/')
         }
+
+    /**
+     * Fanart 图片 CDN（`assets.fanart.tv`）反代前缀（2.4.6），由设置变化时同步。
+     *
+     * 背景：`assets.fanart.tv` 在国内常被 TLS 重置（TCP 可连、握手即断），Fanart 候选只能
+     * 显示占位。把该域名的图片请求改写到用户自建/公共的反代地址即可拉通。
+     * 前缀里必须包含 `assets.fanart.tv`（例如 `https://fanart.example.com/assets.fanart.tv`
+     * 或 `https://wsrv.nl/?url=assets.fanart.tv`），因为 Fanart 返回的是绝对 URL，
+     * 拦截器只替换域名部分：`prefix + 原 URL 去掉 "https://assets.fanart.tv"`。
+     */
+    @Volatile
+    var fanartImageBaseUrl: String = ""
+        set(value) {
+            field = value.trim().trimEnd('/')
+        }
+
+    /** Fanart 图片 CDN 前缀（拦截器改写用） */
+    private const val FANART_IMAGE_HOST = "assets.fanart.tv"
+
+    /**
+     * 把 `https://assets.fanart.tv/xxx` 改写到 Fanart 反代前缀（2.4.6 纯函数，可单测）。
+     *
+     * 前缀约定：`前缀里带原域名`。改写结果 = 前缀 + 原 URL 去掉 `https://assets.fanart.tv`。
+     * 例：
+     * - 前缀 `https://fanart.example.com/assets.fanart.tv` + `/fanart/x.jpg`
+     *   → `https://fanart.example.com/assets.fanart.tv/fanart/x.jpg`
+     * - 前缀 `https://wsrv.nl/?url=assets.fanart.tv` + `/fanart/x.jpg`
+     *   → `https://wsrv.nl/?url=assets.fanart.tv/fanart/x.jpg`（wsrv 的 ?url= 形式）
+     * 前缀为空、前缀不含 `assets.fanart.tv`（无法确定怎么拼）、或改写后不是合法 URL → null
+     * （调用方保留原请求直连，绝不拼出一个坏地址把图弄挂）。
+     */
+    internal fun rewriteFanartImageUrl(url: String, fanartBase: String): String? {
+        val base = fanartBase.trim().trimEnd('/')
+        if (base.isEmpty()) return null
+        val lowerBase = base.lowercase()
+        if (!lowerBase.contains(FANART_IMAGE_HOST)) return null
+        val prefix = "https://" + FANART_IMAGE_HOST
+        val lowerUrl = url.lowercase()
+        if (!lowerUrl.startsWith(prefix)) return null
+        val path = url.substring(prefix.length).removePrefix("/")
+        val candidate = base + "/" + path
+        // 校验：能被 OkHttp 解析（非法地址不进入请求，避免崩溃）
+        return runCatching { candidate.toHttpUrlOrNull() }.getOrNull()?.toString()
+    }
 
     /** 与 1.7.6 完全一致的端点列表：注意 doh.pub 用 /resolve（JSON API 路径）。 */
     private val dohEndpoints = listOf(
@@ -197,7 +360,55 @@ object Http {
                         req
                     }
                 }
-                chain.proceed(req)
+                // 2.4.6：Fanart 图片 CDN 反代（assets.fanart.tv 常被 TLS 重置）。
+                // 只改写 https://assets.fanart.tv/... 开头的请求；前缀同样必须带原域名，
+                // 这样 `https://wsrv.nl/?url=assets.fanart.tv` 这类公共图片网关也能直接用。
+                if (req.url.host.equals(FANART_IMAGE_HOST, ignoreCase = true)) {
+                    val fbase = fanartImageBaseUrl
+                    if (fbase.isNotBlank()) {
+                        val rewritten = rewriteFanartImageUrl(url, fbase)
+                        if (rewritten != null) {
+                            req = runCatching { req.newBuilder().url(rewritten).build() }.getOrElse {
+                                Log.w(TAG, "Fanart 图片反代前缀无效，使用直连：$fbase")
+                                req
+                            }
+                        }
+                    }
+                }
+                // 2.4.5：图片/素材域名请求打一行可定位的诊断日志（成功/失败都记），
+                // 出问题时 logcat 里能直接看到是哪个 host、哪类原因（SSL/超时/HTTP 状态）。
+                val sourceHost = original.url.host.lowercase()
+                val tracked = sourceHost in artworkHosts
+                // 2.4.5：该域名已判定「整站不可达」（连续失败后进入退避期）→ 直接失败，
+                // 不发起网络请求：避免每次打开图片弹窗都按「每张候选 15 秒连接超时」再等一遍。
+                if (tracked && isImageHostDown(sourceHost)) {
+                    throw IOException("Host is down (backoff): $sourceHost")
+                }
+                val startedNs = if (tracked) System.nanoTime() else 0L
+                try {
+                    val resp = chain.proceed(req)
+                    if (tracked) {
+                        val costMs = (System.nanoTime() - startedNs) / 1_000_000L
+                        if (resp.isSuccessful) {
+                            clearImageHostFailure(sourceHost)
+                            noteImageHostSuccess(sourceHost)
+                            lastImageSuccessAt = System.currentTimeMillis()
+                        } else {
+                            recordImageHostFailure(sourceHost, "HTTP ${resp.code}")
+                            noteImageHostFailure(sourceHost)
+                            logW("图片加载失败 host=$sourceHost HTTP ${resp.code} (${costMs}ms) ${url.redact()}")
+                        }
+                    }
+                    resp
+                } catch (e: Exception) {
+                    if (tracked) {
+                        val costMs = (System.nanoTime() - startedNs) / 1_000_000L
+                        recordImageHostFailure(sourceHost, e.javaClass.simpleName + ": " + (e.message ?: ""))
+                        noteImageHostFailure(sourceHost)
+                        logW("图片加载失败 host=$sourceHost ${e.javaClass.simpleName}: ${e.message?.take(120)} (${costMs}ms) ${url.redact()}")
+                    }
+                    throw e
+                }
             })
             // DoH 首次解析 + TLS + 弱网下 8s 连接超时经常不够
             .connectTimeout(15, TimeUnit.SECONDS)

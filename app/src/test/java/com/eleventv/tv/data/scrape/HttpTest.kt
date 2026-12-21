@@ -2,7 +2,9 @@ package com.eleventv.tv.data.scrape
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -48,5 +50,91 @@ class HttpTest {
         assertEquals(true, Http.EPG_CALL_TIMEOUT_MS >= 5 * 60 * 1000L)
         assertEquals(16L * 1024 * 1024, Http.MAX_BODY_BYTES)
         assertEquals(true, Http.MAX_STREAM_BYTES > Http.MAX_BODY_BYTES)
+    }
+
+    @Test
+    fun `图片域名连续失败后进入退避并在到期后自动恢复`() {
+        Http.resetImageHostBackoff()
+        Http.nowMsForTest = { 1_000_000L }
+        try {
+            val host = "assets.fanart.tv"
+            assertFalse(Http.isImageHostDown(host))
+            // 前两次失败不触发退避
+            Http.noteImageHostFailureForTest(host)
+            Http.noteImageHostFailureForTest(host)
+            assertFalse(Http.isImageHostDown(host))
+            // 第三次失败 → 进入 10 分钟退避期
+            Http.noteImageHostFailureForTest(host)
+            assertTrue(Http.isImageHostDown(host))
+            // 退避期内时钟前移 9 分钟仍在退避
+            Http.nowMsForTest = { 1_000_000L + 9 * 60 * 1000L }
+            assertTrue(Http.isImageHostDown(host))
+            // 到期后自动恢复
+            Http.nowMsForTest = { 1_000_000L + 10 * 60 * 1000L }
+            assertFalse(Http.isImageHostDown(host))
+            // 恢复后再次失败只算 1 次，不会立即退避
+            Http.noteImageHostFailureForTest(host)
+            assertFalse(Http.isImageHostDown(host))
+        } finally {
+            Http.nowMsForTest = null
+            Http.resetImageHostBackoff()
+        }
+    }
+
+    @Test
+    fun `图片域名成功后立即清除失败计数与退避`() {
+        Http.resetImageHostBackoff()
+        Http.nowMsForTest = { 2_000_000L }
+        try {
+            val host = "assets.fanart.tv"
+            repeat(3) { Http.noteImageHostFailureForTest(host) }
+            assertTrue(Http.isImageHostDown(host))
+            Http.noteImageHostSuccessForTest(host)
+            assertFalse(Http.isImageHostDown(host))
+            // 成功后再失败 2 次也不退避（计数已清）
+            repeat(2) { Http.noteImageHostFailureForTest(host) }
+            assertFalse(Http.isImageHostDown(host))
+        } finally {
+            Http.nowMsForTest = null
+            Http.resetImageHostBackoff()
+        }
+    }
+
+    @Test
+    fun `Fanart 图片反代改写按前缀拼地址并拒绝无效前缀`() {
+        // 前缀里带原域名 → 前缀 + 路径
+        assertEquals(
+            "https://fanart.example.com/assets.fanart.tv/fanart/westworld-xx.jpg",
+            Http.rewriteFanartImageUrl(
+                "https://assets.fanart.tv/fanart/westworld-xx.jpg",
+                "https://fanart.example.com/assets.fanart.tv",
+            ),
+        )
+        // 前缀末尾带斜杠也能正确拼接
+        assertEquals(
+            "https://fanart.example.com/assets.fanart.tv/fanart/a.jpg",
+            Http.rewriteFanartImageUrl(
+                "https://assets.fanart.tv/fanart/a.jpg",
+                "https://fanart.example.com/assets.fanart.tv/",
+            ),
+        )
+        // wsrv 公共图片网关写法
+        assertEquals(
+            "https://wsrv.nl/?url=assets.fanart.tv/fanart/a.jpg",
+            Http.rewriteFanartImageUrl(
+                "https://assets.fanart.tv/fanart/a.jpg",
+                "https://wsrv.nl/?url=assets.fanart.tv",
+            ),
+        )
+        // 空 / 无效前缀（不含原域名）→ null，保持直连
+        assertNull(Http.rewriteFanartImageUrl("https://assets.fanart.tv/fanart/a.jpg", ""))
+        assertNull(Http.rewriteFanartImageUrl("https://assets.fanart.tv/fanart/a.jpg", "https://fanart.example.com"))
+        // 非该域名地址不改写
+        assertNull(
+            Http.rewriteFanartImageUrl(
+                "https://image.tmdb.org/t/p/w500/a.jpg",
+                "https://fanart.example.com/assets.fanart.tv",
+            ),
+        )
     }
 }

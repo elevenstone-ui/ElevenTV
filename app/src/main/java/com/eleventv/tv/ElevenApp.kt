@@ -52,7 +52,10 @@ class ElevenApp : Application() {
         // collect 会先发一次当前值（含刚从 settings.json 读出的旧配置），
         // 所以冷启动首屏也用得上。
         appScope.launch {
-            repository.settings.collect { Http.imageBaseUrl = it.imageBaseUrl }
+            repository.settings.collect {
+                Http.imageBaseUrl = it.imageBaseUrl
+                Http.fanartImageBaseUrl = it.fanartImageBaseUrl
+            }
         }
 
         // 海报域名与刮削必须共用同一个客户端（共用 DoH 解析缓存），

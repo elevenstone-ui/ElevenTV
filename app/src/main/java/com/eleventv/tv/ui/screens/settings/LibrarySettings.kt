@@ -390,6 +390,22 @@ fun LibrarySettings(
                         )
                     },
                 )
+                // 2.4.6：Fanart 图片 CDN（assets.fanart.tv）反代前缀。该域名常被 TLS 重置，
+                // 把图片请求换到可达的反代即可让 Fanart 候选正常显示。
+                val fanartImageLabel = stringResource(R.string.settings_fanart_image_base)
+                KeyRow(
+                    label = fanartImageLabel,
+                    value = settings.fanartImageBaseUrl,
+                    onEdit = {
+                        keyEdit = KeyEdit(
+                            label = fanartImageLabel,
+                            value = settings.fanartImageBaseUrl,
+                            fieldLabel = fanartImageLabel,
+                            placeholder = keyValuePh,
+                            apply = { s, v -> s.copy(fanartImageBaseUrl = v) },
+                        )
+                    },
+                )
                 ToggleRow(
                     modifier = focus.bind("toggle_prefer_douban"),
                     label = stringResource(R.string.settings_prefer_douban),

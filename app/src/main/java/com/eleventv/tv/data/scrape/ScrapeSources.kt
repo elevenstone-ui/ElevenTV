@@ -844,11 +844,11 @@ object FanartSource {
 
         val keys = if (isMovie) listOf("moviebackground", "movieposter") else listOf("showbackground", "tvbackground")
         for (key in keys) {
-            val url = body.arr(key).orEmpty().firstOrNull()?.obj()?.str("url")
-            if (!url.isNullOrBlank()) {
-                Log.i(TAG, "fanart 命中 $key")
-                return url
-            }
+            val raw = body.arr(key).orEmpty().firstNotNullOfOrNull { it.obj()?.str("url")?.trim()?.takeIf(String::isNotBlank) }
+            // 2.4.5：写回前同样规范化（http→https），避免把会被系统拦截的明文地址存进媒体库
+            val url = normalizeFanartUrl(raw) ?: continue
+            Log.i(TAG, "fanart 命中 $key")
+            return url
         }
         return null
     }
@@ -869,8 +869,16 @@ object FanartSource {
         if (apiKey.isNullOrBlank()) return null
         val type = if (isMovie) "movies" else "tv"
         val body = Http.getJson("https://webservice.fanart.tv/v3/$type/$tmdbId?api_key=${apiKey.orEmpty()}")
-            ?.obj() ?: return null
-        return parseFanartArtwork(body, isMovie, scrapeLanguage.orEmpty())
+            ?.obj() ?: run {
+                // 2.4.5：Fanart 接口不可达/失败记一行日志，便于区分「没配置」与「网络被重置」
+                Log.w(TAG, "fanart 候选拉取失败（网络/接口不可达）：$type/$tmdbId")
+                return null
+            }
+        val images = parseFanartArtwork(body, isMovie, scrapeLanguage.orEmpty())
+        if (images.posters.isEmpty() && images.backdrops.isEmpty()) {
+            Log.i(TAG, "fanart 无可用候选：$type/$tmdbId")
+        }
+        return images
     }
     private const val TAG = "ElevenTV"
 }

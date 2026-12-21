@@ -215,6 +215,7 @@
     <string name="settings_key_tmdb_token">TMDB 讀取權杖</string>
     <string name="settings_key_fanart">Fanart API Key</string>
     <string name="settings_image_base">圖片反向代理前綴（選填）</string>
+    <string name="settings_fanart_image_base">Fanart 圖片反向代理前綴（選填）</string>
 
     <string name="settings_scrape_ops">刮削操作</string>
     <string name="settings_prefer_douban">豆瓣海報優先</string>
@@ -782,6 +783,9 @@
     <string name="netdiag_http_418_fmt">HTTP %1$d（418 = 反爬攔截）</string>
     <string name="netdiag_fanart">fanart.tv</string>
     <string name="netdiag_fanart_skip">未設定 Key，該來源已略過</string>
+    <string name="netdiag_fanart_assets">Fanart 圖片 CDN（assets.fanart.tv）</string>
+    <string name="netdiag_failure_reason_fmt">%1$s</string>
+    <string name="netdiag_no_failure">正常（無失敗記錄）</string>
     <string name="netdiag_http_401_fmt">HTTP %1$d（401 = Key 無效）</string>
     <string name="netdiag_douban">豆瓣</string>
     <string name="netdiag_douban_ok">可達（反爬限流時會回傳空結果）</string>
@@ -1013,4 +1017,7 @@
     <string name="artwork_still_unlocked_hint">目前單集劇照跟隨自動刮削；選一張候選劇照會立即套用並鎖定。</string>
     <string name="artwork_unlock_still">解除劇照鎖定</string>
     <string name="artwork_no_stills">暫無可選劇照：可先重新刮削該劇後再試。</string>
+    <string name="artwork_image_unavailable">圖片無法載入</string>
+    <string name="artwork_image_unavailable_hint">部分候選圖片所屬圖源（如 Fanart CDN）在目前網路不可達，已保留佔位提示；不影響選擇其它候選。</string>
+    <string name="artwork_retry_images">重試載入</string>
 </resources>

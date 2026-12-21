@@ -9,6 +9,7 @@ import com.eleventv.tv.data.model.applyArtworkChoice
 import com.eleventv.tv.data.model.applyEpisodeStillChoice
 import com.eleventv.tv.data.model.applyFranchisePosterChoice
 import com.eleventv.tv.data.model.clearArtworkLocks
+import com.eleventv.tv.ui.components.ArtworkLoadFailures
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -467,6 +468,87 @@ class ArtworkTest {
     }
 
     @Test
+    fun `Fanart 明文与缺协议地址规范为 https 后去重`() {
+        val json = Http.json.parseToJsonElement(
+            """
+            {
+              "movieposter": [
+                {"url": " http://assets.fanart.tv/movies/3/a.jpg ", "lang": "zh", "likes": "5"},
+                {"url": "https://assets.fanart.tv/movies/3/a.jpg", "lang": "zh", "likes": "1"},
+                {"url": "assets.fanart.tv/movies/3/b.jpg", "lang": "en", "likes": "9"},
+                {"url": "//assets.fanart.tv/movies/3/c.jpg", "lang": "en", "likes": "3"},
+                {"url": "http://host:99999/x.jpg", "lang": "zh", "likes": "99"}
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val images = parseFanartArtwork(json, isMovie = true, scrapeLanguage = "zh")
+        assertEquals(
+            listOf(
+                "https://assets.fanart.tv/movies/3/a.jpg",
+                "https://assets.fanart.tv/movies/3/b.jpg",
+                "https://assets.fanart.tv/movies/3/c.jpg",
+            ),
+            images.posters.map { it.url },
+        )
+        assertNull(normalizeFanartUrl("ftp://assets.fanart.tv/x.jpg"))
+        assertNull(normalizeFanartUrl(""))
+        assertNull(normalizeFanartUrl(null))
+    }
+
+    @Test
+    fun `Fanart 剧集缩略图并入背景图候选并去重`() {
+        val json = Http.json.parseToJsonElement(
+            """
+            {
+              "showbackground": [{"url": "https://assets.fanart.tv/tv/9/bg.jpg", "lang": "en", "likes": "10"}],
+              "showthumbs": [
+                {"url": "https://assets.fanart.tv/tv/9/thumb1.jpg", "lang": "en", "likes": "1"},
+                {"url": "https://assets.fanart.tv/tv/9/bg.jpg", "lang": "zh", "likes": "99"}
+              ],
+              "tvthumb": [{"url": "https://assets.fanart.tv/tv/9/thumb2.jpg", "lang": "en", "likes": "5"}]
+            }
+            """.trimIndent(),
+        ).jsonObject
+        // 英文刮削：同级按 likes 降序，showbackground 与 showthumbs 的重复 bg.jpg 合并成一条，
+        // 且 bg.jpg 的排序采用先见到的条目（showbackground 在前、likes=10）
+        val images = parseFanartArtwork(json, isMovie = false, scrapeLanguage = "en")
+        assertEquals(
+            listOf(
+                "https://assets.fanart.tv/tv/9/bg.jpg",
+                "https://assets.fanart.tv/tv/9/thumb2.jpg",
+                "https://assets.fanart.tv/tv/9/thumb1.jpg",
+            ),
+            images.backdrops.map { it.url },
+        )
+        assertTrue(images.posters.isEmpty())
+    }
+
+    @Test
+    fun `合并候选对同一图片的 http 与 https 写法去重`() {
+        val tmdb = listOf(
+            ArtworkOption(url = "https://image.tmdb.org/t/p/w500/t1.jpg"),
+            ArtworkOption(url = "http://assets.fanart.tv/x.jpg"),
+        )
+        val fanart = listOf(
+            ArtworkOption(url = "https://assets.fanart.tv/x.jpg", language = "zh"),
+            ArtworkOption(url = "https://assets.fanart.tv/y.jpg"),
+        )
+        assertEquals(
+            listOf(
+                "https://image.tmdb.org/t/p/w500/t1.jpg",
+                "http://assets.fanart.tv/x.jpg",
+                "https://assets.fanart.tv/y.jpg",
+            ),
+            mergeArtworkOptions(tmdb, fanart).map { it.url },
+        )
+        assertEquals("https://assets.fanart.tv/x.jpg", artworkDedupeKey("//ASSETS.fanart.tv/x.jpg"))
+        assertEquals("https://assets.fanart.tv/x.jpg", artworkDedupeKey("HTTP://assets.fanart.tv/x.jpg"))
+        assertEquals("https://assets.fanart.tv/x.jpg", artworkDedupeKey("https://assets.fanart.tv/x.jpg"))
+        assertEquals("https://image.tmdb.org/t/p/w500/t1.jpg", artworkDedupeKey("https://image.tmdb.org/t/p/w500/t1.jpg"))
+    }
+
+    @Test
     fun `合并 TMDB 与 Fanart 候选保持顺序并按 URL 去重`() {
         val tmdb = listOf(
             ArtworkOption(url = "https://image.tmdb.org/t/p/w500/t1.jpg"),
@@ -487,5 +569,28 @@ class ArtworkTest {
         assertEquals(tmdb, mergeArtworkOptions(tmdb, emptyList()))
         assertEquals(fanart, mergeArtworkOptions(emptyList(), fanart))
         assertEquals(emptyList<ArtworkOption>(), mergeArtworkOptions(emptyList(), emptyList()))
+    }
+
+    @Test
+    fun `失败图片记录支持清除、重试与上限淘汰`() {
+        ArtworkLoadFailures.clearAll()
+        ArtworkLoadFailures.mark("https://assets.fanart.tv/a.jpg")
+        assertTrue(ArtworkLoadFailures.contains("https://assets.fanart.tv/a.jpg"))
+        ArtworkLoadFailures.clear("https://assets.fanart.tv/a.jpg")
+        assertFalse(ArtworkLoadFailures.contains("https://assets.fanart.tv/a.jpg"))
+        // 重复标记只保留一条，重试后再次失败应排到最新
+        ArtworkLoadFailures.mark("https://assets.fanart.tv/b.jpg")
+        ArtworkLoadFailures.mark("https://assets.fanart.tv/b.jpg")
+        assertEquals(1, ArtworkLoadFailures.size())
+        // 超过上限淘汰最早记录
+        ArtworkLoadFailures.clearAll()
+        for (i in 0 until ArtworkLoadFailures.MAX_FAILED_ARTWORK_URLS + 5) {
+            ArtworkLoadFailures.mark("https://assets.fanart.tv/$i.jpg")
+        }
+        assertEquals(ArtworkLoadFailures.MAX_FAILED_ARTWORK_URLS, ArtworkLoadFailures.size())
+        assertFalse(ArtworkLoadFailures.contains("https://assets.fanart.tv/0.jpg"))
+        assertTrue(ArtworkLoadFailures.contains("https://assets.fanart.tv/${ArtworkLoadFailures.MAX_FAILED_ARTWORK_URLS + 4}.jpg"))
+        ArtworkLoadFailures.clearAll()
+        assertEquals(0, ArtworkLoadFailures.size())
     }
 }

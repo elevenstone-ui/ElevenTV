@@ -2,9 +2,22 @@
 
 ## 当前版本
 
-- **2.4.4-webdav**（versionCode 160）
-- 交付文件：`ElevenTV-2.4.4-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.4.zip`
-- 本版变化：**2.4.3 源码审查 11 项缺陷的最小修复**——
+- **2.4.7-webdav**（versionCode 163）
+- 交付文件：`ElevenTV-2.4.7-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.7.zip`
+- 本版变化：**刮削完成后自动把媒体库推给图片反代（NAS），触发缓存预热**——
+  - 批量刮削 / 单条重刮落盘后，若配置了图片反代前缀（`图片反代前缀` 非官方 CDN），App 会取一份一致的 `library.db` 快照异步 POST 到反代的 `/__sync` 端点；NAS 原子替换自己的库副本后自动重跑预热，新刮削的海报/背景/季图在用户点开前就已缓存，首屏不再等首张下载。
+  - 全程 fire-and-forget：上传失败只记日志、不影响刮削结果；官方直连 / 未配反代前缀时不推。端点从反代前缀自动推断（如 `http://192.168.50.79:18080/t/p` → `http://192.168.50.79:18080/__sync`）。
+  - 配套 NAS 反代 `/__sync`：校验 SQLite 魔数与大小（1KB–200MB）后原子落盘，带进程内去重避免并发预热；`prewarm.py` 新增失败 URL 落盘（`failed_paths.txt`）与 `--retry-failed` 模式，可只重试上次失败的图。
+- 上一版（2.4.6）：**Fanart 图片代理前缀（拉通被 TLS 重置的 Fanart 图片）+ 2.4.5 的 Fanart 修复**——
+  - 设置页新增「Fanart 图片反代前缀（可选）」：`assets.fanart.tv` 在国内常被 TLS 重置（TCP 可连、握手即断），填一个**带 `assets.fanart.tv` 的反代前缀**（如 `https://fanart.example.com/assets.fanart.tv` 或公共图片网关 `https://wsrv.nl/?url=assets.fanart.tv`）后，拦截器会把 Fanart 图片请求改写到该前缀，候选图即可正常显示；留空则直连。前缀不含 `assets.fanart.tv` 或非法地址时不改写、保持直连（不弄坏图片）。
+  - 含 2.4.5 全部改动：Fanart URL 规范化（http→https）、剧集缩略图并入背景图候选、候选卡「图片无法加载」占位 + 点击重试、失败域名日志与「刮削网络诊断」Fanart 图片 CDN 项、图片域名连续失败 3 次后 10 分钟退避。
+- 上一版（2.4.5）：Fanart 候选已加入但图片无法展示的修复 + 图片加载诊断——
+  - Fanart 候选 URL 规范化（`http://`→`https://`，消除 Android 明文拦截导致的静默失败；`//` 与缺协议地址补 `https://`，OkHttp 校验非法地址丢弃），自动刮削背景图写回同规则；合并候选时对 http/https 与大小写不同写法去重，避免重复卡。
+  - 剧集 Fanart 缩略图 `showthumbs`/`tvthumb` 并入背景图候选（部分剧集只有缩略图没有 showbackground）。
+  - 候选卡加载失败不再只显示空白占位：卡片显示「图片无法加载」，点击占位卡重新加载（换请求键绕过 Coil 失败缓存），弹窗底部说明「部分候选图片所属图源在当前网络不可达」；失败地址在进程内缓存（上限 256，跨弹窗生效），系列封面弹窗同步。
+  - 图片/素材域名请求打 `图片加载失败 host=… 原因…` 日志（URL 脱敏），设置页「刮削网络诊断」新增 Fanart 图片 CDN（assets.fanart.tv）实测与最近失败域名/原因展示。
+  - 图片域名连续失败 3 次后进入 10 分钟本地退避（期间该域名请求直接失败、不再逐张等超时），退避到期或成功后自动恢复；避免 Fanart 图片 CDN 不可达时每次打开图片弹窗都按「每张候选 15 秒超时」再等一遍。
+- 上一版（2.4.4）：2.4.3 源码审查 11 项缺陷的最小修复——
   - 高：① WebDAV 播放 `open()`/`close()` 竞态修复：`execute()` 期间或登记字段前被并发关闭时立即关闭新建响应/流并抛 IOException，错误体读取放 finally 关闭，杜绝悬挂流和连接泄漏；② 系列分桶键统一 trim 后小写，修复元数据带首尾空格时系列页可见但点进去为空；③ WebDAV 闸门改单调时钟（`System.nanoTime()`）与 `ReentrantLock` 条件等待，`onSuccess()`/`onCancelled()` 立即唤醒等待者（不再睡满冷却），时钟负值/跳变不再误判。
   - 中：④ 扫描索引懒解析 `loadFiles` 回到同一把锁并校验持久化实例，关闭/备份恢复后安全返回 null；⑤ 播放 WAL 重放改 `LinkedHashMap`（O(L+N)）并逐行流式加载；⑥ 健康中心重复键只算一次、空白正则预编译、集键改 64 位打包（消除单季 ≥10,000 集碰撞）；⑦ `library.db`/`scan_index.db` 写入改用事务内复用 `SQLiteStatement`，字节统计改无分配 `utf8ByteLength`；⑧ `JsonStore.readStream` 单次开流完成空白检测与解析、`.bak` 恢复也改流式解码；⑨ `Range` 终点溢出/非法长度退化为开放区间，畸形 `Content-Range` 不再产出负数或溢出长度。
   - 低：⑩ 标签/演员派生索引改 `by lazy` 按需构建并统一 `Locale.ROOT`；⑪ 刮削中途落盘按「距上次落盘的完成数 ≥ batch」判定，跨时间窗后不再等待 batch 整数倍。

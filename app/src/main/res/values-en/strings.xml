@@ -219,6 +219,7 @@
     <string name="settings_key_tmdb_token">TMDB read access token</string>
     <string name="settings_key_fanart">Fanart API Key</string>
     <string name="settings_image_base">Image proxy prefix (optional)</string>
+    <string name="settings_fanart_image_base">Fanart image proxy prefix (optional)</string>
 
     <string name="settings_scrape_ops">Scraping tools</string>
     <string name="settings_prefer_douban">Prefer Douban posters</string>
@@ -788,6 +789,9 @@
     <string name="netdiag_http_418_fmt">HTTP %1$d (418 = anti-bot block)</string>
     <string name="netdiag_fanart">fanart.tv</string>
     <string name="netdiag_fanart_skip">No key configured, source skipped</string>
+    <string name="netdiag_fanart_assets">Fanart image CDN (assets.fanart.tv)</string>
+    <string name="netdiag_failure_reason_fmt">%1$s</string>
+    <string name="netdiag_no_failure">OK (no failures recorded)</string>
     <string name="netdiag_http_401_fmt">HTTP %1$d (401 = invalid key)</string>
     <string name="netdiag_douban">Douban</string>
     <string name="netdiag_douban_ok">Reachable (empty results under rate limiting)</string>
@@ -1022,4 +1026,7 @@
     <string name="artwork_still_unlocked_hint">This episode still follows automatic scraping. Pick an option to apply and lock it.</string>
     <string name="artwork_unlock_still">Unlock still</string>
     <string name="artwork_no_stills">No still options yet. Scrape the show again, then try again.</string>
+    <string name="artwork_image_unavailable">Image unavailable</string>
+    <string name="artwork_image_unavailable_hint">Some candidate images could not be loaded (e.g. a CDN blocked on this network). Placeholders are kept; other candidates still work.</string>
+    <string name="artwork_retry_images">Reload images</string>
 </resources>
