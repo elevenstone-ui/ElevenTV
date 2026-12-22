@@ -4,6 +4,7 @@ import com.eleventv.tv.data.model.PlaybackRecord
 import com.eleventv.tv.data.model.TrackPref
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -193,5 +194,77 @@ class PlayerPolicyTest {
             "拿到真实时长要补写一次",
             PlayerPolicy.shouldPersistProgress("f1", 120_000L, 0L, "f1", 120_000L, 2_400_000L),
         )
+    }
+
+    // ---- 2.4.11：切集时画面比例的提交时序 ----
+
+    private val wide = 2.39f
+    private val hd = 16f / 9f
+
+    @Test
+    fun `首次起播尺寸一到就生效，不必等首帧`() {
+        var s = PlayerPolicy.AspectTransition()
+        assertNull(s.displayed)
+        s = s.onMediaStart()
+        s = s.onVideoSize(hd)
+        // 没有旧帧可保护，直接生效，避免首帧先按全屏拉伸闪一下
+        assertEquals(hd, s.displayed!!, 0f)
+        s = s.onFirstFrameRendered()
+        assertEquals(hd, s.displayed!!, 0f)
+    }
+
+    @Test
+    fun `切集期间保留旧比例，新比例等首帧上屏才生效`() {
+        // 上一部 2.39:1 已显示
+        var s = PlayerPolicy.AspectTransition(displayed = wide)
+        s = s.onMediaStart()
+        assertEquals("换片瞬间旧画面仍按旧比例显示", wide, s.displayed!!, 0f)
+        // 新片（16:9）尺寸已知，但画面上还是旧帧：不能立刻改布局
+        s = s.onVideoSize(hd)
+        assertEquals("新尺寸到达时不能拉伸旧帧", wide, s.displayed!!, 0f)
+        assertEquals(hd, s.pending!!, 0f)
+        // 新片首帧上屏后才切换比例
+        s = s.onFirstFrameRendered()
+        assertEquals(hd, s.displayed!!, 0f)
+        assertNull(s.pending)
+        assertFalse(s.awaitingFirstFrame)
+    }
+
+    @Test
+    fun `切集时未知或非法尺寸不覆盖旧比例`() {
+        var s = PlayerPolicy.AspectTransition(displayed = wide)
+        s = s.onMediaStart()
+        s = s.onVideoSize(null)
+        assertEquals(wide, s.displayed!!, 0f)
+        s = s.onFirstFrameRendered()
+        assertEquals("没有新尺寸时继续用旧比例", wide, s.displayed!!, 0f)
+        assertFalse(s.awaitingFirstFrame)
+    }
+
+    @Test
+    fun `首帧之后才到的尺寸回调直接生效`() {
+        var s = PlayerPolicy.AspectTransition(displayed = wide)
+        s = s.onMediaStart()
+        s = s.onFirstFrameRendered()
+        s = s.onVideoSize(hd)
+        assertEquals(hd, s.displayed!!, 0f)
+    }
+
+    @Test
+    fun `首帧前多次尺寸回调以最后一次为准`() {
+        var s = PlayerPolicy.AspectTransition(displayed = wide)
+        s = s.onMediaStart()
+        s = s.onVideoSize(4f / 3f)
+        s = s.onVideoSize(hd)
+        assertEquals("首帧前不改布局", wide, s.displayed!!, 0f)
+        s = s.onFirstFrameRendered()
+        assertEquals(hd, s.displayed!!, 0f)
+    }
+
+    @Test
+    fun `播放中途尺寸变化直接生效`() {
+        var s = PlayerPolicy.AspectTransition(displayed = wide, awaitingFirstFrame = false)
+        s = s.onVideoSize(hd)
+        assertEquals(hd, s.displayed!!, 0f)
     }
 }

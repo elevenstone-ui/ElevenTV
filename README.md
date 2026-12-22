@@ -2,9 +2,12 @@
 
 ## 当前版本
 
-- **2.4.10-webdav**（versionCode 166）
-- 交付文件：`ElevenTV-2.4.10-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.10.zip`
-- 本版变化：**修复「TMDB / Fanart 图片突然全部不显示」的误拉黑问题**——
+- **2.4.11-webdav**（versionCode 167）
+- 交付文件：`ElevenTV-2.4.11-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.11.zip`
+- 本版变化：**修复切集时上一部片的画面被纵向拉伸**——
+  - 原因：换集 / 重试 / 切解码器进入 `start()` 时会把 `videoAspect` 置空，播放页 `VideoSurface` 的 `aspectRatio` 立刻退回 `fillMaxSize()`，`SurfaceView` 从旧片的 letterbox 尺寸撑满 16:9；而新片要等 `setMediaItem + prepare` 拿到格式后才回调 `onVideoSizeChanged`，这段时间里 SurfaceView 里仍是上一部片的最后一帧，被按全屏 bounds 缩放——宽银幕（2.35 / 2.39:1）片源即表现为纵向拉长约 1.3 倍。
+  - 修复：切集时**不再清空**已显示比例，旧帧继续按原比例显示；新片 `onVideoSizeChanged` 得到的比例先记为待定，等新片首帧真正渲染（`AnalyticsListener.onRenderedFirstFrame`）后才提交给界面，避免「新比例已知但画面上还是旧帧」的二次拉伸。首次起播（无旧帧）时尺寸一到仍直接生效。逻辑抽为纯状态类 `PlayerPolicy.AspectTransition`（`onMediaStart` / `onVideoSize` / `onFirstFrameRendered`），单测新增 6 例覆盖切集保留旧比例、首帧提交、未知尺寸忽略、首帧后到达的尺寸直接生效、多次尺寸以最后一次为准。
+- 上一版（2.4.10）：**修复「TMDB / Fanart 图片突然全部不显示」的误拉黑问题**——
   - **走反代的图片不再触发域名退避**：配置了图片反代前缀 / Fanart 图片反代前缀后，请求被改写到反代地址，原域名（`image.tmdb.org` / `assets.fanart.tv`）的 10 分钟退避判定不再生效——反代返回的单图 502 只记录到诊断，不会把整个源域名在 App 内拉黑（此前 NAS 上游偶发 TLS 重置产生几次 502，就会导致全站图片 10 分钟内全部直接失败，设置页「网络诊断」也随之显示 TMDB 图片 CDN / Fanart 图片 CDN 失败）。
   - **调用方取消不算失败**：Coil 在列表滚动 / 切页时取消图片请求抛出的 `Canceled` / `Socket closed` 不再计入域名连续失败（此前 Fanart 单集剧照滚动取消连续 6 次，直接把 `assets.fanart.tv` 拉黑 10 分钟）。
   - **直连退避参数优化**：阈值 3 → 4 次、退避时长 10 分钟 → 2 分钟，更能容忍瞬时 TLS 重置抖动，且退避后恢复更快。

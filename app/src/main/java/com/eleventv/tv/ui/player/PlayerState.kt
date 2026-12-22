@@ -34,6 +34,7 @@ import com.eleventv.tv.data.player.HttpIoStats
 import com.eleventv.tv.data.player.NfsIoStats
 import com.eleventv.tv.data.player.SmbIoStats
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -220,11 +221,21 @@ class PlayerState(
     /**
      * 当前视频的显示宽高比（含像素宽高比校正）。
      *
-     * null 表示还不知道尺寸——此时界面铺满全屏（老电视盒子经常拿不到
-     * 尺寸就硬拉，宁可信一次）。拿到后界面用它做 letterbox，不再拉伸变形。
+     * null 表示还没有任何已知尺寸（首次起播，画面还是黑的）——此时界面铺满全屏；
+     * 拿到尺寸后界面用它做 letterbox，不再拉伸变形。
+     *
+     * 2.4.11：切集/重试/切解码器时**不再清空**这个值。旧片最后一帧还留在
+     * SurfaceView 里，清空会把旧帧从 letterbox 拉成全屏（宽银幕片源纵向拉长约 1.3 倍）；
+     * 新片比例先存进 [aspectTransition] 的 pending，等新片首帧真正上屏才提交。
      */
     var videoAspect by mutableStateOf<Float?>(null)
         private set
+
+    /**
+     * 画面比例的切换状态（2.4.11，纯逻辑在 [PlayerPolicy.AspectTransition]）。
+     * 声明在 `player` 之前：`player` 初始化时会 buildPlayer 注册监听器。
+     */
+    private var aspectTransition = PlayerPolicy.AspectTransition()
 
     // ---- 状态面板（OsdMode.Info）----
     //
@@ -1321,7 +1332,19 @@ class PlayerState(
             .setSeekBackIncrementMs(SEEK_STEP)
             .setSeekForwardIncrementMs(SEEK_STEP)
             .build()
-            .also { it.addListener(this) }
+            .also { p ->
+                p.addListener(this)
+                // 2.4.11：新片首帧真正渲染后才提交待定比例，避免切集期间旧帧被新比例拉伸
+                p.addAnalyticsListener(object : AnalyticsListener {
+                    override fun onRenderedFirstFrame(
+                        eventTime: AnalyticsListener.EventTime,
+                        videoDecoderCounters: Any,
+                        elapsedRealtimeMs: Long,
+                    ) {
+                        applyAspectTransition(aspectTransition.onFirstFrameRendered())
+                    }
+                })
+            }
     }
 
     /**
@@ -1461,8 +1484,10 @@ class PlayerState(
         videoIsWideGamut = false
         cues = emptyList()
         bitmapCues = emptyList()
-        // 旧片的宽高比不能留给新片用，否则缓冲期间会按上一部画错
-        videoAspect = null
+        // 2.4.11：切集不清空 videoAspect——旧片最后一帧还在 SurfaceView 里，
+        // 清空会立刻从 letterbox 撑成全屏把旧帧拉长；只登记「等新片首帧」，
+        // 新片比例由 onVideoSizeChanged 存 pending，首帧渲染后再提交
+        aspectTransition = aspectTransition.onMediaStart()
         // 状态面板字段同步复位：上一片的分辨率/码率/DV 标签不能带到新片上显示
         statusResolution = null
         statusVideoCodec = null
@@ -1911,14 +1936,20 @@ class PlayerState(
         // 只挡 width/height 不够：部分老平台的 MediaCodec 会报 pixelWidthHeightRatio = 0
         // 或 NaN。算出来的 aspect 就是 0 / NaN，界面 `Modifier.aspectRatio(0f)` 会抛
         // IllegalArgumentException（aspectRatio must be positive），整页直接崩。
-        // 异常值一律当作「未知」，界面按铺满处理——宁可拉伸一次，也不要闪退。
+        // 异常值一律当作「未知」忽略（2.4.11 起不再清空已显示比例，保持原画面比例）。
         val ratio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
-        videoAspect = ratio.takeIf { it.isFinite() && it in ASPECT_SANE_RANGE } ?: run {
+        val valid = ratio.takeIf { it.isFinite() && it in ASPECT_SANE_RANGE } ?: run {
             if (videoSize.width > 0 || videoSize.height > 0) {
-                Log.w(TAG, "异常的宽高比 $ratio（${videoSize.width}x${videoSize.height}），按铺满处理")
+                Log.w(TAG, "异常的宽高比 $ratio（${videoSize.width}x${videoSize.height}），忽略")
             }
             null
         }
+        applyAspectTransition(aspectTransition.onVideoSize(valid))
+    }
+
+    private fun applyAspectTransition(next: PlayerPolicy.AspectTransition) {
+        aspectTransition = next
+        videoAspect = next.displayed
     }
 
     override fun onCues(cueGroup: CueGroup) {

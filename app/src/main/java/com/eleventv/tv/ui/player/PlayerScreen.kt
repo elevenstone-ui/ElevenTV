@@ -294,7 +294,9 @@ private fun VideoSurface(state: PlayerState) {
                 view.tag = null
             },
             // 状态机已经把脏比例过滤成 null；这里再挡一次，因为 aspectRatio(0f) 是
-            // 直接抛异常的写法，崩一次就是整页闪退，不值得赌上游
+            // 直接抛异常的写法，崩一次就是整页闪退，不值得赌上游。
+            // 切集时 PlayerState 会保留上一部片的比例直到新片首帧上屏，
+            // 所以这里不会在旧帧仍可见时短暂退回 fillMaxSize 造成纵向拉伸。
             modifier = aspect?.takeIf { it.isFinite() && it > 0.01f }?.let { Modifier.aspectRatio(it) }
                 ?: Modifier.fillMaxSize(),
         )

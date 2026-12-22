@@ -102,4 +102,54 @@ object PlayerPolicy {
         durationMs: Long,
     ): Boolean =
         lastFileId != fileId || lastPositionMs != positionMs || lastDurationMs != durationMs
+
+    /**
+     * 视频画面比例在「起播 / 切集 / 尺寸回调 / 首帧渲染」之间的切换状态（2.4.11）。
+     *
+     * ## 为什么需要它
+     *
+     * 切集瞬间上一部片的最后一帧还留在 SurfaceView 的缓冲里。旧实现一进 `start()`
+     * 就把 `videoAspect` 置 null，界面 modifier 从 `aspectRatio(旧比例)` 变成
+     * `fillMaxSize()`——SurfaceView 立刻从 letterbox 撑满 16:9 屏幕，而里面还是旧帧，
+     * 于是宽银幕片源被纵向拉长约 1.3 倍，一直持续到新片 `onVideoSizeChanged` 回来。
+     *
+     * 正确的时序是：
+     * - [onMediaStart]（换集/重试/切解码器）：**保留** [displayed]，旧帧继续按原比例显示；
+     * - [onVideoSize]（新片尺寸已知）：此时画面上仍是旧帧，新比例先存进 [pending]；
+     * - [onFirstFrameRendered]（新片首帧真正上屏）：才把 [pending] 提交给 [displayed]。
+     *
+     * 首次起播时 `displayed == null`（没有任何旧画面可看），尺寸一到就直接生效，
+     * 不必等首帧，避免首帧先以全屏拉伸的样子闪一下。
+     *
+     * 纯数据类，由 `PlayerPolicyTest` 在 JVM 上钉住时序。
+     */
+    data class AspectTransition(
+        /** 当前界面应使用的显示比例；null = 还没有任何已知尺寸（首次起播黑屏阶段） */
+        val displayed: Float? = null,
+        /** 新片回报的比例，等首帧上屏后才提交；null = 尚未收到有效尺寸 */
+        val pending: Float? = null,
+        /** 已开始换片、但新片首帧还没渲染 */
+        val awaitingFirstFrame: Boolean = false,
+    ) {
+        /** 新片开始：保留旧画面比例，清掉上一轮遗留的 pending */
+        fun onMediaStart(): AspectTransition = copy(pending = null, awaitingFirstFrame = true)
+
+        /**
+         * 收到一次尺寸回调。[ratio] 为 null 表示未知/非法尺寸（如 prepare 时的 0×0、
+         * 老平台 pixelWidthHeightRatio = 0），忽略即可，不能把已显示比例清掉。
+         */
+        fun onVideoSize(ratio: Float?): AspectTransition = when {
+            ratio == null -> this
+            // 没有旧帧可保护（首次起播）：直接生效，否则首帧会先被全屏拉一下
+            displayed == null -> copy(displayed = ratio, pending = null, awaitingFirstFrame = false)
+            // 新片尺寸已知但画面上仍是旧帧：先存着，等首帧上屏再切换
+            awaitingFirstFrame -> copy(pending = ratio)
+            else -> copy(displayed = ratio)
+        }
+
+        /** 首帧已真正渲染：把待定比例提交给界面 */
+        fun onFirstFrameRendered(): AspectTransition =
+            if (!awaitingFirstFrame) this
+            else copy(displayed = pending ?: displayed, pending = null, awaitingFirstFrame = false)
+    }
 }
