@@ -267,4 +267,57 @@ class PlayerPolicyTest {
         s = s.onVideoSize(hd)
         assertEquals(hd, s.displayed!!, 0f)
     }
+
+    // ---- 2.4.13：切集事件归属过滤与首帧兜底 ----
+
+    @Test
+    fun `只有当前期望媒体的回调才算数`() {
+        // 切集后、setMediaItem 之前 currentMediaItem 仍是旧片 id：旧事件必须丢弃
+        assertTrue(PlayerPolicy.isEventForMedia("f2", "f2"))
+        assertFalse("旧片迟到的尺寸/首帧事件", PlayerPolicy.isEventForMedia("f2", "f1"))
+        assertFalse("尚未设置媒体项", PlayerPolicy.isEventForMedia("f2", null))
+        assertFalse("空 mediaId 不做匹配", PlayerPolicy.isEventForMedia("", ""))
+        assertFalse(PlayerPolicy.isEventForMedia("", "f1"))
+    }
+
+    @Test
+    fun `首帧迟迟不来时兜底提交待定比例`() {
+        var s = PlayerPolicy.AspectTransition(displayed = wide)
+        s = s.onMediaStart()
+        s = s.onVideoSize(hd)
+        assertEquals("兜底前仍显示旧比例", wide, s.displayed!!, 0f)
+        s = s.forceCommit()
+        assertEquals("兜底后提交待定比例", hd, s.displayed!!, 0f)
+        assertNull(s.pending)
+        assertFalse(s.awaitingFirstFrame)
+        // 兜底后再收到首帧回调是空操作，不会回退比例
+        s = s.onFirstFrameRendered()
+        assertEquals(hd, s.displayed!!, 0f)
+    }
+
+    @Test
+    fun `没有新尺寸时兜底保持旧比例并结束等待`() {
+        var s = PlayerPolicy.AspectTransition(displayed = wide)
+        s = s.onMediaStart()
+        s = s.forceCommit()
+        assertEquals(wide, s.displayed!!, 0f)
+        assertFalse("结束后新尺寸可直接生效", s.awaitingFirstFrame)
+        s = s.onVideoSize(hd)
+        assertEquals(hd, s.displayed!!, 0f)
+    }
+
+    @Test
+    fun `首次起播无旧比例时兜底不产生脏比例`() {
+        var s = PlayerPolicy.AspectTransition()
+        s = s.onMediaStart()
+        s = s.forceCommit()
+        assertNull(s.displayed)
+        assertFalse(s.awaitingFirstFrame)
+    }
+
+    @Test
+    fun `已提交状态下兜底为空操作`() {
+        val s = PlayerPolicy.AspectTransition(displayed = wide, awaitingFirstFrame = false)
+        assertEquals(s, s.forceCommit())
+    }
 }

@@ -25,6 +25,18 @@ export PATH="$JAVA_HOME/bin:$PATH"
 
 die() { echo "❌ $1"; exit 1; }
 
+# 2.4.13（审查 P0-1 后续）：APK 必须与提交的源码同源。工作区有未提交改动时
+# 直接出包，事后打 tag 指向的源码就可能和包里代码不一致。先提交再出包；
+# 仅本地临时验证时才用 ALLOW_DIRTY=1 跳过。
+if [ -n "$(git status --porcelain 2>/dev/null)" ] && [ "${ALLOW_DIRTY:-0}" != "1" ]; then
+    echo "❌ 工作区有未提交改动，APK 会与源码不同源："
+    git status --short | sed 's/^/      /'
+    die "请先提交改动后再出包（仅临时验证可用 ALLOW_DIRTY=1 跳过）"
+fi
+if [ "${ALLOW_DIRTY:-0}" = "1" ] && [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+    echo "⚠️  ALLOW_DIRTY=1：工作区有未提交改动，本次交付包不保证与 tag 同源"
+fi
+
 # 版本号从 build.gradle.kts 读，避免脚本里再写一份导致两处漂移
 VC=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -1 | grep -oE '[0-9]+')
 VN=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -1 | grep -oE '"[^"]+"' | tr -d '"')

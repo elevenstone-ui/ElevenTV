@@ -51,6 +51,12 @@ class LivePlayerState(
     /** 错误页当前高亮按钮：0=重试 1=退出 */
     var errorSelected by mutableIntStateOf(0)
         private set
+    /**
+     * 2.4.13：直播流画面比例。旧实现固定铺满，4:3 老频道会被横向拉宽；
+     * 这里跟随 onVideoSizeChanged，异常/未知尺寸保持 null（退回铺满）。
+     */
+    var videoAspect by mutableStateOf<Float?>(null)
+        private set
     /** 顶栏台名 */
     val title: String get() = channelName
 
@@ -210,6 +216,15 @@ class LivePlayerState(
         isPlaying = playing
     }
 
+    override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+        val ratio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+        val valid = ratio.takeIf {
+            videoSize.width > 0 && videoSize.height > 0 &&
+                it.isFinite() && it in ASPECT_SANE_RANGE
+        }
+        if (valid != null) videoAspect = valid
+    }
+
     override fun onPlayerError(e: PlaybackException) {
         // 直播链接随时会挂：给明确错误态，而不是黑屏卡死。
         // 按错误码整型比对：原先比对的是不存在的常量字符串
@@ -235,6 +250,8 @@ class LivePlayerState(
                 "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
         private const val HTTP_CONNECT_TIMEOUT_MS = 15_000
         private const val HTTP_READ_TIMEOUT_MS = 30_000
+        /** 可信的显示宽高比区间，与点播 PlayerState.ASPECT_SANE_RANGE 保持一致 */
+        private val ASPECT_SANE_RANGE = 0.2f..6f
 
         /**
          * 从 PlaybackException 的 cause 链里取 HTTP 响应状态码（403/404/500 等）；

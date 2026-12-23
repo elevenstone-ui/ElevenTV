@@ -132,6 +132,40 @@ class HttpTest {
     }
 
     @Test
+    fun `HTTP 状态码与连接异常分级计入退避`() {
+        // 2.4.13：4xx/5xx 都是单次请求问题（图被删 / 防盗链 / 反代偶发 502），
+        // 只记诊断，不把整个域名拉黑 2 分钟
+        for (code in listOf(400, 401, 403, 404, 418, 429, 500, 502, 503, 504)) {
+            assertFalse("HTTP $code 不应触发域名退避", Http.shouldBackoffOnHttpStatus(code))
+        }
+        // 调用方取消（Coil 滚动/切页）不算失败
+        assertFalse(
+            Http.shouldBackoffOnException(java.io.IOException("Canceled"), proxied = true),
+        )
+        assertFalse(
+            Http.shouldBackoffOnException(java.net.SocketException("Socket closed"), proxied = false),
+        )
+        // 反代模式：连接级 IOException 才说明反代不可达，计入退避
+        assertTrue(
+            Http.shouldBackoffOnException(java.net.UnknownHostException("nas.example.com"), proxied = true),
+        )
+        assertTrue(
+            Http.shouldBackoffOnException(java.net.ConnectException("Connection refused"), proxied = true),
+        )
+        assertTrue(
+            Http.shouldBackoffOnException(java.net.SocketTimeoutException("timeout"), proxied = true),
+        )
+        // 反代模式：非 IO 异常只记诊断，不触发整站退避
+        assertFalse(
+            Http.shouldBackoffOnException(IllegalStateException("unexpected"), proxied = true),
+        )
+        // 直连源域名沿用原行为：非取消除外都计数
+        assertTrue(
+            Http.shouldBackoffOnException(IllegalStateException("unexpected"), proxied = false),
+        )
+    }
+
+    @Test
     fun `Fanart 图片反代改写按前缀拼地址并拒绝无效前缀`() {
         // 前缀里带原域名 → 前缀 + 路径
         assertEquals(

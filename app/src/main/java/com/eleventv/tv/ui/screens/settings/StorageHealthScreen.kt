@@ -49,13 +49,13 @@ fun StorageHealthScreen(
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(setOf<String>()) }
 
-    val runChecks: suspend (List<SmbServer>, Boolean) -> Unit = { targets, withSpeed ->
+    val runChecks: suspend (List<SmbServer>, Boolean) -> Unit = { targets, countHealth ->
         for (srv in targets) {
             if (!srv.enabled || srv.id in checking) continue
             checking = checking + srv.id
             try {
-                val result = onTest(srv, withSpeed)
-                if (result.isSuccess && withSpeed) onMeasureThroughput(srv)
+                val result = onTest(srv, countHealth)
+                if (result.isSuccess && countHealth) onMeasureThroughput(srv)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

@@ -377,6 +377,31 @@ class PlayerState(
     private var player: ExoPlayer = buildPlayer(boundServer)
     private val handler = Handler(Looper.getMainLooper())
 
+    /**
+     * 2.4.13：当前期望播放的媒体 id（`MediaItem.mediaId = MediaFile.id`）。
+     *
+     * `start()` 先登记目标文件，但真正的 `setMediaItem` 要等外挂字幕列目录（最长 1.2s）；
+     * 这段窗口里旧片仍在解码/缓冲，迟到的 `onVideoSizeChanged` / `onRenderedFirstFrame`
+     * 会写进已切到新片的 [aspectTransition]。事件到达时用 [isEventForCurrentMedia]
+     * 过滤：`setMediaItem(C)` 之前 `player.currentMediaItem` 仍是 B，旧事件天然被丢弃。
+     */
+    private var expectedMediaId: String = ""
+
+    private fun isEventForCurrentMedia(): Boolean =
+        PlayerPolicy.isEventForMedia(expectedMediaId, player.currentMediaItem?.mediaId)
+
+    /**
+     * 2.4.13：首帧兜底提交。纯音频、首帧前 EOS 或异常路径可能不回调
+     * `onRenderedFirstFrame`；STATE_READY 后延时仍无首帧就强制提交待定比例。
+     * 首帧正常到达 / 换集 / 退出时取消。
+     */
+    private val aspectFallback = object : Runnable {
+        override fun run() {
+            if (released || !isEventForCurrentMedia()) return
+            applyAspectTransition(aspectTransition.forceCommit())
+        }
+    }
+
     /** 只给 SurfaceView 绑定画面用；其余控制一律走本类方法，避免 UI 直接改播放器状态 */
     internal val surfacePlayer: ExoPlayer get() = player
 
@@ -1343,6 +1368,9 @@ class PlayerState(
                         videoDecoderCounters: Any,
                         elapsedRealtimeMs: Long,
                     ) {
+                        // 2.4.13：旧片迟到的首帧事件不能提交新片的待定比例
+                        if (!isEventForCurrentMedia()) return
+                        handler.removeCallbacks(aspectFallback)
                         applyAspectTransition(aspectTransition.onFirstFrameRendered())
                     }
                 })
@@ -1445,6 +1473,11 @@ class PlayerState(
                 ),
             )
             handler.removeCallbacks(ticker)
+            handler.removeCallbacks(aspectFallback)
+            expectedMediaId = ""
+            // 2.4.13：没有可播内容，比例状态一并回到初始态，避免错误页背后留着上一部的比例
+            aspectTransition = PlayerPolicy.AspectTransition()
+            videoAspect = null
             runCatching {
                 if (player.isPlaying || player.playbackState == Player.STATE_BUFFERING) player.stop()
             }
@@ -1461,6 +1494,8 @@ class PlayerState(
         }
         // 每次换片 / 重试 / 切解码器都作废旧代际，让排队中的自动重试自动失效
         playGeneration++
+        expectedMediaId = target.id
+        handler.removeCallbacks(aspectFallback)
         ended = false
         error = null
         errorIsDecode = false
@@ -1487,9 +1522,9 @@ class PlayerState(
         cues = emptyList()
         bitmapCues = emptyList()
         // 2.4.11：切集不清空 videoAspect——旧片最后一帧还在 SurfaceView 里，
-        // 清空会立刻从 letterbox 撑成全屏把旧帧拉长；只登记「等新片首帧」，
-        // 新片比例由 onVideoSizeChanged 存 pending，首帧渲染后再提交
-        aspectTransition = aspectTransition.onMediaStart()
+        // 清空会立刻从 letterbox 撑成全屏把旧帧拉长。
+        // 2.4.13：onMediaStart 移到真正 setMediaItem 前（见下方协程）：字幕列目录的
+        // 1.2s 窗口内播放器仍指向旧片，提前进入「等新片首帧」会把旧片迟到事件算到新片头上。
         // 状态面板字段同步复位：上一片的分辨率/码率/DV 标签不能带到新片上显示
         statusResolution = null
         statusVideoCodec = null
@@ -1536,6 +1571,9 @@ class PlayerState(
                 // 用户快速换集 / 重试 / 退出时，旧一代的回调必须丢弃，
                 // 否则会把上一集的 MediaItem 设置到当前播放器上
                 if (released || generation != playGeneration) return@post
+                // 2.4.13：真正换片的一刻才登记「等新片首帧」——此时旧片事件会被
+                // mediaId 过滤丢弃，新片尺寸入 pending，首帧上屏后再提交
+                aspectTransition = aspectTransition.onMediaStart()
                 player.setMediaItem(buildMediaItem(srv, target, uri, siblings))
                 player.prepare()
                 if (startMs > 0L) player.seekTo(startMs)
@@ -1598,7 +1636,13 @@ class PlayerState(
             siblings,
             externalLabel = { context.getString(R.string.subtitle_external_fmt, it) },
         )
-        if (matched.isEmpty()) return MediaItem.fromUri(videoUri)
+        // 2.4.13：mediaId 用作事件归属标识，见 isEventForCurrentMedia
+        if (matched.isEmpty()) {
+            return MediaItem.Builder()
+                .setUri(videoUri)
+                .setMediaId(target.id)
+                .build()
+        }
 
         val dir = target.path.substringBeforeLast('/', "")
         val configs = matched.map { sub ->
@@ -1625,6 +1669,7 @@ class PlayerState(
         Log.i(TAG, "挂载 ${configs.size} 条外挂字幕：${matched.map { it.fileName }}")
         return MediaItem.Builder()
             .setUri(videoUri)
+            .setMediaId(target.id)
             .setSubtitleConfigurations(configs)
             .build()
     }
@@ -1915,6 +1960,10 @@ class PlayerState(
 
     override fun onPlaybackStateChanged(playbackState: Int) {
         if (playbackState == Player.STATE_READY) {
+            // 2.4.13：纯音频 / 首帧前 EOS / 异常路径可能不回调 onRenderedFirstFrame，
+            // READY 后延时仍没等到首帧就强制提交待定比例（首帧正常到达会取消本任务）
+            handler.removeCallbacks(aspectFallback)
+            handler.postDelayed(aspectFallback, ASPECT_FIRST_FRAME_FALLBACK_MS)
             ended = false
             durationMs = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
             // 真正播起来了：把自动重试 / 自动切解码的次数还回去，下次断流还能再救
@@ -1954,6 +2003,8 @@ class PlayerState(
     }
 
     override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+        // 2.4.13：外挂字幕列目录窗口内旧片还在解码，迟到的尺寸事件属于旧 mediaId，丢弃
+        if (!isEventForCurrentMedia()) return
         // 只挡 width/height 不够：部分老平台的 MediaCodec 会报 pixelWidthHeightRatio = 0
         // 或 NaN。算出来的 aspect 就是 0 / NaN，界面 `Modifier.aspectRatio(0f)` 会抛
         // IllegalArgumentException（aspectRatio must be positive），整页直接崩。
@@ -2070,6 +2121,9 @@ class PlayerState(
         }
 
         // 3) 终局错误或预算耗尽：记录失败报告并展示错误页。
+        // 2.4.13：错误页背后不再等首帧，结束等待并提交已有待定比例（没有就保留旧比例）
+        handler.removeCallbacks(aspectFallback)
+        applyAspectTransition(aspectTransition.forceCommit())
         repo.reportPlaybackFailure(
             baseReport.copy(
                 attempt = when (kind) {
@@ -2145,6 +2199,12 @@ class PlayerState(
 
         /** 可信的显示宽高比区间：超出这个范围一定是解码器给的脏数据 */
         val ASPECT_SANE_RANGE = 0.2f..6f
+
+        /**
+         * 2.4.13：STATE_READY 后等首帧的最长时间。正常首帧回调在 READY 前后几毫秒内到达；
+         * 500ms 仍没来（纯音频、首帧前 EOS 等）就强制提交待定比例，避免永久卡在等待态。
+         */
+        const val ASPECT_FIRST_FRAME_FALLBACK_MS = 500L
 
         /** 缓冲多久仍一个字节都没读到就判定取流失败 */
         const val STALL_TIMEOUT_MS = 12_000L

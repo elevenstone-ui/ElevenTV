@@ -159,6 +159,40 @@ object Http {
             msg.contains("canceled", ignoreCase = true)
     }
 
+    /**
+     * 2.4.13：HTTP 状态码是否计入「整站不可达」退避。
+     *
+     * 4xx 是单张图的问题（图被删、防盗链 403/418、路径错 404），5xx 是上游或反代
+     * 的瞬时抖动（502/503/504）——都只进诊断记录，不把整个域名拉黑。旧逻辑把
+     * 反代偶发 502 计入退避，4 次后整个反代 host 被跳过 2 分钟，所有图片一起挂掉。
+     * 只有连接级异常（DNS 失败/连接被拒/超时/TLS 重置）才说明整站不可达。
+     */
+    @Suppress("UNUSED_PARAMETER")
+    internal fun shouldBackoffOnHttpStatus(code: Int): Boolean = false
+
+    /**
+     * 2.4.13：请求异常是否计入域名退避。
+     *
+     * 调用方取消不算；反代模式下只有连接级异常（IOException 链）才说明反代不可达，
+     * 其他异常只记诊断。直连源域名沿用原行为（非取消除外都计数）。
+     */
+    internal fun shouldBackoffOnException(e: Exception, proxied: Boolean): Boolean {
+        if (isImageLoadCancellation(e)) return false
+        return !proxied || isConnectionLevelFailure(e)
+    }
+
+    /** 异常链上是否包含连接级 IOException（UnknownHost / Connect / SocketTimeout / SSL / Socket 等）。 */
+    internal fun isConnectionLevelFailure(e: Exception): Boolean {
+        var t: Throwable? = e
+        var depth = 0
+        while (t != null && depth < 8) {
+            if (t is java.io.IOException) return true
+            t = t.cause
+            depth++
+        }
+        return false
+    }
+
     /** 该 host 是否处于「整站不可达」退避期（期间请求直接失败，不再发网络请求）。 */
     fun isImageHostDown(host: String): Boolean {
         if (!imageHostBackoffEnabled) return false
@@ -431,8 +465,9 @@ object Http {
                             if (proxied) noteImageHostSuccess(actualHost)
                             lastImageSuccessAt = System.currentTimeMillis()
                         } else {
+                            // 2.4.13：4xx/5xx 只记诊断，不触发整站退避（见 shouldBackoffOnHttpStatus）
                             recordImageHostFailure(sourceHost, "HTTP ${resp.code}")
-                            noteImageHostFailure(backoffHost)
+                            if (shouldBackoffOnHttpStatus(resp.code)) noteImageHostFailure(backoffHost)
                             val via = if (proxied) " via=$actualHost" else ""
                             logW("图片加载失败 host=$sourceHost$via HTTP ${resp.code} (${costMs}ms) ${url.redact()}")
                         }
@@ -442,7 +477,8 @@ object Http {
                     if (tracked && !isImageLoadCancellation(e)) {
                         val costMs = (System.nanoTime() - startedNs) / 1_000_000L
                         recordImageHostFailure(sourceHost, e.javaClass.simpleName + ": " + (e.message ?: ""))
-                        noteImageHostFailure(backoffHost)
+                        // 2.4.13：反代模式只有连接级异常计入退避，其他异常只记诊断
+                        if (shouldBackoffOnException(e, proxied)) noteImageHostFailure(backoffHost)
                         val via = if (proxied) " via=$actualHost" else ""
                         logW("图片加载失败 host=$sourceHost$via ${e.javaClass.simpleName}: ${e.message?.take(120)} (${costMs}ms) ${url.redact()}")
                     }

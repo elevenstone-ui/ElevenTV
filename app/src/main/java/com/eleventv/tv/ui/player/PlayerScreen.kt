@@ -285,9 +285,14 @@ private fun VideoSurface(state: PlayerState) {
                 }
             },
             update = { view ->
-                // 读一次 playerToken：切换解码方式会重建播放器实例，靠它触发重新绑定
-                view.tag = state.playerToken
-                state.surfacePlayer.setVideoSurfaceView(view)
+                // 读一次 playerToken：切换解码方式会重建播放器实例，靠它触发重新绑定。
+                // 2.4.13：只有播放器实例真的换了才重新 setVideoSurfaceView——之前每次重组
+                // 都无条件重绑，会把已绑定好的解码器画面输出反复解绑/重绑。
+                val token = state.playerToken
+                if (view.tag != token) {
+                    view.tag = token
+                    state.surfacePlayer.setVideoSurfaceView(view)
+                }
             },
             onRelease = { view ->
                 runCatching { state.surfacePlayer.clearVideoSurface() }

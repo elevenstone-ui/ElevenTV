@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -152,14 +153,15 @@ private const val TOP_BAR_FADE_MS = 400
 /**
  * 直播画面用的 SurfaceView。
  *
- * 直播流几乎都是 16:9，不做 letterbox（点播那套按宽高比居中是为 4:3 老片准备的），
- * 直接铺满。与 [com.eleventv.tv.ui.player.PlayerScreen.VideoSurface] 同款 AndroidView，
+ * 2.4.13：按已知宽高比居中显示（letterbox），4:3 老频道不再被横向拉宽；
+ * 尺寸未知时铺满。与 [com.eleventv.tv.ui.player.PlayerScreen.VideoSurface] 同款 AndroidView，
  * 区别是直播播放器实例不重建，无需 `playerToken` 触发重绑。
  */
 @UnstableApi
 @Composable
 private fun LiveVideoSurface(state: LivePlayerState) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val aspect = state.videoAspect
         AndroidView(
             factory = { context ->
                 SurfaceView(context).apply {
@@ -177,7 +179,8 @@ private fun LiveVideoSurface(state: LivePlayerState) {
                 runCatching { state.surfacePlayer.clearVideoSurface() }
                 view.tag = null
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = aspect?.takeIf { it.isFinite() && it > 0.01f }?.let { Modifier.aspectRatio(it) }
+                ?: Modifier.fillMaxSize(),
         )
     }
 }

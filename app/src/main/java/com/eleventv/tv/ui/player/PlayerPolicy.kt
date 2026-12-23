@@ -104,6 +104,18 @@ object PlayerPolicy {
         lastFileId != fileId || lastPositionMs != positionMs || lastDurationMs != durationMs
 
     /**
+     * 2.4.13：播放器回调的事件归属过滤。
+     *
+     * `onVideoSizeChanged` / `onRenderedFirstFrame` 只应作用于「当前期望播放的媒体」。
+     * 换集时 `start()` 先登记新片，但真正的 `setMediaItem` 要等外挂字幕列目录完成
+     * （最长 1.2s）；这段窗口里旧片仍在播放/缓冲，迟到的旧片尺寸或首帧事件会写进
+     * 已切换成新片的 [AspectTransition]，导致快速连续切集时再次出现比例拉伸。
+     * 给 MediaItem 设 `mediaId = MediaFile.id`，事件到达时先比对媒体身份即可丢弃旧事件。
+     */
+    fun isEventForMedia(expectedMediaId: String, currentMediaId: String?): Boolean =
+        expectedMediaId.isNotEmpty() && currentMediaId == expectedMediaId
+
+    /**
      * 视频画面比例在「起播 / 切集 / 尺寸回调 / 首帧渲染」之间的切换状态（2.4.11）。
      *
      * ## 为什么需要它
@@ -149,6 +161,19 @@ object PlayerPolicy {
 
         /** 首帧已真正渲染：把待定比例提交给界面 */
         fun onFirstFrameRendered(): AspectTransition =
+            if (!awaitingFirstFrame) this
+            else copy(displayed = pending ?: displayed, pending = null, awaitingFirstFrame = false)
+
+        /**
+         * 兜底提交（2.4.13）：首帧事件迟迟不来时结束等待，把待定比例（没有就保留旧比例）
+         * 提交给界面。
+         *
+         * 纯音频 / 首帧前 EOS / 某些隧道或异常路径只走 READY 或 error 而不回调
+         * `onRenderedFirstFrame`；不兜底的话 [awaitingFirstFrame] 会永远为 true，
+         * 之后合法尺寸只进 pending 永不生效，新片一直按上一部的比例显示。
+         * 由 `PlayerState` 在 `STATE_READY` 后延时调用（首帧正常到达会取消该兜底）。
+         */
+        fun forceCommit(): AspectTransition =
             if (!awaitingFirstFrame) this
             else copy(displayed = pending ?: displayed, pending = null, awaitingFirstFrame = false)
     }
