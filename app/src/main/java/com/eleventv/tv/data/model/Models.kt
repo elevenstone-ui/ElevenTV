@@ -749,6 +749,7 @@ data class PlaybackRecord(
  * 标签（language / label / "off"）是匹配键：同片重新扫描后轨道还在，但
  * `MediaTrackGroup` 是新对象，不能用组引用跨会话匹配，只能靠人可读的标签。
  * `subtitleOff = true` 表示用户主动关了字幕（区别于「没记住过」）。
+ * 2.4.14：`subtitleDelayMs` 记住该文件的字幕时间轴偏移（正数 = 字幕延后出现）。
  */
 @Serializable
 data class TrackPref(
@@ -756,6 +757,7 @@ data class TrackPref(
     val audioLabel: String? = null,
     val subtitleLabel: String? = null,
     val subtitleOff: Boolean = false,
+    val subtitleDelayMs: Int = 0,
     val updatedAt: Long = System.currentTimeMillis(),
 )
 

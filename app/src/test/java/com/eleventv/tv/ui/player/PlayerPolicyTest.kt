@@ -149,6 +149,22 @@ class PlayerPolicyTest {
         assertEquals(false, r.subtitleOff)
     }
 
+    @Test
+    fun `字幕偏移单独保存且切轨时不丢`() {
+        val r = PlayerPolicy.mergeTrackPref(pref(sub = "简体中文"), "f1", null, null, false, subtitleDelayMs = 500)
+        assertEquals("国语", r.audioLabel)
+        assertEquals("简体中文", r.subtitleLabel)
+        assertEquals(500, r.subtitleDelayMs)
+        // 之后切音轨 / 关字幕不带偏移参数，沿用已记住的偏移
+        val r2 = PlayerPolicy.mergeTrackPref(r, "f1", "国语 DTS", null, false)
+        assertEquals(500, r2.subtitleDelayMs)
+        val r3 = PlayerPolicy.mergeTrackPref(r, "f1", null, null, true)
+        assertEquals(500, r3.subtitleDelayMs)
+        // 显式重置偏移为 0
+        val r4 = PlayerPolicy.mergeTrackPref(r, "f1", null, null, false, subtitleDelayMs = 0)
+        assertEquals(0, r4.subtitleDelayMs)
+    }
+
     // ---------------- shouldPersistProgress ----------------
 
     @Test

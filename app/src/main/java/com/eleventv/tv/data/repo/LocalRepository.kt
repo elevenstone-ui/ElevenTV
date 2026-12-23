@@ -2046,7 +2046,13 @@ class LocalRepository(
     override fun trackPrefOf(fileId: String): TrackPref? =
         _trackPrefs.value.lastOrNull { it.fileId == fileId }
 
-    override fun saveTrackPref(fileId: String, audioLabel: String?, subtitleLabel: String?, subtitleOff: Boolean) {
+    override fun saveTrackPref(
+        fileId: String,
+        audioLabel: String?,
+        subtitleLabel: String?,
+        subtitleOff: Boolean,
+        subtitleDelayMs: Int,
+    ) {
         // 同一文件只留一条：新的选择直接覆盖旧的。
         // 同样走 update{}：音轨/字幕选择会在切轨时连发几次，读-改-写会互相覆盖。
         val pref = TrackPref(
@@ -2054,6 +2060,7 @@ class LocalRepository(
             audioLabel = audioLabel,
             subtitleLabel = subtitleLabel,
             subtitleOff = subtitleOff,
+            subtitleDelayMs = subtitleDelayMs,
             updatedAt = System.currentTimeMillis(),
         )
         _trackPrefs.update { current -> current.filterNot { it.fileId == fileId } + pref }

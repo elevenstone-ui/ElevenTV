@@ -685,6 +685,10 @@
     <string name="player_subtitle_off_toast">Subtitles: off</string>
     <string name="player_no_subtitle">No embedded subtitles</string>
     <string name="player_no_subtitle_desc">This file has no subtitle track; external subtitles are not supported yet</string>
+    <string name="player_subtitle_delay_minus">Subtitles earlier 0.5s</string>
+    <string name="player_subtitle_delay_plus">Subtitles later 0.5s</string>
+    <string name="player_subtitle_delay_reset">Reset subtitle offset</string>
+    <string name="player_subtitle_delay_fmt">Offset %ss</string>
     <string name="player_prefetch_fmt">SMB · %1$d MB prefetch</string>
     <string name="player_webdav_direct_fmt">WebDAV direct · %1$s</string>
     <string name="player_waited_fmt">waited %1$ds</string>

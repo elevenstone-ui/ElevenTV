@@ -43,6 +43,7 @@ interface PlayerDeps {
         audioLabel: String?,
         subtitleLabel: String?,
         subtitleOff: Boolean,
+        subtitleDelayMs: Int = 0,
     )
 
     /** 该条目上次看到哪儿。 */
@@ -85,7 +86,8 @@ class RepoPlayerDeps(private val repo: LocalRepository) : PlayerDeps {
         audioLabel: String?,
         subtitleLabel: String?,
         subtitleOff: Boolean,
-    ) = repo.saveTrackPref(fileId, audioLabel, subtitleLabel, subtitleOff)
+        subtitleDelayMs: Int,
+    ) = repo.saveTrackPref(fileId, audioLabel, subtitleLabel, subtitleOff, subtitleDelayMs)
 
     override fun recordOf(entryId: String): PlaybackRecord? = repo.recordOf(entryId)
 

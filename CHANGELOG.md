@@ -1,5 +1,13 @@
 # 版本更新记录
 
+- **2.4.14-webdav**（versionCode 170）
+- 交付文件：`ElevenTV-2.4.14-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.14.zip`
+- 本版变化：**字幕时间轴微调 + 按文件记忆偏移**——
+  - 字幕面板新增「字幕提前 0.5 秒 / 字幕延后 0.5 秒 / 重置字幕延迟」，面板保持打开并实时显示当前偏移（如 `+0.5` 秒），最多 ±60 秒。
+  - 偏移通过包装 Media3 字幕解析器实现（`SubtitleOffset`：`SubtitleOffsetProvider` + `OffsetSubtitleParserFactory` + 纯函数 `shiftCuesWithTiming`），对外挂字幕文件与内嵌文本字幕轨同时生效；负偏移把开始时间裁到 0，不产生负时间轴。
+  - 调整后立即生效：更新偏移并 seek 到当前位置，让文本渲染器按新偏移重新解析；同时写入该文件的轨道偏好（`TrackPref.subtitleDelayMs`），下次打开同一文件自动恢复，切音轨 / 关字幕不会丢偏移。
+  - 单测新增 `SubtitleOffsetTest`（零偏移、正/负偏移、片头裁剪、未知时间、解析器包装、展示格式）与 `mergeTrackPref` 偏移保留用例。
+
 - **2.4.13-webdav**（versionCode 169）
 - 交付文件：`ElevenTV-2.4.13-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.13.zip`
 - 本版变化：**修复切集画面比例 / 首帧兜底 / 图片域名退避的遗留问题（2.4.11 审查后续）**——

@@ -51,6 +51,8 @@ object PlayerPolicy {
      * - `subtitleOff=true`：用户点了关闭字幕 → 记住「关闭」，之后不再自动挂字幕；
      * - `subtitleLabel!=null`：用户选了具体一条 → 清掉关闭标记，记住这条轨道；
      * - 两者都没有：这次是音轨操作（或别的操作），字幕意图**完全沿用**上次。
+     *
+     * 2.4.14：`subtitleDelayMs` 同理——传 null 表示本次没调字幕偏移，沿用 [prev] 记住的值。
      */
     fun mergeTrackPref(
         prev: TrackPref?,
@@ -58,6 +60,7 @@ object PlayerPolicy {
         audioLabel: String?,
         subtitleLabel: String?,
         subtitleOff: Boolean,
+        subtitleDelayMs: Int? = null,
     ): TrackPref {
         val mergedAudio = audioLabel ?: prev?.audioLabel
         val mergedSub = when {
@@ -75,6 +78,7 @@ object PlayerPolicy {
             audioLabel = mergedAudio,
             subtitleLabel = mergedSub,
             subtitleOff = mergedOff,
+            subtitleDelayMs = subtitleDelayMs ?: prev?.subtitleDelayMs ?: 0,
         )
     }
 

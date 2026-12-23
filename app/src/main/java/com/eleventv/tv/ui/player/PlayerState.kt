@@ -25,6 +25,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import androidx.media3.extractor.DefaultExtractorsFactory
 import com.eleventv.tv.R
 import com.eleventv.tv.LocaleHelper
 import com.eleventv.tv.data.model.userText
@@ -213,6 +214,16 @@ class PlayerState(
 
     var decoder by mutableStateOf(settings.decoder)
         private set
+
+    /**
+     * 2.4.14：当前文件的字幕时间轴偏移（毫秒，正数 = 字幕延后出现）。
+     * 调整后写入该文件的轨道偏好（TrackPref.subtitleDelayMs），下次打开同一文件自动恢复。
+     */
+    var subtitleDelayMs by mutableIntStateOf(0)
+        private set
+
+    /** 字幕解析器读取的偏移；随 [subtitleDelayMs] 同步 */
+    private val subtitleOffset = SubtitleOffsetProvider()
 
     /** 每次重建播放器自增，用来触发 SurfaceView 重新绑定 */
     var playerToken by mutableIntStateOf(0)
@@ -1183,7 +1194,54 @@ class PlayerState(
                 selected = false,
             ) { }
         }
+
+        // 2.4.14：字幕时间轴微调。点一次调 0.5 秒，面板保持打开并刷新当前偏移；
+        // 偏移按文件记住，下次打开同一文件自动恢复。
+        val delayText = context.getString(
+            R.string.player_subtitle_delay_fmt,
+            formatSubtitleDelay(subtitleDelayMs),
+        )
+        val minusIndex = result.size
+        result += PanelOption(
+            label = context.getString(R.string.player_subtitle_delay_minus),
+            detail = delayText,
+            selected = false,
+            onPick = {
+                adjustSubtitleDelay(-SUBTITLE_DELAY_STEP_MS)
+                refreshSubtitlePanel(minusIndex)
+            },
+        )
+        val plusIndex = result.size
+        result += PanelOption(
+            label = context.getString(R.string.player_subtitle_delay_plus),
+            detail = delayText,
+            selected = false,
+            onPick = {
+                adjustSubtitleDelay(SUBTITLE_DELAY_STEP_MS)
+                refreshSubtitlePanel(plusIndex)
+            },
+        )
+        if (subtitleDelayMs != 0) {
+            val resetIndex = result.size
+            result += PanelOption(
+                label = context.getString(R.string.player_subtitle_delay_reset),
+                detail = delayText,
+                selected = false,
+                onPick = {
+                    resetSubtitleDelay()
+                    refreshSubtitlePanel(resetIndex)
+                },
+            )
+        }
         return result
+    }
+
+    /** 调完字幕偏移后刷新面板内容并保持焦点在刚按的那一项上 */
+    private fun refreshSubtitlePanel(keepSelected: Int) {
+        if (osd != OsdMode.Tracks) return
+        options = buildSubtitleOptions()
+        selected = keepSelected.coerceIn(0, (options.size - 1).coerceAtLeast(0))
+        armAutoHide()
     }
 
     private fun buildSpeedOptions(): List<PanelOption> =
@@ -1290,7 +1348,12 @@ class PlayerState(
      * 记录后同步更新 [pendingTrackPref]：同一会话里连续切轨时，后一次不能把
      * 前一次记住的另一类轨道选择冲掉。
      */
-    private fun rememberPick(audioLabel: String? = null, subtitleLabel: String? = null, subtitleOff: Boolean = false) {
+    private fun rememberPick(
+        audioLabel: String? = null,
+        subtitleLabel: String? = null,
+        subtitleOff: Boolean = false,
+        subtitleDelayMs: Int? = null,
+    ) {
         val prev = pendingTrackPref
         // 合并规则只有一份：PlayerPolicy.mergeTrackPref（已由单测覆盖）
         val updated = PlayerPolicy.mergeTrackPref(
@@ -1299,9 +1362,41 @@ class PlayerState(
             audioLabel = audioLabel,
             subtitleLabel = subtitleLabel,
             subtitleOff = subtitleOff,
+            subtitleDelayMs = subtitleDelayMs,
         )
-        repo.saveTrackPref(file.id, updated.audioLabel, updated.subtitleLabel, updated.subtitleOff)
+        repo.saveTrackPref(
+            file.id,
+            updated.audioLabel,
+            updated.subtitleLabel,
+            updated.subtitleOff,
+            updated.subtitleDelayMs,
+        )
         pendingTrackPref = updated
+    }
+
+    // ---------------- 字幕时间轴微调（2.4.14） ----------------
+
+    /**
+     * 调整当前文件的字幕偏移（正数 = 字幕延后）。
+     *
+     * 改完立即生效：更新解析器读取的偏移并 seek 到当前位置，文本渲染器 flush 后
+     * 会按新偏移重新解析当前时间点附近的字幕；同时记住到该文件的轨道偏好里。
+     */
+    fun adjustSubtitleDelay(deltaMs: Int) {
+        val next = (subtitleDelayMs + deltaMs).coerceIn(-SUBTITLE_DELAY_MAX_MS, SUBTITLE_DELAY_MAX_MS)
+        applySubtitleDelay(next)
+    }
+
+    fun resetSubtitleDelay() = applySubtitleDelay(0)
+
+    private fun applySubtitleDelay(next: Int) {
+        if (next == subtitleDelayMs) return
+        subtitleDelayMs = next
+        subtitleOffset.delayMs = next
+        rememberPick(subtitleDelayMs = next)
+        if (!released) {
+            runCatching { player.seekTo(player.currentPosition.coerceAtLeast(0L)) }
+        }
     }
 
     // ---------------- 播放器构建 ----------------
@@ -1351,7 +1446,9 @@ class PlayerState(
                 // NFS：自研 NFSv3/TCP 数据源，内部负责分块 READ、断线重连与重开文件
                 StorageProtocol.NFS -> NfsDataSource.Factory(it)
             }
-            builder.setMediaSourceFactory(DefaultMediaSourceFactory(factory))
+            val extractors = DefaultExtractorsFactory()
+                .setSubtitleParserFactory(OffsetSubtitleParserFactory(subtitleOffset))
+            builder.setMediaSourceFactory(DefaultMediaSourceFactory(factory, extractors))
         }
 
         return builder
@@ -1514,6 +1611,9 @@ class PlayerState(
         // 按文件记住的轨道选择：拉一份快照，onTracksChanged 时优先按它恢复，
         // 没有记录/记的轨不在了才回落到自动挑简体中文字幕。
         pendingTrackPref = repo.trackPrefOf(target.id)
+        // 2.4.14：恢复该文件记住的字幕时间轴偏移
+        subtitleDelayMs = pendingTrackPref?.subtitleDelayMs ?: 0
+        subtitleOffset.delayMs = subtitleDelayMs
         subtitleRestored = false
         audioRestored = false
         // 新片先按文件名兜底，等轨道就绪后 onTracksChanged 的 detectWideGamut 再覆盖。
@@ -2196,6 +2296,10 @@ class PlayerState(
          * 期间 UI 是 buffering 态而不是黑屏，用户仍能看到加载反馈。
          */
         const val SUBTITLE_SCAN_TIMEOUT_MS = 1_200L
+
+        /** 2.4.14：字幕时间轴微调步长与最大偏移（±60 秒） */
+        const val SUBTITLE_DELAY_STEP_MS = 500
+        const val SUBTITLE_DELAY_MAX_MS = 60_000
 
         /** 可信的显示宽高比区间：超出这个范围一定是解码器给的脏数据 */
         val ASPECT_SANE_RANGE = 0.2f..6f

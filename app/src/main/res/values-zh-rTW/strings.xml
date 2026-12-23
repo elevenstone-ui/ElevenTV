@@ -679,6 +679,10 @@
     <string name="player_subtitle_off_toast">字幕：關閉</string>
     <string name="player_no_subtitle">沒有內嵌字幕</string>
     <string name="player_no_subtitle_desc">該檔案不含字幕軌，暫不支援外掛字幕</string>
+    <string name="player_subtitle_delay_minus">字幕提前 0.5 秒</string>
+    <string name="player_subtitle_delay_plus">字幕延後 0.5 秒</string>
+    <string name="player_subtitle_delay_reset">重設字幕延遲</string>
+    <string name="player_subtitle_delay_fmt">目前偏移 %s 秒</string>
     <string name="player_prefetch_fmt">SMB · %1$dMB 預讀</string>
     <string name="player_webdav_direct_fmt">WebDAV 直連 · %1$s</string>
     <string name="player_waited_fmt">已等待 %1$ds</string>

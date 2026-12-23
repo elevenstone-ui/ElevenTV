@@ -272,7 +272,13 @@ interface ElevenRepository {
      * 标签为 null 表示「没记住过这一项」；[subtitleOff] 是用户主动关字幕的显式标记
      * （区别于「没记住过」——后者下次还要走自动选轨）。
      */
-    fun saveTrackPref(fileId: String, audioLabel: String?, subtitleLabel: String?, subtitleOff: Boolean)
+    fun saveTrackPref(
+        fileId: String,
+        audioLabel: String?,
+        subtitleLabel: String?,
+        subtitleOff: Boolean,
+        subtitleDelayMs: Int = 0,
+    )
 
     // ---- 直播（IPTV） ----
 
