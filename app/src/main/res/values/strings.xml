@@ -75,6 +75,19 @@
     <string name="settings_resume_desc">下次打开从上次位置继续</string>
     <string name="settings_auto_next">自动播放下一集</string>
     <string name="settings_auto_next_desc">当前集播完后接着播下一集</string>
+    <string name="settings_audio_passthrough">音频直通</string>
+    <string name="settings_audio_passthrough_desc">开启后把 AC3 / EAC3 / DTS 等原始音轨直接输出给功放（设备不支持时自动回退为解码输出）；关闭时统一由电视解码为 PCM 输出（下次播放生效）</string>
+    <string name="settings_auto_skip_intro">自动跳过片头</string>
+    <string name="settings_auto_skip_intro_desc">剧集每集开头自动跳到设定的片头长度（仅剧集生效）</string>
+    <string name="settings_intro_len">片头长度</string>
+    <string name="settings_auto_skip_outro">自动跳过片尾</string>
+    <string name="settings_auto_skip_outro_desc">播到剩余设定时长时直接进入下一集（仅剧集且有下一集）</string>
+    <string name="settings_outro_len">片尾长度</string>
+    <string name="settings_preload_next">预加载下一集</string>
+    <string name="settings_preload_next_desc">播放时提前读取下一集开头并缓存字幕清单，切集更快</string>
+    <string name="settings_seconds_fmt">%1$d 秒</string>
+    <string name="player_skipped_intro_fmt">已跳过片头（%1$d 秒）</string>
+    <string name="player_skipped_outro">已跳过片尾，播放下一集</string>
     <string name="settings_splash_sound">启动音效</string>
     <string name="settings_splash_sound_desc">与启动动画配套的短音效，关闭后启动页静默</string>
 
@@ -1017,6 +1030,8 @@
     <string name="player_failure_outcome_failed">未能自动恢复</string>
     <string name="storage_health_counts_fmt">成功 %1$d 次 · 失败 %2$d 次</string>
     <string name="detail_artwork">更换图片</string>
+    <string name="detail_mark_watched">标记已看</string>
+    <string name="detail_mark_unwatched">标记未看</string>
     <string name="detail_artwork_locked">图片已锁定</string>
     <string name="artwork_title_fmt">更换「%1$s」的图片</string>
     <string name="artwork_tab_poster_fmt">海报（%1$d）</string>

@@ -60,8 +60,10 @@ import com.eleventv.tv.data.webdav.WebDavDataSource
 import com.eleventv.tv.data.webdav.davRequestHeaders
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
@@ -361,6 +363,14 @@ class PlayerState(
     private val subtitleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
+     * 2.4.15：下一集预加载专用作用域。只做「预列目录 + 预读开头数据」，失败静默忽略，
+     * 不能影响正在播放的正片；release() 时取消。
+     */
+    private val preloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var preloadJob: Job? = null
+    private var preloadedFileId: String? = null
+
+    /**
      * 按「服务器|共享|目录」缓存文件名清单（B-01：带上 serverId/share，避免多服务器
      * 同名目录串用字幕清单）；同一季换集不再列目录，换到别的季目录会自动重新列。
      * 用 ConcurrentHashMap：快速换集时会有多个 IO 协程并发查/写缓存，
@@ -384,6 +394,10 @@ class PlayerState(
 
     /** 每次 start() 递增：作废「换集 / 切解码器 / 退出前就已排队」的异步任务 */
     private var playGeneration = 0
+
+    /** 2.4.15：本次播放是否已经自动跳过片头 / 片尾（每集各一次，换集/重试重置） */
+    private var introSkippedForFile = false
+    private var outroSkippedForFile = false
 
     private var player: ExoPlayer = buildPlayer(boundServer)
     private val handler = Handler(Looper.getMainLooper())
@@ -458,6 +472,8 @@ class PlayerState(
         // 列目录可能还在 IO 线程上跑：取消掉，别让它在 Activity 销毁后
         // 回来 post 一个 setMediaItem 到已释放的播放器上
         subtitleScope.cancel()
+        preloadJob?.cancel()
+        preloadScope.cancel()
         handler.removeCallbacksAndMessages(null)
         saveProgress()
         runCatching { player.release() }
@@ -1399,10 +1415,106 @@ class PlayerState(
         }
     }
 
+    // ---------------- 自动跳过片头 / 片尾（2.4.15） ----------------
+
+    /**
+     * 自动跳过片头：仅剧集、仅起播/续播到片头靠前位置时触发一次。
+     * 判定规则全在 [PlaybackRules.introSkipTarget]（有单测），这里只负责 seek 与提示。
+     */
+    private fun maybeSkipIntro() {
+        if (isMovie || !settings.autoSkipIntro || introSkippedForFile) return
+        val introMs = settings.introSkipSeconds.toLong() * 1000L
+        val dur = durationMs.takeIf { it > 0L }
+            ?: player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        val target = PlaybackRules.introSkipTarget(pos, dur, introMs, introSkippedForFile) ?: return
+        introSkippedForFile = true
+        player.seekTo(target)
+        positionMs = target
+        Log.i(TAG, "自动跳过片头：${pos}ms → ${target}ms")
+        showToast(context.getString(R.string.player_skipped_intro_fmt, settings.introSkipSeconds))
+    }
+
+    /**
+     * 自动跳过片尾：仅剧集、且确实有下一集时，剩余 [AppSettings.outroSkipSeconds] 秒直接切下一集。
+     * 最后一集不跳（交给正常播完流程显示「已播放完毕」）。
+     */
+    private fun maybeSkipOutro() {
+        if (isMovie || !settings.autoSkipOutro || outroSkippedForFile) return
+        if (!player.isPlaying || player.playbackState != Player.STATE_READY) return
+        val outroMs = settings.outroSkipSeconds.toLong() * 1000L
+        val dur = durationMs.takeIf { it > 0L }
+            ?: player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        if (!PlaybackRules.shouldSkipOutro(pos, dur, outroMs, outroSkippedForFile)) return
+        val next = nextEpisode() ?: return
+        outroSkippedForFile = true
+        val generation = playGeneration
+        showToast(context.getString(R.string.player_skipped_outro))
+        Log.i(TAG, "自动跳过片尾：${pos}ms（剩余 ${dur - pos}ms），下一集 ${next.fileName}")
+        // 不能在 ticker 里直接 playFile：syncProgress 返回后旧 ticker 还会 postDelayed，
+        // 和 start() 里的 ensureTicker 叠加成两个 ticker。post 到下一轮消息再切。
+        handler.post {
+            if (released || generation != playGeneration) return@post
+            if (next.id == file.id) return@post
+            playFile(next)
+        }
+    }
+
+    // ---------------- 下一集预加载（2.4.15） ----------------
+
+    /**
+     * 当前集 READY 后安排下一集预加载：先预列下一集目录（换集时外挂字幕清单直接命中
+     * [siblingCache]，省掉最长 1.2s 的等待），再预读开头 [PRELOAD_BYTES] 预热 NAS 缓存与连接。
+     * 全部在 IO 协程里做，失败只记日志，绝不影响正片。
+     */
+    private fun scheduleNextPreload() {
+        val next = nextEpisode() ?: return
+        if (!PlaybackRules.shouldPreloadNext(
+                preloadEnabled = settings.preloadNextEpisode,
+                hasNext = true,
+                nextFileId = next.id,
+                preloadedFileId = preloadedFileId,
+            )
+        ) return
+        preloadedFileId = next.id
+        val generation = playGeneration
+        preloadJob?.cancel()
+        preloadJob = preloadScope.launch {
+            delay(PRELOAD_DELAY_MS)
+            if (released || generation != playGeneration) return@launch
+            runCatching { siblingNamesOf(next) }
+            if (released || generation != playGeneration) return@launch
+            val srv = repo.serverOf(next.serverId) ?: return@launch
+            runCatching { prefetchHead(srv, next) }
+                .onFailure { Log.d(TAG, "下一集预加载失败（不影响播放）：${it.message}") }
+        }
+    }
+
+    /** 预读下一集开头一段数据（读后即丢，只为预热 NAS 缓存与协议连接） */
+    private fun prefetchHead(srv: SmbServer, target: MediaFile) {
+        val source = dataSourceFactoryFor(srv).createDataSource()
+        var total = 0L
+        try {
+            source.open(DataSpec(uriForPath(srv, target.path)))
+            val buf = ByteArray(PRELOAD_CHUNK_BYTES)
+            while (total < PRELOAD_BYTES && !released) {
+                val want = minOf(buf.size.toLong(), PRELOAD_BYTES - total).toInt()
+                val n = source.read(buf, 0, want)
+                if (n == C.RESULT_END_OF_INPUT || n <= 0) break
+                total += n
+            }
+            if (total > 0L) Log.i(TAG, "已预加载下一集 ${target.fileName} 开头 ${total / 1024}KB")
+        } finally {
+            runCatching { source.close() }
+        }
+    }
+
     // ---------------- 播放器构建 ----------------
 
     private fun buildPlayer(srv: SmbServer?): ExoPlayer {
-        val renderers = DefaultRenderersFactory(context).apply {
+        // 2.4.15：音频直通开关打开时改用查询设备能力的 AudioSink（见 ElevenRenderersFactory）
+        val renderers = ElevenRenderersFactory(context, settings.audioPassthrough).apply {
             setEnableDecoderFallback(true)
             // PREFER：优先用扩展软解。av1 走 dav1d（这台电视没有 AV1 硬解，只能软解）；
             // 扩展不支持的格式（h264/h265 等）会自动回退到 MediaCodec 硬解，不受影响。
@@ -1416,39 +1528,11 @@ class PlayerState(
         // 没有服务器时也允许建播放器：构造函数里要先能拿到 player 才能报错，
         // 直接抛异常会让 Activity 起不来，用户连「为什么播不了」都看不到
         srv?.let {
-            val factory: DataSource.Factory = when (it.protocol) {
-                StorageProtocol.SMB -> SmbDataSource.Factory(repo.smb, it)
-                // WebDAV 用按服务器证书 pin 构建的 OkHttp 数据源（审查 2.2.27 P2）：
-                // 不再修改 HttpsURLConnection 的进程级默认 SSL 配置，TLS 信任范围只限本服务器；
-                // 重连、退避、Range 断点续传仍由 Media3 Loader + DataSource 契约负责。
-                StorageProtocol.WEBDAV -> WebDavDataSource.Factory(
-                    it.tlsFingerprint.takeIf { fp -> fp.isNotBlank() },
-                )
-                    .setDefaultRequestProperties(it.davRequestHeaders())
-                    .setUserAgent(HTTP_USER_AGENT)
-                    .setConnectTimeoutMs(HTTP_CONNECT_TIMEOUT_MS)
-                    .setReadTimeoutMs(HTTP_READ_TIMEOUT_MS)
-                    // 字节统计挂到 HttpIoStats：WebDAV 之前没有读取量统计，
-                    // 缓冲卡住时 12 秒超时判定会恒走「0 字节」分支误报读取失败
-                    .setTransferListener(object : TransferListener {
-                        override fun onTransferInitializing(dataSource: DataSource, dataSpec: DataSpec, immediate: Boolean) {}
-                        override fun onTransferStart(dataSource: DataSource, dataSpec: DataSpec, immediate: Boolean) {}
-                        override fun onBytesTransferred(
-                            dataSource: DataSource,
-                            dataSpec: DataSpec,
-                            immediate: Boolean,
-                            bytes: Int,
-                        ) {
-                            HttpIoStats.addTransfer(bytes)
-                        }
-                        override fun onTransferEnd(dataSource: DataSource, dataSpec: DataSpec, immediate: Boolean) {}
-                    })
-                // NFS：自研 NFSv3/TCP 数据源，内部负责分块 READ、断线重连与重开文件
-                StorageProtocol.NFS -> NfsDataSource.Factory(it)
-            }
             val extractors = DefaultExtractorsFactory()
                 .setSubtitleParserFactory(OffsetSubtitleParserFactory(subtitleOffset))
-            builder.setMediaSourceFactory(DefaultMediaSourceFactory(factory, extractors))
+            builder.setMediaSourceFactory(
+                DefaultMediaSourceFactory(dataSourceFactoryFor(it), extractors),
+            )
         }
 
         return builder
@@ -1472,6 +1556,58 @@ class PlayerState(
                     }
                 })
             }
+    }
+
+    /**
+     * 按协议构造取流数据源工厂（2.4.15 从 buildPlayer 抽出）。
+     * 播放器主链路与下一集预加载共用，避免两处协议分支漂移。
+     */
+    private fun dataSourceFactoryFor(srv: SmbServer): DataSource.Factory = when (srv.protocol) {
+        StorageProtocol.SMB -> SmbDataSource.Factory(repo.smb, srv)
+        // WebDAV 用按服务器证书 pin 构建的 OkHttp 数据源（审查 2.2.27 P2）：
+        // 不再修改 HttpsURLConnection 的进程级默认 SSL 配置，TLS 信任范围只限本服务器；
+        // 重连、退避、Range 断点续传仍由 Media3 Loader + DataSource 契约负责。
+        StorageProtocol.WEBDAV -> WebDavDataSource.Factory(
+            srv.tlsFingerprint.takeIf { fp -> fp.isNotBlank() },
+        )
+            .setDefaultRequestProperties(srv.davRequestHeaders())
+            .setUserAgent(HTTP_USER_AGENT)
+            .setConnectTimeoutMs(HTTP_CONNECT_TIMEOUT_MS)
+            .setReadTimeoutMs(HTTP_READ_TIMEOUT_MS)
+            // 字节统计挂到 HttpIoStats：WebDAV 之前没有读取量统计，
+            // 缓冲卡住时 12 秒超时判定会恒走「0 字节」分支误报读取失败
+            .setTransferListener(object : TransferListener {
+                override fun onTransferInitializing(dataSource: DataSource, dataSpec: DataSpec, immediate: Boolean) {}
+                override fun onTransferStart(dataSource: DataSource, dataSpec: DataSpec, immediate: Boolean) {}
+                override fun onBytesTransferred(
+                    dataSource: DataSource,
+                    dataSpec: DataSpec,
+                    immediate: Boolean,
+                    bytes: Int,
+                ) {
+                    HttpIoStats.addTransfer(bytes)
+                }
+                override fun onTransferEnd(dataSource: DataSource, dataSpec: DataSpec, immediate: Boolean) {}
+            })
+        // NFS：自研 NFSv3/TCP 数据源，内部负责分块 READ、断线重连与重开文件
+        StorageProtocol.NFS -> NfsDataSource.Factory(srv)
+    }
+
+    /** 按协议构造视频 / 字幕文件 URI（2.4.15 从 start 与 buildMediaItem 抽出） */
+    private fun uriForPath(srv: SmbServer, path: String): android.net.Uri = when (srv.protocol) {
+        StorageProtocol.SMB -> android.net.Uri.Builder()
+            .scheme("smb")
+            .authority(srv.id)
+            .path(path)
+            .build()
+        // WebDAV：真实 URL 直接交给 HttpDataSource，路径里的中文/空格已在 davUrl 里编码
+        StorageProtocol.WEBDAV -> srv.davUrl(path).toUri()
+        // NFS：自定义 scheme 仅作标记，路径由 NfsDataSource 从 URI 解析
+        StorageProtocol.NFS -> android.net.Uri.Builder()
+            .scheme("nfs")
+            .authority(srv.id)
+            .path(path)
+            .build()
     }
 
     /**
@@ -1572,6 +1708,11 @@ class PlayerState(
             handler.removeCallbacks(ticker)
             handler.removeCallbacks(aspectFallback)
             expectedMediaId = ""
+            preloadJob?.cancel()
+            preloadJob = null
+            preloadedFileId = null
+            introSkippedForFile = false
+            outroSkippedForFile = false
             // 2.4.13：没有可播内容，比例状态一并回到初始态，避免错误页背后留着上一部的比例
             aspectTransition = PlayerPolicy.AspectTransition()
             videoAspect = null
@@ -1593,6 +1734,12 @@ class PlayerState(
         playGeneration++
         expectedMediaId = target.id
         handler.removeCallbacks(aspectFallback)
+        // 2.4.15：换集/重试时取消上一轮预加载并重置本集的跳过标记
+        preloadJob?.cancel()
+        preloadJob = null
+        preloadedFileId = null
+        introSkippedForFile = false
+        outroSkippedForFile = false
         ended = false
         error = null
         errorIsDecode = false
@@ -1644,21 +1791,7 @@ class PlayerState(
         stallReported = false
         errorFromStall = false
 
-        val uri = when (srv.protocol) {
-            StorageProtocol.SMB -> android.net.Uri.Builder()
-                .scheme("smb")
-                .authority(srv.id)
-                .path(target.path)
-                .build()
-            // WebDAV：真实 URL 直接交给 HttpDataSource，路径里的中文/空格已在 davUrl 里编码
-            StorageProtocol.WEBDAV -> srv.davUrl(target.path).toUri()
-            // NFS：自定义 scheme 仅作标记，路径由 NfsDataSource 从 URI 解析
-            StorageProtocol.NFS -> android.net.Uri.Builder()
-                .scheme("nfs")
-                .authority(srv.id)
-                .path(target.path)
-                .build()
-        }
+        val uri = uriForPath(srv, target.path)
 
         // 外挂字幕必须在 setMediaItem 之前查到（Media3 事后不能追加字幕轨），
         // 但列目录是网络 IO，不能放主线程等。这里先同步重置完状态（UI 立刻显示
@@ -1747,19 +1880,7 @@ class PlayerState(
         val dir = target.path.substringBeforeLast('/', "")
         val configs = matched.map { sub ->
             val subPath = if (dir.isEmpty()) sub.fileName else "$dir/${sub.fileName}"
-            val subUri = when (srv.protocol) {
-                StorageProtocol.SMB -> android.net.Uri.Builder()
-                    .scheme("smb")
-                    .authority(srv.id)
-                    .path(subPath)
-                    .build()
-                StorageProtocol.WEBDAV -> srv.davUrl(subPath).toUri()
-                StorageProtocol.NFS -> android.net.Uri.Builder()
-                    .scheme("nfs")
-                    .authority(srv.id)
-                    .path(subPath)
-                    .build()
-            }
+            val subUri = uriForPath(srv, subPath)
             MediaItem.SubtitleConfiguration.Builder(subUri)
                 .setMimeType(sub.mimeType)
                 .setLanguage(sub.language)
@@ -1912,6 +2033,8 @@ class PlayerState(
         // 暂停、退出、播完这三条路径都有**即时** saveProgress()，所以这里只负责「意外断电」的兜底，
         // 放宽间隔省下的是整份播放记录 JSON 的重复序列化 + fsync（几百条记录时一次几百 KB）。
         if (player.playbackState == Player.STATE_READY) {
+            // 2.4.15：自动跳过片尾（仅剧集且有下一集；到阈值直接切下一集）
+            maybeSkipOutro()
             ticks += 1
             // 周期兜底只追加增量日志（durable=false）；暂停/退出/播完/换集另有整表落盘
             if (ticks % (SAVE_EVERY_MS / TICK_MS).toInt() == 0) saveProgress(durable = false)
@@ -2075,6 +2198,9 @@ class PlayerState(
                 errorFromStall = false
                 error = null
             }
+            // 2.4.15：片头自动跳过 + 下一集预加载（都在 READY 后触发）
+            maybeSkipIntro()
+            scheduleNextPreload()
         }
         if (playbackState == Player.STATE_ENDED) {
             saveProgress()
@@ -2300,6 +2426,11 @@ class PlayerState(
         /** 2.4.14：字幕时间轴微调步长与最大偏移（±60 秒） */
         const val SUBTITLE_DELAY_STEP_MS = 500
         const val SUBTITLE_DELAY_MAX_MS = 60_000
+
+        /** 2.4.15：下一集预加载——READY 后延迟多久开始、预读多少字节、每次读多少 */
+        const val PRELOAD_DELAY_MS = 2_000L
+        const val PRELOAD_BYTES = 4L * 1024 * 1024
+        const val PRELOAD_CHUNK_BYTES = 256 * 1024
 
         /** 可信的显示宽高比区间：超出这个范围一定是解码器给的脏数据 */
         val ASPECT_SANE_RANGE = 0.2f..6f

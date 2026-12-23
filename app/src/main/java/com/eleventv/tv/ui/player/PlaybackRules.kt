@@ -136,4 +136,59 @@ object PlaybackRules {
     /** 播完界面（OSD 收起）左右键移动选中按钮：左到「重播」、右到「返回」，到头停住 */
     fun moveEndedChoice(dir: Int): EndedChoice =
         if (dir > 0) EndedChoice.Back else EndedChoice.Replay
+
+    // ---------------- 2.4.15：自动跳过片头 / 片尾、下一集预加载 ----------------
+
+    /** 自动跳片头只在起播/续播到很靠前的位置触发；已经看了十几秒就不该再跳 */
+    const val INTRO_TRIGGER_WINDOW_MS = 10_000L
+
+    /** 片头/片尾时长不能把整集吃光：至少给正片留这么久 */
+    const val MIN_SKIP_TAIL_MS = 30_000L
+
+    /**
+     * 自动跳过片头的目标位置（毫秒）；返回 null 表示这次不跳。
+     *
+     * 触发条件（缺一不可）：
+     * - 开关打开且这次还没跳过；
+     * - [introMs] > 0；
+     * - 当前就在片头范围内且靠近开头（[INTRO_TRIGGER_WINDOW_MS] 内）——用户主动拖回
+     *   中间或从 30 秒处续播时不跳，避免「明明想重看这段却被弹走」；
+     * - 已知时长时，片头不能长到几乎吃掉整集（留出 [MIN_SKIP_TAIL_MS] 正片）。
+     */
+    fun introSkipTarget(
+        positionMs: Long,
+        durationMs: Long,
+        introMs: Long,
+        alreadySkipped: Boolean,
+    ): Long? {
+        if (alreadySkipped || introMs <= 0L) return null
+        if (positionMs < 0L || positionMs > INTRO_TRIGGER_WINDOW_MS) return null
+        if (positionMs >= introMs) return null
+        if (durationMs > 0L && durationMs <= introMs + MIN_SKIP_TAIL_MS) return null
+        return introMs
+    }
+
+    /**
+     * 是否该跳过片尾（毫秒）。只判断「到没到阈值」，跳不跳下一集由调用方看有没有下一集。
+     * 已知时长过短（<= 片尾 + [MIN_SKIP_TAIL_MS]）不触发，避免几分钟的短片直接跳完。
+     */
+    fun shouldSkipOutro(
+        positionMs: Long,
+        durationMs: Long,
+        outroMs: Long,
+        alreadySkipped: Boolean,
+    ): Boolean {
+        if (alreadySkipped || outroMs <= 0L || durationMs <= 0L) return false
+        if (durationMs <= outroMs + MIN_SKIP_TAIL_MS) return false
+        if (positionMs < 0L) return false
+        return positionMs >= durationMs - outroMs
+    }
+
+    /** 这次 READY 是否值得发起下一集预加载（同一集只预加载一次，失败不反复重试） */
+    fun shouldPreloadNext(
+        preloadEnabled: Boolean,
+        hasNext: Boolean,
+        nextFileId: String,
+        preloadedFileId: String?,
+    ): Boolean = preloadEnabled && hasNext && nextFileId.isNotEmpty() && nextFileId != preloadedFileId
 }

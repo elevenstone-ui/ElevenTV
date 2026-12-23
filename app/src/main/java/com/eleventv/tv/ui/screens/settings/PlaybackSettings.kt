@@ -87,6 +87,16 @@ fun PlaybackSettings(
         "0.6" to stringResource(R.string.subtitle_bg_normal),
         "0.9" to stringResource(R.string.subtitle_bg_strong),
     )
+    // 2.4.15：片头/片尾长度档位（秒）
+    val skipLengths = listOf(
+        "30" to stringResource(R.string.settings_seconds_fmt, 30),
+        "60" to stringResource(R.string.settings_seconds_fmt, 60),
+        "90" to stringResource(R.string.settings_seconds_fmt, 90),
+        "120" to stringResource(R.string.settings_seconds_fmt, 120),
+        "180" to stringResource(R.string.settings_seconds_fmt, 180),
+    )
+    fun nearestSkipLength(seconds: Int): String =
+        skipLengths.minByOrNull { abs(it.first.toInt() - seconds) }?.first ?: "90"
 
     SettingsSectionScaffold(
         title = stringResource(R.string.settings_cat_playback),
@@ -104,6 +114,14 @@ fun PlaybackSettings(
                         onUpdateSettings { s -> s.copy(decoder = d) }
                     },
                 )
+                // 2.4.15：音频直通（HDMI 原始码流输出）
+                ToggleRow(
+                    modifier = focus.bind("toggle_4"),
+                    label = stringResource(R.string.settings_audio_passthrough),
+                    description = stringResource(R.string.settings_audio_passthrough_desc),
+                    checked = settings.audioPassthrough,
+                    onToggle = { onUpdateSettings { s -> s.copy(audioPassthrough = !s.audioPassthrough) } },
+                )
                 ToggleRow(
                     modifier = focus.bind("toggle_1"),
                     label = stringResource(R.string.settings_resume),
@@ -117,6 +135,47 @@ fun PlaybackSettings(
                     description = stringResource(R.string.settings_auto_next_desc),
                     checked = settings.autoNextEpisode,
                     onToggle = { onUpdateSettings { s -> s.copy(autoNextEpisode = !s.autoNextEpisode) } },
+                )
+                // 2.4.15：自动跳过片头 / 片尾（仅剧集）
+                ToggleRow(
+                    modifier = focus.bind("toggle_5"),
+                    label = stringResource(R.string.settings_auto_skip_intro),
+                    description = stringResource(R.string.settings_auto_skip_intro_desc),
+                    checked = settings.autoSkipIntro,
+                    onToggle = { onUpdateSettings { s -> s.copy(autoSkipIntro = !s.autoSkipIntro) } },
+                )
+                ChoiceRow(
+                    chipFocusModifier = { id -> focus.bind("choice_4_$id") },
+                    label = stringResource(R.string.settings_intro_len),
+                    options = skipLengths,
+                    selectedId = nearestSkipLength(settings.introSkipSeconds),
+                    onSelect = { id ->
+                        onUpdateSettings { s -> s.copy(introSkipSeconds = id.toIntOrNull() ?: 90) }
+                    },
+                )
+                ToggleRow(
+                    modifier = focus.bind("toggle_6"),
+                    label = stringResource(R.string.settings_auto_skip_outro),
+                    description = stringResource(R.string.settings_auto_skip_outro_desc),
+                    checked = settings.autoSkipOutro,
+                    onToggle = { onUpdateSettings { s -> s.copy(autoSkipOutro = !s.autoSkipOutro) } },
+                )
+                ChoiceRow(
+                    chipFocusModifier = { id -> focus.bind("choice_5_$id") },
+                    label = stringResource(R.string.settings_outro_len),
+                    options = skipLengths,
+                    selectedId = nearestSkipLength(settings.outroSkipSeconds),
+                    onSelect = { id ->
+                        onUpdateSettings { s -> s.copy(outroSkipSeconds = id.toIntOrNull() ?: 90) }
+                    },
+                )
+                // 2.4.15：下一集预加载
+                ToggleRow(
+                    modifier = focus.bind("toggle_7"),
+                    label = stringResource(R.string.settings_preload_next),
+                    description = stringResource(R.string.settings_preload_next_desc),
+                    checked = settings.preloadNextEpisode,
+                    onToggle = { onUpdateSettings { s -> s.copy(preloadNextEpisode = !s.preloadNextEpisode) } },
                 )
                 ToggleRow(
                     modifier = focus.bind("toggle_3"),

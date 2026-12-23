@@ -1,5 +1,16 @@
 # 版本更新记录
 
+- **2.4.15-webdav**（versionCode 171）
+- 交付文件：`ElevenTV-2.4.15-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.15.zip`
+- 本版变化：**一次补齐路线图第 2 / 3 / 4 / 7 项**（手动标记已看未看、音频直通、自动跳过片头片尾、下一集预加载）——
+  - **手动标记已看 / 未看**：数据层新增 `setWatched(entryId, file, watched)`，复用 `PlaybackRecord.watchedFiles` 集合与 `WATCHED_THRESHOLD`（≥90% 算已看），用 `_playback.update {}` 与播放进度写入保持 CAS 一致；标已看把文件并入已看集合、当前记录文件进度置满，标未看移除集合、当前文件进度归零、集合为空时删掉整条记录（不留 0% 的「继续观看」僵尸记录），不影响其它条目。详情页电影在头部按钮行切换；剧集在选集区标题右侧按钮作用于当前焦点集，焦点停在选集卡上按遥控器菜单键也可直接切换（`onFocusChanged` 跟踪焦点集）。
+  - **音频直通开关**：新增 `ElevenRenderersFactory`（重写 `DefaultRenderersFactory.buildAudioSink`）。Media3 1.11 带 `Context` 的 `DefaultAudioSink.Builder` 会动态查询当前输出设备（HDMI / 电视扬声器）实际支持的直通编码：打开开关按设备能力直通 AC3 / EAC3 / DTS，设备不支持的编码仍由电视解码；关闭（默认）强制 PCM 输出（`DEFAULT_AUDIO_CAPABILITIES`），兼容性最好。播放器重建时按设置生效（播放器设置项说明里注明）。
+  - **自动跳过片头 / 片尾**（仅剧集）：纯函数 `PlaybackRules.introSkipTarget` / `shouldSkipOutro`。片头：起播或续播位置在 0~10 秒触发窗口且未超过片头长度时跳到片头结束，已跳过、片头为 0、时长过短（片头 + 30 秒正片都不够）不跳；片尾：`STATE_READY` 且正在播放时，剩余时间 ≤ 设定片尾时长且确实有下一集就切下一集（最后一集交给正常播完流程），通过 `handler.post` 切集避免 ticker 叠加。每集各只跳一次，换集 / 重试 / 出错时重置，跳过时弹出提示。设置页提供片头 / 片尾时长档位（30 / 60 / 90 / 120 / 180 秒）。
+  - **下一集预加载**：当前集 `STATE_READY` 后延迟 2 秒在独立 IO 协程（`preloadScope`，`release()` 取消）里预列下一集目录（写入 `siblingCache`，切集时外挂字幕免等待列目录）并预读下一集开头 4 MB（每次 256 KB）预热 NAS 缓存与协议连接；`PlaybackRules.shouldPreloadNext` 保证同一集只预加载一次，换集时作废旧任务；失败只记日志，不影响正片。取流数据源工厂与 URI 构造从 `buildPlayer` / `start` 抽出为 `dataSourceFactoryFor` / `uriForPath`，播放器主链路与预加载共用，避免协议分支漂移。
+  - 设置项新增 6 个 `AppSettings` 字段（均带默认值，老配置兼容）：`audioPassthrough`、`autoSkipIntro`、`introSkipSeconds`、`autoSkipOutro`、`outroSkipSeconds`、`preloadNextEpisode`；三语字符串新增 15 键（三种语言键集一致）。
+  - 单测新增：`ManualWatchedTest`（11 例：新建记录、时长未知兜底、当前 / 非当前文件标已看与标未看、幂等、集合清空删记录、不影响其它条目）、`PlaybackRulesTest` 新增 10 例（片头触发窗口边界 / 已跳过 / 片头为 0 / 短片保护、片尾阈值边界 / 时长未知 / 只跳一次、预加载开关与去重）。
+  - 说明：路线图第 5 项「本地 / USB 存储来源」与第 6 项「Bangumi 动漫刮削源」体量较大，本版未纳入，留待后续版本。
+
 - **2.4.14-webdav**（versionCode 170）
 - 交付文件：`ElevenTV-2.4.14-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.14.zip`
 - 本版变化：**字幕时间轴微调 + 按文件记忆偏移**——

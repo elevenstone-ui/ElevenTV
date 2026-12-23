@@ -876,6 +876,22 @@ data class AppSettings(
     /** 自动下一集 */
     val autoNextEpisode: Boolean = true,
     /**
+     * 音频直通（2.4.15）：把设备支持的 AC3 / EAC3 / DTS 等环绕声编码直接输出给功放，
+     * 而不是在电视上解码成 PCM。默认关；打开后若设备不支持某种编码，Media3 仍会自动
+     * 回退为解码输出，不会导致无声。
+     */
+    val audioPassthrough: Boolean = false,
+    /** 自动跳过片头（2.4.15）：仅剧集生效，每集开头跳到 [introSkipSeconds] */
+    val autoSkipIntro: Boolean = false,
+    /** 片头长度（秒）：自动跳过片头时的目标位置，也作为「跳过片头」的默认长度 */
+    val introSkipSeconds: Int = 90,
+    /** 自动跳过片尾（2.4.15）：仅剧集且有下一集，剩余 [outroSkipSeconds] 时直接播下一集 */
+    val autoSkipOutro: Boolean = false,
+    /** 片尾长度（秒） */
+    val outroSkipSeconds: Int = 90,
+    /** 预加载下一集（2.4.15）：播放时提前列下一集目录并预读开头数据，切集更快 */
+    val preloadNextEpisode: Boolean = true,
+    /**
      * 启动音效。冷启动时播放一条与启动动画对齐的提示音
      *（逐字母「叮」+ 落位音），与 [M.SPLASH_ANIM] 同步。
      * 默认开；关掉后不再打扰。老设置向后兼容（旧 json 没此字段时走默认值 true）。

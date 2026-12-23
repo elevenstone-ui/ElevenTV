@@ -74,6 +74,19 @@
     <string name="settings_resume_desc">Continue from where you left off</string>
     <string name="settings_auto_next">Play next episode</string>
     <string name="settings_auto_next_desc">Start the next episode when the current one ends</string>
+    <string name="settings_audio_passthrough">Audio passthrough</string>
+    <string name="settings_audio_passthrough_desc">Send AC3 / EAC3 / DTS bitstreams directly to your AV receiver (falls back to decoding when unsupported); when off, audio is always decoded to PCM on the TV (applies next playback)</string>
+    <string name="settings_auto_skip_intro">Auto-skip intro</string>
+    <string name="settings_auto_skip_intro_desc">Jump past the intro at the start of each episode (series only)</string>
+    <string name="settings_intro_len">Intro length</string>
+    <string name="settings_auto_skip_outro">Auto-skip outro</string>
+    <string name="settings_auto_skip_outro_desc">Go straight to the next episode when the set time remains (series with a next episode)</string>
+    <string name="settings_outro_len">Outro length</string>
+    <string name="settings_preload_next">Preload next episode</string>
+    <string name="settings_preload_next_desc">Read the start of the next episode ahead and cache its subtitle list for faster switching</string>
+    <string name="settings_seconds_fmt">%1$ds</string>
+    <string name="player_skipped_intro_fmt">Skipped intro (%1$ds)</string>
+    <string name="player_skipped_outro">Skipped outro, playing next episode</string>
     <string name="settings_splash_sound">Launch sound</string>
     <string name="settings_splash_sound_desc">Short chime with the splash animation; disable to keep it silent</string>
 
@@ -1020,6 +1033,8 @@
     <string name="player_failure_outcome_failed">Not recovered</string>
     <string name="storage_health_counts_fmt">%1$d ok · %2$d failed</string>
     <string name="detail_artwork">Change art</string>
+    <string name="detail_mark_watched">Mark watched</string>
+    <string name="detail_mark_unwatched">Mark unwatched</string>
     <string name="detail_artwork_locked">Art locked</string>
     <string name="artwork_title_fmt">Change art for %1$s</string>
     <string name="artwork_tab_poster_fmt">Posters (%1$d)</string>

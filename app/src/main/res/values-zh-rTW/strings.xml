@@ -70,6 +70,19 @@
     <string name="settings_resume_desc">下次開啟從上次位置繼續</string>
     <string name="settings_auto_next">自動播放下一集</string>
     <string name="settings_auto_next_desc">本集播完後接著播下一集</string>
+    <string name="settings_audio_passthrough">音訊直通</string>
+    <string name="settings_audio_passthrough_desc">開啟後把 AC3 / EAC3 / DTS 等原始音軌直接輸出給擴大機（裝置不支援時自動退回解碼輸出）；關閉時統一由電視解碼為 PCM 輸出（下次播放生效）</string>
+    <string name="settings_auto_skip_intro">自動跳過片頭</string>
+    <string name="settings_auto_skip_intro_desc">劇集每集開頭自動跳到設定的片頭長度（僅劇集生效）</string>
+    <string name="settings_intro_len">片頭長度</string>
+    <string name="settings_auto_skip_outro">自動跳過片尾</string>
+    <string name="settings_auto_skip_outro_desc">播到剩餘設定長度時直接進入下一集（僅劇集且有下一集）</string>
+    <string name="settings_outro_len">片尾長度</string>
+    <string name="settings_preload_next">預載下一集</string>
+    <string name="settings_preload_next_desc">播放時提前讀取下一集開頭並快取字幕清單，切集更快</string>
+    <string name="settings_seconds_fmt">%1$d 秒</string>
+    <string name="player_skipped_intro_fmt">已跳過片頭（%1$d 秒）</string>
+    <string name="player_skipped_outro">已跳過片尾，播放下一集</string>
     <string name="settings_splash_sound">啟動音效</string>
     <string name="settings_splash_sound_desc">搭配啟動動畫的短音效，關閉後啟動頁靜音</string>
 
@@ -1011,6 +1024,8 @@
     <string name="player_failure_outcome_failed">未能自動恢復</string>
     <string name="storage_health_counts_fmt">成功 %1$d 次 · 失敗 %2$d 次</string>
     <string name="detail_artwork">更換圖片</string>
+    <string name="detail_mark_watched">標記已看</string>
+    <string name="detail_mark_unwatched">標記未看</string>
     <string name="detail_artwork_locked">圖片已鎖定</string>
     <string name="artwork_title_fmt">更換「%1$s」的圖片</string>
     <string name="artwork_tab_poster_fmt">海報（%1$d）</string>

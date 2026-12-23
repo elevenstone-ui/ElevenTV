@@ -258,6 +258,16 @@ interface ElevenRepository {
     )
 
     /**
+     * 手动标记某一集 / 影片为已看或未看（2.4.15）。
+     *
+     * 与播放进度共用 [PlaybackRecord]：
+     * - 标已看：把文件记进 `watchedFiles`；若它正是当前记录文件，进度同步置满（不再续播）；
+     * - 标未看：从 `watchedFiles` 移除；若它是当前记录文件，进度归零，若也没有其它已看
+     *   记录则整条记录删除（「继续观看」随之消失）。
+     */
+    fun setWatched(entryId: String, file: MediaFile, watched: Boolean)
+
+    /**
      * 记录最近一次播放故障诊断（2.4.0）：写入本地报告并更新对应服务器的最近异常时间。
      * 由 [com.eleventv.tv.ui.player.PlayerState] 在出错/自动恢复时调用。
      */

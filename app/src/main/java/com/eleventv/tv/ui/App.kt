@@ -859,6 +859,9 @@ fun AppRoot(
                                 ?.let { id -> servers.firstOrNull { it.id == id }?.name },
                             onBack = { stack = stack.dropLast(1) },
                             onPlay = { entry, file -> onPlayFile(entry, file) },
+                            onToggleWatched = { entry, file, watched ->
+                                repo.setWatched(entry.id, file, watched)
+                            },
                             onRematch = { openRematch(current.entryId) },
                             onOpenArtwork = { openArtwork(current.entryId) },
                             onOpenGenre = { genre ->

@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -109,6 +110,8 @@ fun DetailScreen(
     onRematch: () -> Unit = {},
     /** 更换图片：打开候选海报/背景图弹窗，手动选择并锁定（2.4.1） */
     onOpenArtwork: () -> Unit = {},
+    /** 手动标记某一集 / 影片为已看或未看（2.4.15） */
+    onToggleWatched: (LibraryEntry, MediaFile, Boolean) -> Unit = { _, _, _ -> },
     onOpenGenre: (String) -> Unit,
     onOpenCast: (String) -> Unit,
     /**
@@ -147,7 +150,13 @@ fun DetailScreen(
     val episodes = remember(entry.id, season, entry.files) {
         entry.filesOfSeason(season).distinctBy { it.episodeNumber }
     }
+    // 2.4.15：当前焦点所在的集（用于「标记已看/未看」按钮）；没聚焦过时默认最近播放/第一集
+    var focusedEpisodeId by remember(entry.id, season) { mutableStateOf<String?>(null) }
     val primary = entry.primaryFile
+    // 电影：详情页头部按钮直接切换已看/未看
+    val movieFile = resumeFileOf(entry, record)
+    val movieWatched = record != null && movieFile != null &&
+        (movieFile.id in record.watchedFiles || (record.fileId == movieFile.id && record.watched))
     val playLabel = stringResource(R.string.common_play)
     val resumeLabel = when {
         record == null || record.finished -> when {
@@ -275,6 +284,10 @@ fun DetailScreen(
                             scope.launch { pageState.scrollToItem(episodesItemIndex) }
                         },
                         resumeLabel = resumeLabel,
+                        watched = movieWatched,
+                        onToggleWatched = {
+                            movieFile?.let { onToggleWatched(entry, it, !movieWatched) }
+                        },
                         onPlay = { resumeFileOf(entry, record)?.let { onPlay(entry, it) } },
                         onRematch = onRematch,
                         onOpenArtwork = onOpenArtwork,
@@ -385,6 +398,13 @@ fun DetailScreen(
                         }
                     }
                     val isMovie = entry.kind == MediaKind.MOVIE
+                    // 2.4.15：标记目标 = 当前焦点集（没聚焦过就最近播放集/第一集）
+                    val markTarget = episodes.firstOrNull { it.id == focusedEpisodeId }
+                        ?: episodes.firstOrNull { it.id == record?.fileId }
+                        ?: episodes.firstOrNull()
+                    val markTargetWatched = markTarget != null && record != null &&
+                        (markTarget.id in record.watchedFiles ||
+                            (record.fileId == markTarget.id && record.watched))
 
                     Column(modifier = Modifier.padding(top = D.Lg)) {
                         // 电影只有一条，标「选集 · 共 1 集」既荒谬又占地方，直接不出标题行
@@ -430,6 +450,21 @@ fun DetailScreen(
                                     style = T.Caption,
                                     color = C.Text3,
                                     maxLines = 1,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                HSpace(D.Md)
+                                // 2.4.15：手动标记当前焦点集已看/未看（遥控器菜单键也可直接切换）
+                                TvButton(
+                                    onClick = {
+                                        markTarget?.let { onToggleWatched(entry, it, !markTargetWatched) }
+                                    },
+                                    label = stringResource(
+                                        if (markTargetWatched) R.string.detail_mark_unwatched
+                                        else R.string.detail_mark_watched,
+                                    ),
+                                    icon = if (markTargetWatched) R.drawable.ic_close
+                                    else R.drawable.ic_check_circle,
+                                    variant = TvButtonVariant.Ghost,
                                 )
                             }
                         }
@@ -449,6 +484,8 @@ fun DetailScreen(
                         ) {
                             items(episodes, key = { it.id }) { file ->
                                 val isCurrent = record?.fileId == file.id
+                                val fileWatched = record != null &&
+                                    (file.id in record.watchedFiles || (isCurrent && record.watched))
                                 EpisodePosterCard(
                                     // 电影没有集号，角标留空；显示 E01 会让人以为这是剧集
                                     code = if (isMovie) null else episodeCode(file, seasons.size),
@@ -470,16 +507,27 @@ fun DetailScreen(
                                     stillUrl = file.stillUrl ?: entry.backdropUrl,
                                     // ≥90% 就算已观看（比「从头播」的 95% 早一步，见 PlaybackRecord.watched）
                                     // 看过的集次是累积集合：换集之后上一集仍然显示「已观看」
-                                    watched = record != null &&
-                                        (file.id in record.watchedFiles || (isCurrent && record.watched)),
+                                    watched = fileWatched,
                                     progress = if (isCurrent) record.progress else 0f,
                                     onClick = { onPlay(entry, file) },
                                     // 跳转目标挂在「最近播放」那张卡上（没有记录时是第一张）
-                                    focusModifier = if (file.id == episodes.getOrNull(jumpTarget)?.id) {
-                                        Modifier.focusRequester(epTargetFocus)
-                                    } else {
-                                        Modifier
-                                    },
+                                    focusModifier = (
+                                        if (file.id == episodes.getOrNull(jumpTarget)?.id) {
+                                            Modifier.focusRequester(epTargetFocus)
+                                        } else {
+                                            Modifier
+                                        }
+                                        )
+                                        .onFocusChanged { if (it.isFocused) focusedEpisodeId = file.id }
+                                        .onPreviewKeyEvent { e ->
+                                            // 遥控器菜单键：焦点停在卡片上时直接切换已看/未看
+                                            if (e.type == KeyEventType.KeyDown && e.key == Key.Menu) {
+                                                onToggleWatched(entry, file, !fileWatched)
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        },
                                 )
                             }
                         }
@@ -669,6 +717,9 @@ private fun InfoColumn(
     entry: LibraryEntry,
     record: PlaybackRecord?,
     resumeLabel: String,
+    /** 2.4.15：电影当前是否已看（用于头部「标记已看/未看」按钮） */
+    watched: Boolean,
+    onToggleWatched: () -> Unit,
     onPlay: () -> Unit,
     onRematch: () -> Unit,
     onOpenArtwork: () -> Unit,
@@ -876,6 +927,15 @@ private fun InfoColumn(
                 onClick = onOpenArtwork,
                 label = stringResource(R.string.detail_artwork),
                 icon = R.drawable.ic_image,
+                variant = TvButtonVariant.Ghost,
+            )
+            // 2.4.15：手动标记已看/未看（剧集在选集区按当前焦点集切换）
+            TvButton(
+                onClick = onToggleWatched,
+                label = stringResource(
+                    if (watched) R.string.detail_mark_unwatched else R.string.detail_mark_watched,
+                ),
+                icon = if (watched) R.drawable.ic_close else R.drawable.ic_check_circle,
                 variant = TvButtonVariant.Ghost,
             )
             TvButton(

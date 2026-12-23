@@ -2043,6 +2043,14 @@ class LocalRepository(
         }
     }
 
+    override fun setWatched(entryId: String, file: MediaFile, watched: Boolean) {
+        val now = System.currentTimeMillis()
+        _playback.update { current ->
+            playbackWithManualWatched(current, entryId, file, watched, now)
+        }
+        savePlayback()
+    }
+
     override fun trackPrefOf(fileId: String): TrackPref? =
         _trackPrefs.value.lastOrNull { it.fileId == fileId }
 
@@ -2535,6 +2543,77 @@ internal fun playbackWithProgress(
     // 同一条目只留最新那条记录（filterNot + 追加 = 「替换或插入」），
     // 其它条目的记录原样保留——这正是并发下最容易被整体覆盖掉的部分
     return current.filterNot { it.entryId == entryId } + record
+}
+
+/**
+ * 手动标记已看 / 未看（2.4.15）的纯变换。
+ *
+ * 与 [playbackWithProgress] 一样必须是 `_playback.update {}` 的变换体：播放器 ticker
+ * 可能同时在写进度，读-改-写会互相覆盖。
+ *
+ * 语义：
+ * - 标已看：把文件并入 `watchedFiles`。当前记录文件被标记时进度置满（下次从头播）；
+ *   标记别的文件时保留当前播放记录的位置与进度（不抢「继续播放」），只更新已看集合。
+ * - 标未看：从 `watchedFiles` 移除。当前记录文件被取消时进度归零；若已看集合也空了，
+ *   整条记录移除，避免「继续观看」留一条 0% 的僵尸记录。
+ */
+internal fun playbackWithManualWatched(
+    current: List<PlaybackRecord>,
+    entryId: String,
+    file: MediaFile,
+    watched: Boolean,
+    now: Long,
+): List<PlaybackRecord> {
+    val existing = current.firstOrNull { it.entryId == entryId }
+    val baseWatched = existing?.watchedFiles.orEmpty()
+
+    if (watched) {
+        val watchedFiles = if (file.id in baseWatched) baseWatched else baseWatched + file.id
+        val rec = when {
+            existing == null -> {
+                val dur = file.durationMs.takeIf { it > 0L } ?: 1L
+                PlaybackRecord(
+                    entryId = entryId,
+                    fileId = file.id,
+                    positionMs = dur,
+                    durationMs = dur,
+                    updatedAt = now,
+                    watchedFiles = watchedFiles,
+                )
+            }
+            existing.fileId != file.id ->
+                existing.copy(watchedFiles = watchedFiles, updatedAt = now)
+            else -> {
+                val dur = existing.durationMs.takeIf { it > 0L }
+                    ?: file.durationMs.takeIf { it > 0L }
+                    ?: 1L
+                existing.copy(
+                    positionMs = dur,
+                    durationMs = dur,
+                    watchedFiles = watchedFiles,
+                    updatedAt = now,
+                )
+            }
+        }
+        return current.filterNot { it.entryId == entryId } + rec
+    }
+
+    if (existing == null) return current
+    val watchedFiles = baseWatched - file.id
+    val rec = if (existing.fileId == file.id) {
+        if (watchedFiles.isEmpty()) null
+        else existing.copy(
+            positionMs = 0L,
+            durationMs = 0L,
+            watchedFiles = watchedFiles,
+            updatedAt = now,
+        )
+    } else {
+        if (watchedFiles == baseWatched) existing
+        else existing.copy(watchedFiles = watchedFiles, updatedAt = now)
+    }
+    return if (rec == null) current.filterNot { it.entryId == entryId }
+    else current.filterNot { it.entryId == entryId } + rec
 }
 
 /**

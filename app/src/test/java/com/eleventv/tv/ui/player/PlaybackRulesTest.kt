@@ -251,4 +251,129 @@ class PlaybackRulesTest {
             PlaybackRules.endedHint(OsdMode.Info, OsdAction.PlayPause),
         )
     }
+
+    // ---------------- introSkipTarget（2.4.15） ----------------
+
+    @Test
+    fun `起播在片头范围内就跳到片头结束`() {
+        assertEquals(
+            90_000L,
+            PlaybackRules.introSkipTarget(
+                positionMs = 1_000L,
+                durationMs = 1_500_000L,
+                introMs = 90_000L,
+                alreadySkipped = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `超出起播触发窗口就不跳 避免续播被弹走`() {
+        assertNull(
+            PlaybackRules.introSkipTarget(
+                positionMs = PlaybackRules.INTRO_TRIGGER_WINDOW_MS + 1,
+                durationMs = 1_500_000L,
+                introMs = 90_000L,
+                alreadySkipped = false,
+            ),
+        )
+        // 触发窗口边界本身仍算
+        assertEquals(
+            90_000L,
+            PlaybackRules.introSkipTarget(
+                positionMs = PlaybackRules.INTRO_TRIGGER_WINDOW_MS,
+                durationMs = 1_500_000L,
+                introMs = 90_000L,
+                alreadySkipped = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `已跳过或片头为 0 时不重复跳`() {
+        assertNull(PlaybackRules.introSkipTarget(1_000L, 1_500_000L, 90_000L, alreadySkipped = true))
+        assertNull(PlaybackRules.introSkipTarget(1_000L, 1_500_000L, 0L, alreadySkipped = false))
+    }
+
+    @Test
+    fun `已经在片头之后就不跳`() {
+        assertNull(PlaybackRules.introSkipTarget(90_000L, 1_500_000L, 90_000L, alreadySkipped = false))
+    }
+
+    @Test
+    fun `短片或片头长到吃掉整集时不跳`() {
+        // 时长未知（直播/TS）：允许跳，因为没有「吃掉整集」的证据
+        assertEquals(90_000L, PlaybackRules.introSkipTarget(1_000L, 0L, 90_000L, alreadySkipped = false))
+        // 总长只比片头多 30 秒：不跳
+        assertNull(
+            PlaybackRules.introSkipTarget(
+                positionMs = 1_000L,
+                durationMs = 90_000L + PlaybackRules.MIN_SKIP_TAIL_MS,
+                introMs = 90_000L,
+                alreadySkipped = false,
+            ),
+        )
+    }
+
+    // ---------------- shouldSkipOutro（2.4.15） ----------------
+
+    @Test
+    fun `播放到片尾阈值就触发跳过`() {
+        assertTrue(
+            PlaybackRules.shouldSkipOutro(
+                positionMs = 1_410_000L,
+                durationMs = 1_500_000L,
+                outroMs = 90_000L,
+                alreadySkipped = false,
+            ),
+        )
+        // 刚到阈值
+        assertTrue(PlaybackRules.shouldSkipOutro(1_410_000L, 1_500_000L, 90_000L, alreadySkipped = false))
+        // 差 1ms 不触发
+        assertFalse(PlaybackRules.shouldSkipOutro(1_409_999L, 1_500_000L, 90_000L, alreadySkipped = false))
+    }
+
+    @Test
+    fun `片尾时长未知或过短时不触发`() {
+        assertFalse(PlaybackRules.shouldSkipOutro(1_410_000L, 0L, 90_000L, alreadySkipped = false))
+        assertFalse(PlaybackRules.shouldSkipOutro(1_410_000L, 1_500_000L, 0L, alreadySkipped = false))
+        // 总长 <= 片尾 + 30s：短片不直接跳完
+        assertFalse(
+            PlaybackRules.shouldSkipOutro(
+                positionMs = 10_000L,
+                durationMs = 90_000L + PlaybackRules.MIN_SKIP_TAIL_MS,
+                outroMs = 90_000L,
+                alreadySkipped = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `片尾只跳一次`() {
+        assertFalse(PlaybackRules.shouldSkipOutro(1_410_000L, 1_500_000L, 90_000L, alreadySkipped = true))
+    }
+
+    // ---------------- shouldPreloadNext（2.4.15） ----------------
+
+    @Test
+    fun `开关打开且有下一集时预加载`() {
+        assertTrue(
+            PlaybackRules.shouldPreloadNext(
+                preloadEnabled = true,
+                hasNext = true,
+                nextFileId = "e2",
+                preloadedFileId = null,
+            ),
+        )
+    }
+
+    @Test
+    fun `关闭开关 没有下一集 或已预加载过都不重复触发`() {
+        assertFalse(PlaybackRules.shouldPreloadNext(false, true, "e2", null))
+        assertFalse(PlaybackRules.shouldPreloadNext(true, false, "e2", null))
+        assertFalse(PlaybackRules.shouldPreloadNext(true, true, "", null))
+        assertFalse(PlaybackRules.shouldPreloadNext(true, true, "e2", "e2"))
+        // 换到另一集时下一集 id 变了，可以再预加载
+        assertTrue(PlaybackRules.shouldPreloadNext(true, true, "e3", "e2"))
+    }
 }
