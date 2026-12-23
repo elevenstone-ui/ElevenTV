@@ -41,11 +41,13 @@ import com.eleventv.tv.data.model.JobStatus
 import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.MediaRoot
 import com.eleventv.tv.data.model.SmbServer
+import com.eleventv.tv.data.local.LocalPaths
 import com.eleventv.tv.data.model.StorageProtocol
 import com.eleventv.tv.data.webdav.SslTrust
 import com.eleventv.tv.ui.TimeAgo
 import com.eleventv.tv.ui.labelRes
 import com.eleventv.tv.ui.components.ProtocolPicker
+import com.eleventv.tv.ui.components.LocalPathField
 import com.eleventv.tv.ui.components.TvButton
 import com.eleventv.tv.ui.components.TvButtonVariant
 import com.eleventv.tv.ui.components.TvDialog
@@ -259,6 +261,7 @@ fun ServerBlock(
                     StorageProtocol.SMB -> "SMB · \\\\${server.display}\\${server.share}"
                     StorageProtocol.WEBDAV -> "WebDAV · ${server.baseUrl}"
                     StorageProtocol.NFS -> "NFS · ${server.nfsUrl}"
+                    StorageProtocol.LOCAL -> "${stringResource(R.string.protocol_local)} · ${server.localRootPath}"
                 } + server.roots.takeIf { it.isNotEmpty() }?.joinToString(sep) { root ->
                     val slash = if (server.protocol == StorageProtocol.SMB) "\\" else "/"
                         slash + root.path.replace("/", slash) +
@@ -504,9 +507,20 @@ fun ServerEditorDialog(
 
     fun build() = SmbServer(
         id = initial?.id ?: ("srv-" + UUID.randomUUID().toString().take(8)),
-        name = name.trim().ifBlank { host.trim() },
-        host = host.trim(),
-        port = port.toIntOrNull()?.takeIf { it in 1..65535 } ?: defaultPortFor(protocol, tls),
+        name = name.trim().ifBlank {
+            if (protocol == StorageProtocol.LOCAL) {
+                LocalPaths.normalize(host).substringAfterLast('/').ifBlank { "本地存储" }
+            } else {
+                host.trim()
+            }
+        },
+        host = if (protocol == StorageProtocol.LOCAL) LocalPaths.normalize(host) else host.trim(),
+        // 本地存储不走网络：端口固定 0，不参与任何连接逻辑
+        port = if (protocol == StorageProtocol.LOCAL) {
+            0
+        } else {
+            port.toIntOrNull()?.takeIf { it in 1..65535 } ?: defaultPortFor(protocol, tls)
+        },
         // 切到 WebDAV 时**不清空** share：它虽然不再参与连接，但它是文件 id 的一段
         // （`serverId|share|path`）。清掉会让整库的 id 全变，播放记录随之失联。
         // 隐藏字段留着当 id 盐，是这里唯一刻意的取舍。
@@ -606,9 +620,12 @@ fun ServerEditorDialog(
         }
     }
 
-    // WebDAV 不需要共享名（路径直接在 URL 里），所以必填项随协议变
-    val valid = host.isNotBlank() &&
-        (protocol == StorageProtocol.WEBDAV || share.isNotBlank())
+    // WebDAV 不需要共享名（路径直接在 URL 里），本地存储只需要目录路径，所以必填项随协议变
+    val valid = if (protocol == StorageProtocol.LOCAL) {
+        LocalPaths.normalize(host).isNotBlank()
+    } else {
+        host.isNotBlank() && (protocol == StorageProtocol.WEBDAV || share.isNotBlank())
+    }
 
     TvDialog(
         title = stringResource(
@@ -676,26 +693,36 @@ fun ServerEditorDialog(
             },
         )
         VSpace(D.Lg)
-        Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
-            Box(Modifier.weight(1f)) {
-                TvTextField(
-                    value = host,
-                    onValueChange = { host = it },
-                    label = stringResource(R.string.server_editor_host),
-                    placeholder = stringResource(R.string.server_editor_host_ph),
-                )
-            }
-            Box(Modifier.width(96.dp)) {
-                TvTextField(
-                    value = port,
-                    onValueChange = { port = it },
-                    label = stringResource(R.string.server_editor_port),
-                    numberOnly = true,
-                )
+        if (protocol == StorageProtocol.LOCAL) {
+            LocalPathField(
+                value = host,
+                onValueChange = { host = it; error = null },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
+                Box(Modifier.weight(1f)) {
+                    TvTextField(
+                        value = host,
+                        onValueChange = { host = it },
+                        label = stringResource(R.string.server_editor_host),
+                        placeholder = stringResource(R.string.server_editor_host_ph),
+                    )
+                }
+                Box(Modifier.width(96.dp)) {
+                    TvTextField(
+                        value = port,
+                        onValueChange = { port = it },
+                        label = stringResource(R.string.server_editor_port),
+                        numberOnly = true,
+                    )
+                }
             }
         }
         VSpace(D.Lg)
-        if (protocol == StorageProtocol.SMB) {
+        if (protocol == StorageProtocol.LOCAL) {
+            // 本地存储没有共享名 / 路径前缀 / 账号密码
+        } else if (protocol == StorageProtocol.SMB) {
             TvTextField(
                 value = share,
                 onValueChange = { share = it },
@@ -773,7 +800,7 @@ fun ServerEditorDialog(
                 checked = nfsPipelined,
                 onToggle = { nfsPipelined = !nfsPipelined },
             )
-        } else {
+        } else if (protocol != StorageProtocol.LOCAL) {
             Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
                 Box(Modifier.weight(1f)) {
                     TvTextField(
@@ -830,7 +857,13 @@ fun ServerEditorDialog(
             value = root,
             onValueChange = { root = it },
             label = stringResource(R.string.server_editor_roots),
-            placeholder = stringResource(R.string.server_editor_roots_ph),
+            placeholder = stringResource(
+                if (protocol == StorageProtocol.LOCAL) {
+                    R.string.server_editor_roots_local_ph
+                } else {
+                    R.string.server_editor_roots_ph
+                },
+            ),
         )
         VSpace(D.Lg)
         TvTextField(

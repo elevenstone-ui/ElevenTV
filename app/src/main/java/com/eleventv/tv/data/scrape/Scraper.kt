@@ -106,10 +106,19 @@ class Scraper(private val settings: AppSettings) {
                     TmdbSource.detailOutcome(hit, entry.kind, settings, seasons)
                 }.getOrNull() ?: TmdbSource.DetailOutcome(null, text(TextId.TMDB_REQUEST_ERROR))
                 if (detail.result != null) {
-                    return applyResult(
-                        entry,
-                        enrich(entry, detail.result, query, isMovie = hit.mediaType == "movie"),
-                    )
+                    var result = enrich(entry, detail.result, query, isMovie = hit.mediaType == "movie")
+                    // 2.4.16：动漫条目在 TMDB 命中后再查 Bangumi，用其中文标题/简介/分集标题覆盖；
+                    // 只对看起来是动漫的条目发请求，普通影视库不会多出 Bangumi 请求
+                    if (settings.bangumiScrapeEnabled && looksLikeAnime(entry)) {
+                        val bgm = runCatchingCancellable {
+                            BangumiSource.searchAndFetch(queries, entry, settings)
+                        }.getOrNull()
+                        if (bgm != null) {
+                            Log.i(TAG, "Bangumi 命中动漫条目：${entry.displayTitle} → ${bgm.title}")
+                            result = mergeAnimeResults(result, bgm, settings.scrapeInChinese)
+                        }
+                    }
+                    return applyResult(entry, result)
                 }
                 // 把数据源记录的原因带上（429 / 401 / 连不上 / 解析失败）。
                 // 只写片名的话，清单里 71 条全是「详情拉取失败」，仍然分不出
@@ -131,6 +140,18 @@ class Scraper(private val settings: AppSettings) {
         }
 
         failures[entry.id] = reason ?: ScrapeFailure.Unknown
+
+        // 2.4.16：开了 Bangumi 时，TMDB 完全没命中先试 Bangumi（动漫条目命中率高、有分集标题）
+        if (settings.bangumiScrapeEnabled) {
+            val bgm = runCatchingCancellable {
+                BangumiSource.searchAndFetch(queries, entry, settings)
+            }.getOrNull()
+            if (bgm != null) {
+                Log.i(TAG, "TMDB 未命中，改用 Bangumi：${queries.firstOrNull()} → ${bgm.title}")
+                failures.remove(entry.id)
+                return applyResult(entry, bgm)
+            }
+        }
 
         // TMDB 完全没救时才降级豆瓣：它只能给中文标题/简介/评分，没有分集元数据
         val doubanQuery = queries.first()
@@ -165,6 +186,16 @@ class Scraper(private val settings: AppSettings) {
      * 拉详情失败时仍保留「标题/年份/海报/评分」兜底 + 锁定，让用户的手选不被丢。
      */
     suspend fun lockTo(entry: LibraryEntry, hit: ScrapeHit): LibraryEntry {
+        // 2.4.16：Bangumi 候选直接拉 Bangumi 详情写回；切到 Bangumi 时清掉旧 TMDB/IMDb 身份，
+        // 避免「当前匹配」标记与图片候选仍指向上一部作品
+        if (hit.source == "Bangumi") {
+            val detail = runCatchingCancellable {
+                BangumiSource.detail(hit.id, entry, settings)
+            }.getOrNull()
+            val result = detail ?: fromHit(hit)
+            val base = entry.clearArtworkLocks().copy(tmdbId = null, imdbId = null)
+            return applyResult(base, result).copy(matchLocked = true, matchUnlocked = false)
+        }
         // 季数按**候选的媒体类型**决定，不按条目 kind：条目可能被解析成 MOVIE
         // （比如圣诞特别集没季号、被当成独立电影），用户手挑了 tv 端点的候选，
         // 若仍传空季数就拉不到分集元数据（2026-11-25 万物生灵圣诞特别集）。
@@ -192,7 +223,7 @@ class Scraper(private val settings: AppSettings) {
 
         // 改选到另一部作品：旧作品的手动海报/背景图/单集剧照锁不再适用，先全部清掉，
         // 让新候选带来的图片写回（与解除匹配锁定时同一语义）。
-        val base = entry.clearArtworkLocks()
+        val base = entry.clearArtworkLocks().copy(bangumiId = null)
         return applyResult(base, result).copy(matchLocked = true, matchUnlocked = false)
     }
 
@@ -224,7 +255,21 @@ class Scraper(private val settings: AppSettings) {
                 if (seen.add(hitKey(hit))) merged.add(hit)
             }
         }
-        return orderCandidates(merged, entry.tmdbId, limit)
+        // 2.4.16：Bangumi 候选并入（按 source+mediaType+id 去重；TMDB 候选在前）
+        // 只对看起来是动漫或已由 Bangumi 匹配过的条目发请求，普通影视不白花 7 次 POST；
+        // 其他条目想手动挑 Bangumi 候选，可以用详情页的关键词搜索（searchHits 也含 Bangumi）
+        if (settings.bangumiScrapeEnabled && (looksLikeAnime(entry) || entry.bangumiId != null)) {
+            for (query in searchQueries(entry)) {
+                val outcome = runCatchingCancellable {
+                    BangumiSource.searchOutcome(query, entry.kind)
+                }.getOrNull() ?: continue
+                if (outcome.requestFailed || outcome.hits.isEmpty()) continue
+                for (hit in rankHits(outcome.hits, query, entry.year, entry.kind)) {
+                    if (seen.add(hitKey(hit))) merged.add(hit)
+                }
+            }
+        }
+        return orderCandidates(merged, entry.tmdbId, limit, currentBangumiId = entry.bangumiId)
     }
 
     /**
@@ -342,6 +387,14 @@ class Scraper(private val settings: AppSettings) {
         // 主端点结果放前面（kind 一致优先）
         (primary?.hits.orEmpty() + swapped?.hits.orEmpty()).forEach { hit ->
             if (seen.add(hitKey(hit))) merged.add(hit)
+        }
+        if (settings.bangumiScrapeEnabled) {
+            val bgm = runCatchingCancellable {
+                BangumiSource.searchOutcome(keyword, entry.kind)
+            }.getOrNull()
+            bgm?.hits.orEmpty().forEach { hit ->
+                if (seen.add(hitKey(hit))) merged.add(hit)
+            }
         }
         val ranked = rankHits(merged, keyword, entry.year, entry.kind)
         return ranked.take(limit)
@@ -553,7 +606,17 @@ class Scraper(private val settings: AppSettings) {
         }
 
     /** 详情接口失败时的兜底：搜索结果里本来就有标题、年份、海报、均分。 */
-    private fun fromHit(hit: ScrapeHit): ScrapeResult = ScrapeResult(
+    private fun fromHit(hit: ScrapeHit): ScrapeResult = if (hit.source == "Bangumi") {
+        ScrapeResult(
+            title = hit.title,
+            originalTitle = hit.originalTitle,
+            year = hit.year,
+            rating = hit.voteAverage?.takeIf { it > 0 },
+            posterUrl = hit.posterUrl,
+            bangumiId = hit.id,
+            source = "Bangumi",
+        )
+    } else ScrapeResult(
         title = hit.title,
         originalTitle = hit.originalTitle,
         year = hit.year,
@@ -626,6 +689,7 @@ class Scraper(private val settings: AppSettings) {
             tmdbId = r.tmdbId ?: entry.tmdbId,
             imdbId = r.imdbId ?: entry.imdbId,
             doubanId = r.doubanId ?: entry.doubanId,
+            bangumiId = r.bangumiId ?: entry.bangumiId,
             // 总集数：TMDB 给得出，豆瓣常常给不出；拿不到时保留上一次刮削到的值，
             // 别因为一次豆瓣降级就把已经显示的「共 N 集」抹掉。
             totalEpisodes = r.totalEpisodes ?: entry.totalEpisodes,
@@ -760,4 +824,77 @@ internal fun mergeSeasonOverviews(
     }
     merged.putAll(fresh)
     return merged
+}
+
+/**
+ * 条目看起来像动漫（2.4.16，Bangumi 源自动启用判据）。
+ *
+ * 三条任一成立即可：标题/路径含日文假名（平假名/片假名）；路径或文件名带「动画 / 动漫 /
+ * 番剧 / 新番 / Anime」目录或关键词；字幕组式的连续方括号命名（`[组][片名][01]`）。
+ * 这是「宁可多查一次 Bangumi，也别漏掉动漫」的宽松判据——Bangumi 只收动画条目，
+ * 误判的普通影视在 Bangumi 搜索基本 0 命中，不会覆盖 TMDB 结果。
+ */
+internal fun looksLikeAnime(entry: LibraryEntry): Boolean {
+    val texts = buildList {
+        add(entry.rawTitle)
+        entry.files.take(8).forEach { add(it.fileName); add(it.path) }
+    }
+    if (texts.any { s -> s.any { it in '\u3040'..'\u30ff' } }) return true
+    if (texts.any { s -> ANIME_KEYWORDS.any { kw -> s.contains(kw, ignoreCase = true) } }) return true
+    return texts.any { FANSUB_BRACKET.containsMatchIn(it) }
+}
+
+private val ANIME_KEYWORDS = listOf("动画", "动漫", "番剧", "新番", "Anime")
+
+/** 字幕组命名：行首连续两组方括号（`[BeanSub][Shingeki no Kyojin][01]`） */
+private val FANSUB_BRACKET = Regex("""^\s*[\[【][^\]】]+[\]】]\s*[\[【][^\]】]+[\]】]""")
+
+/**
+ * 动漫条目同时命中 TMDB 与 Bangumi 时的合并（2.4.16）。
+ *
+ * 中文刮削：Bangumi 的标题 / 简介 / 评分 / 海报 / 分集标题 / 标签优先（它对动漫的
+ * 中文文案更准），TMDB 补背景图、演员、系列、TMDB id、单集剧照等它没有的字段；
+ * 非中文刮削：保持 TMDB 结果不动（Bangumi 没有英文文案，混进来只会中英混杂）。
+ */
+internal fun mergeAnimeResults(tmdb: ScrapeResult, bgm: ScrapeResult, zh: Boolean): ScrapeResult {
+    if (!zh) return tmdb
+    val episodes = LinkedHashMap<String, EpisodeScrape>()
+    for (key in tmdb.episodes.keys + bgm.episodes.keys) {
+        val t = tmdb.episodes[key]
+        val b = bgm.episodes[key]
+        episodes[key] = when {
+            t == null -> b ?: continue
+            b == null -> t
+            else -> EpisodeScrape(
+                title = b.title?.takeIf { it.isNotBlank() } ?: t.title,
+                overview = b.overview?.takeIf { it.isNotBlank() } ?: t.overview,
+                stillUrl = t.stillUrl,
+                rating = t.rating,
+            )
+        }
+    }
+    return bgm.copy(
+        title = bgm.title?.takeIf { it.isNotBlank() } ?: tmdb.title,
+        originalTitle = bgm.originalTitle?.takeIf { it.isNotBlank() } ?: tmdb.originalTitle,
+        year = bgm.year ?: tmdb.year,
+        overview = bgm.overview?.takeIf { it.isNotBlank() } ?: tmdb.overview,
+        rating = bgm.rating ?: tmdb.rating,
+        posterUrl = bgm.posterUrl?.takeIf { it.isNotBlank() } ?: tmdb.posterUrl,
+        totalEpisodes = bgm.totalEpisodes ?: tmdb.totalEpisodes,
+        tmdbId = tmdb.tmdbId ?: bgm.tmdbId,
+        imdbId = tmdb.imdbId ?: bgm.imdbId,
+        backdropUrl = tmdb.backdropUrl ?: bgm.backdropUrl,
+        genres = bgm.genres.ifEmpty { tmdb.genres },
+        tags = bgm.tags.ifEmpty { tmdb.tags },
+        cast = tmdb.cast.ifEmpty { bgm.cast },
+        runtimeMin = tmdb.runtimeMin ?: bgm.runtimeMin,
+        franchise = tmdb.franchise ?: bgm.franchise,
+        seasonOverviews = tmdb.seasonOverviews + bgm.seasonOverviews,
+        seasonPosters = tmdb.seasonPosters + bgm.seasonPosters,
+        seasonEpisodeCounts = tmdb.seasonEpisodeCounts + bgm.seasonEpisodeCounts,
+        episodes = episodes,
+        fetchedSeasons = tmdb.fetchedSeasons + bgm.fetchedSeasons,
+        episodeStillFallback = tmdb.episodeStillFallback ?: bgm.episodeStillFallback,
+        source = "Bangumi",
+    )
 }

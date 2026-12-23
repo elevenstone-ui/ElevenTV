@@ -46,11 +46,13 @@ import com.eleventv.tv.R
 import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.MediaRoot
 import com.eleventv.tv.data.model.SmbServer
+import com.eleventv.tv.data.local.LocalPaths
 import com.eleventv.tv.data.model.StorageProtocol
 import com.eleventv.tv.data.smb.SmbEntry
 import com.eleventv.tv.data.webdav.SslTrust
 import com.eleventv.tv.ui.labelRes
 import com.eleventv.tv.ui.components.BrandLogo
+import com.eleventv.tv.ui.components.LocalPathField
 import com.eleventv.tv.ui.components.ChoiceRow
 import com.eleventv.tv.ui.components.ProtocolPicker
 import com.eleventv.tv.ui.components.ToggleRow
@@ -136,9 +138,19 @@ fun OnboardingScreen(
 
     fun buildServer() = SmbServer(
         id = serverId,
-        name = name.trim().ifBlank { host.trim() },
-        host = host.trim(),
-        port = port.toIntOrNull()?.takeIf { it in 1..65535 } ?: defaultPortFor(protocol, tls),
+        name = name.trim().ifBlank {
+            if (protocol == StorageProtocol.LOCAL) {
+                LocalPaths.normalize(host).substringAfterLast('/').ifBlank { "本地存储" }
+            } else {
+                host.trim()
+            }
+        },
+        host = if (protocol == StorageProtocol.LOCAL) LocalPaths.normalize(host) else host.trim(),
+        port = if (protocol == StorageProtocol.LOCAL) {
+            0
+        } else {
+            port.toIntOrNull()?.takeIf { it in 1..65535 } ?: defaultPortFor(protocol, tls)
+        },
         // 切到 WebDAV 也不清空：share 同时是文件 id 的一段，清掉等于整库换 id
         share = if (protocol == StorageProtocol.NFS) {
             com.eleventv.tv.data.nfs.NfsPaths.normalizeExport(share)
@@ -159,8 +171,11 @@ fun OnboardingScreen(
         },
     )
 
-    val valid = host.isNotBlank() &&
-        (protocol == StorageProtocol.WEBDAV || share.isNotBlank())
+    val valid = if (protocol == StorageProtocol.LOCAL) {
+        LocalPaths.normalize(host).isNotBlank()
+    } else {
+        host.isNotBlank() && (protocol == StorageProtocol.WEBDAV || share.isNotBlank())
+    }
 
     // onFailure 的 lambda 不是 composable 上下文，兜底文案先取出来
     val readDirFail = stringResource(R.string.ob_read_dir_fail)
@@ -463,30 +478,41 @@ private fun ConnectionForm(
     ) {
         ProtocolPicker(selected = protocol, onSelect = onProtocol)
         VSpace(D.Xl)
-        Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
-            Box(Modifier.weight(1f)) {
-                TvTextField(
-                    value = host,
-                    onValueChange = onHost,
-                    label = stringResource(R.string.ob_host),
-                    placeholder = stringResource(R.string.ob_host_ph),
-                    modifier = Modifier.focusRequester(firstFocus),
-                )
-            }
-            Box(Modifier.width(110.dp)) {
-                TvTextField(
-                    value = port,
-                    onValueChange = onPort,
-                    label = stringResource(R.string.ob_port),
-                    placeholder = protocol.defaultPort.toString(),
-                    numberOnly = true,
-                )
+        if (protocol == StorageProtocol.LOCAL) {
+            LocalPathField(
+                value = host,
+                onValueChange = onHost,
+                modifier = Modifier.fillMaxWidth(),
+                focusRequester = firstFocus,
+            )
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
+                Box(Modifier.weight(1f)) {
+                    TvTextField(
+                        value = host,
+                        onValueChange = onHost,
+                        label = stringResource(R.string.ob_host),
+                        placeholder = stringResource(R.string.ob_host_ph),
+                        modifier = Modifier.focusRequester(firstFocus),
+                    )
+                }
+                Box(Modifier.width(110.dp)) {
+                    TvTextField(
+                        value = port,
+                        onValueChange = onPort,
+                        label = stringResource(R.string.ob_port),
+                        placeholder = protocol.defaultPort.toString(),
+                        numberOnly = true,
+                    )
+                }
             }
         }
 
         VSpace(D.Xl)
 
-        if (protocol == StorageProtocol.SMB) {
+        if (protocol == StorageProtocol.LOCAL) {
+            // 本地 / USB 存储不需要共享名、路径前缀或账号密码
+        } else if (protocol == StorageProtocol.SMB) {
             TvTextField(
                 value = share,
                 onValueChange = onShare,
@@ -562,7 +588,7 @@ private fun ConnectionForm(
 
         VSpace(D.Xl)
 
-        if (protocol != StorageProtocol.NFS) {
+        if (protocol != StorageProtocol.NFS && protocol != StorageProtocol.LOCAL) {
             Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
                 Box(Modifier.weight(1f)) {
                     TvTextField(
@@ -652,10 +678,10 @@ private fun ConnectionForm(
             if (!valid) {
                 TvText(
                     text = stringResource(
-                        if (protocol == StorageProtocol.WEBDAV) {
-                            R.string.ob_host_required
-                        } else {
-                            R.string.ob_host_share_required
+                        when (protocol) {
+                            StorageProtocol.WEBDAV -> R.string.ob_host_required
+                            StorageProtocol.LOCAL -> R.string.ob_local_required
+                            else -> R.string.ob_host_share_required
                         },
                     ),
                     style = T.Caption,

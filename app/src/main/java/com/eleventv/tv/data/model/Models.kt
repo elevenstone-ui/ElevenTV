@@ -263,21 +263,32 @@ object MediaRootSerializer : KSerializer<MediaRoot> {
 enum class StorageProtocol {
     SMB,
     WEBDAV,
-    NFS;
+    NFS,
+
+    /**
+     * 本机 / USB 存储（2.4.16）。
+     *
+     * 不联网：直接按绝对路径读设备上的目录（内部存储 `/storage/emulated/0`、
+     * U 盘/SD 卡 `/storage/XXXX-XXXX`）。[SmbServer.host] 复用为本地根目录的绝对路径，
+     * [SmbServer.share] 留空，其余网络字段忽略；Android 11+ 需要「所有文件访问权限」。
+     */
+    LOCAL;
 
     val label: String
         get() = when (this) {
             SMB -> "SMB"
             WEBDAV -> "WebDAV"
             NFS -> "NFS"
+            LOCAL -> "Local"
         }
 
-    /** 该协议的默认端口 */
+    /** 该协议的默认端口（本地存储不走网络，恒为 0） */
     val defaultPort: Int
         get() = when (this) {
             SMB -> 445
             WEBDAV -> 5005
             NFS -> 2049
+            LOCAL -> 0
         }
 }
 
@@ -337,7 +348,21 @@ data class SmbServer(
      */
     val lastScanAt: Long = 0,
 ) {
-    val display: String get() = if (port == 445) host else "$host:$port"
+    val display: String
+        get() = when {
+            protocol == StorageProtocol.LOCAL -> localRootPath.ifBlank { host.trim() }
+            port == 445 -> host
+            else -> "$host:$port"
+        }
+
+    /** 本地存储的根目录绝对路径（仅 [StorageProtocol.LOCAL] 使用；空 = 未配置） */
+    val localRootPath: String
+        get() {
+            val t = host.trim().replace('\\', '/')
+            if (t.isEmpty()) return ""
+            val collapsed = t.replace(Regex("/+"), "/")
+            return if (collapsed.length > 1) collapsed.trimEnd('/') else collapsed
+        }
 
     /**
      * WebDAV 根 URL。
@@ -519,6 +544,8 @@ data class LibraryEntry(
     val tmdbId: Int? = null,
     val imdbId: String? = null,
     val doubanId: String? = null,
+    /** Bangumi 条目 id（2.4.16）：来源为 Bangumi 时写入，重新匹配弹窗据此标记「当前匹配」 */
+    val bangumiId: Int? = null,
     /** 季简介：seasonNumber → overview */
     val seasonOverviews: Map<Int, String> = emptyMap(),
     val seasonPosters: Map<Int, String> = emptyMap(),
@@ -845,6 +872,16 @@ data class AppSettings(
      */
     val scrapeLanguage: String = "zh",
     val preferChineseTitle: Boolean = true,
+    /**
+     * Bangumi 动漫刮削源（2.4.16）。
+     *
+     * 打开后：动漫风格的条目（标题/路径含日文假名、番剧目录或字幕组方括号命名）在 TMDB
+     * 命中后还会再查一次 Bangumi，用它的中文标题、简介、评分、海报与分集标题覆盖（英文
+     * 刮削时不覆盖文案）；TMDB 完全没命中时也会先试 Bangumi 再降级豆瓣；「重新匹配」候选
+     * 与关键词搜索同样并入 Bangumi 结果。非动漫条目不会被这条路径打扰。
+     * 默认开；老设置没有此字段时走默认 true。
+     */
+    val bangumiScrapeEnabled: Boolean = true,
     val autoScrapeAfterScan: Boolean = true,
     /**
      * 导入本地 NFO：扫描时读取影片文件夹里的 movie.nfo / tvshow.nfo / 单集 NFO。

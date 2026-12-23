@@ -43,6 +43,8 @@ import com.eleventv.tv.data.model.text
 import com.eleventv.tv.data.model.userText
 import com.eleventv.tv.data.nfo.NfoImporter
 import com.eleventv.tv.data.nfo.NfoWriter
+import com.eleventv.tv.data.local.LocalPaths
+import com.eleventv.tv.data.local.LocalStorage
 import com.eleventv.tv.data.nfs.NfsStorage
 import com.eleventv.tv.data.scan.Scanner
 import com.eleventv.tv.data.scan.needsPeriodicFullCheck
@@ -510,6 +512,19 @@ class LocalRepository(
                     }
                     server
                 }
+
+                // 本地 / USB：确认根目录存在且可读，逐根列一遍（2.4.16）
+                StorageProtocol.LOCAL -> {
+                    val base = LocalPaths.resolve(server.localRootPath, "")
+                    if (!base.isDirectory) throw java.io.IOException("目录不存在或不是文件夹：${base.path}")
+                    LocalStorage(server).use { local ->
+                        server.roots.forEach { root ->
+                            val items = local.list(root.path)
+                            Log.i(TAG, "连接成功：本地 ${base.path} 根「${root.path}」${items.size} 项")
+                        }
+                    }
+                    server
+                }
             }
         }
     }
@@ -531,6 +546,7 @@ class LocalRepository(
                     StorageProtocol.SMB -> measureSmbThroughput(server)
                     StorageProtocol.WEBDAV -> measureDavThroughput(server)
                     StorageProtocol.NFS -> measureNfsThroughput(server)
+                    StorageProtocol.LOCAL -> measureLocalThroughput(server)
                 }
             }.onFailure { Log.w(TAG, "测速失败（不影响连通性结论）：${it.message}") }
                 .getOrNull()
@@ -627,6 +643,41 @@ class LocalRepository(
                 nfs.list(dir).map { SpeedItem(it.name, it.isDirectory, it.sizeBytes) }
             }
         }
+    }
+
+    private fun pickSpeedFileLocal(server: SmbServer): Pair<String, Long>? {
+        return LocalStorage(server).use { local ->
+            bfsSpeedFile(server.roots.map { it.path }) { dir ->
+                local.list(dir).map { SpeedItem(it.name, it.isDirectory, it.sizeBytes) }
+            }
+        }
+    }
+
+    /** 本地 / USB 测速：BFS 挑一个视频文件，顺序读满样本量算 MB/s（2.4.16） */
+    private fun measureLocalThroughput(server: SmbServer): ThroughputSample? {
+        val target = pickSpeedFileLocal(server) ?: return null
+        val file = LocalPaths.resolve(server.localRootPath, target.first)
+        if (!file.isFile) return null
+        val bytes = ByteArray(SPEED_SAMPLE_BYTES.toInt())
+        return runCatching {
+            file.inputStream().use { input ->
+                val start = System.nanoTime()
+                var got = 0L
+                while (got < SPEED_SAMPLE_BYTES) {
+                    val n = input.read(bytes, 0, minOf(bytes.size.toLong(), SPEED_SAMPLE_BYTES - got).toInt())
+                    if (n <= 0) break
+                    got += n
+                }
+                val elapsedMs = (System.nanoTime() - start) / 1_000_000L
+                if (got <= 0 || elapsedMs <= 0) return null
+                ThroughputSample(
+                    mbPerSec = got / 1_000_000.0 / (elapsedMs / 1000.0),
+                    bytesRead = got,
+                    elapsedMs = elapsedMs,
+                    samplePath = target.first,
+                )
+            }
+        }.getOrNull()
     }
 
     /** NFS 测速：同一会话里先 BFS 挑文件，再按 READ 分块读满样本量 */
@@ -728,6 +779,17 @@ class LocalRepository(
                     }
                     StorageProtocol.NFS -> NfsStorage(server).use { nfs ->
                         nfs.list(path).map {
+                            SmbEntry(
+                                name = it.name,
+                                isDirectory = it.isDirectory,
+                                sizeBytes = it.sizeBytes,
+                                modifiedAt = it.modifiedAt,
+                                createdAt = it.createdAt,
+                            )
+                        }
+                    }
+                    StorageProtocol.LOCAL -> LocalStorage(server).use { local ->
+                        local.list(path).map {
                             SmbEntry(
                                 name = it.name,
                                 isDirectory = it.isDirectory,
@@ -1357,7 +1419,7 @@ class LocalRepository(
                     franchisePosterLocked = false,
                     // 身份与聚合字段一并清空：否则「系列」页仍残留旧系列、重新匹配弹窗
                     // 仍把旧 tmdbId 标成「当前匹配」（B-12）
-                    tmdbId = null, imdbId = null, doubanId = null,
+                    tmdbId = null, imdbId = null, doubanId = null, bangumiId = null,
                     franchise = null, totalEpisodes = null, seasonEpisodeCounts = emptyMap(),
                     runtimeMin = null,
                 )
@@ -1494,6 +1556,16 @@ class LocalRepository(
                 StorageProtocol.NFS -> NfsStorage(server).use { nfs ->
                     runBounded(entries, NFO_EXPORT_CONCURRENCY) { (path, bytes) ->
                         runCatching { nfs.write(path, bytes) }
+                            .onSuccess { ok.incrementAndGet() }
+                            .onFailure { e ->
+                                failed.incrementAndGet()
+                                Log.w(TAG, "NFO 写入失败：${server.display} $path：${e.message}")
+                            }
+                    }
+                }
+                StorageProtocol.LOCAL -> LocalStorage(server).use { local ->
+                    runBounded(entries, NFO_EXPORT_CONCURRENCY) { (path, bytes) ->
+                        runCatching { local.write(path, bytes) }
                             .onSuccess { ok.incrementAndGet() }
                             .onFailure { e ->
                                 failed.incrementAndGet()
@@ -1728,6 +1800,7 @@ class LocalRepository(
             tmdbId = old.tmdbId,
             imdbId = old.imdbId,
             doubanId = old.doubanId,
+            bangumiId = old.bangumiId,
             seasonOverviews = old.seasonOverviews,
             seasonPosters = old.seasonPosters,
             scrapedAt = old.scrapedAt,

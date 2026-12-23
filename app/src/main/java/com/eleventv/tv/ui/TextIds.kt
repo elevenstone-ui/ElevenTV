@@ -68,6 +68,9 @@ fun TextId.resRef(): ResRef = when (this) {
     TextId.MISS_NONE -> ResRef.Str(R.string.miss_none)
     TextId.MISS_NO_REASON -> ResRef.Str(R.string.diag_no_reason)
 
+    // ---------------- Bangumi（2.4.16） ----------------
+    TextId.BANGUMI_REQUEST_ERROR -> ResRef.Str(R.string.bangumi_request_error)
+
     // ---------------- TMDB 传输层 ----------------
     TextId.TMDB_NO_CRED -> ResRef.Str(R.string.tmdb_no_cred)
     TextId.TMDB_RATE_LIMITED -> ResRef.Str(R.string.tmdb_rate_limited_fmt)
@@ -106,6 +109,8 @@ fun TextId.resRef(): ResRef = when (this) {
     TextId.DIAG_HTTP_401 -> ResRef.Str(R.string.netdiag_http_401_fmt)
     TextId.DIAG_DOUBAN -> ResRef.Str(R.string.netdiag_douban)
     TextId.DIAG_DOUBAN_OK -> ResRef.Str(R.string.netdiag_douban_ok)
+    TextId.DIAG_BANGUMI -> ResRef.Str(R.string.netdiag_bangumi)
+    TextId.DIAG_BANGUMI_SKIP -> ResRef.Str(R.string.netdiag_bangumi_skip)
 
     // ---------------- 备份 / 恢复 ----------------
     TextId.BACKUP_RENAME_FAILED -> ResRef.Str(R.string.backup_rename_failed)

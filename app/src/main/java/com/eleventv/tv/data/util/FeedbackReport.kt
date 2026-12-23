@@ -56,6 +56,7 @@ object FeedbackReport {
         appendLine()
         appendLine("【功能开关】")
         appendLine("刮削：${yesNo(settings.scrapeEnabled)}（扫描后自动刮削：${yesNo(settings.autoScrapeAfterScan)}）")
+        appendLine("Bangumi 动漫刮削源：${yesNo(settings.bangumiScrapeEnabled)}")
         appendLine("导入本地 NFO：${yesNo(settings.nfoImportEnabled)}")
         appendLine("增量扫描：${yesNo(settings.incrementalScan)}")
         appendLine("自定义 TMDB 密钥：${configured(settings.tmdbApiKey)}")
@@ -67,9 +68,11 @@ object FeedbackReport {
         appendLine()
         appendLine("【服务器】共 ${servers.size} 台")
         servers.forEach { s ->
+            val isLocal = s.protocol == com.eleventv.tv.data.model.StorageProtocol.LOCAL
             appendLine(
-                "- ${s.name.ifBlank { "未命名" }}：${s.protocol.name} :${s.port}" +
-                    "，${hostKind(s.host)}" +
+                "- ${s.name.ifBlank { "未命名" }}：${s.protocol.name}" +
+                    // 脱敏报告不带路径：本地来源只报协议名，不写目录
+                    (if (isLocal) "" else " :${s.port}，${hostKind(s.host)}") +
                     "，启用=${yesNo(s.enabled)}" +
                     (if (s.protocol == com.eleventv.tv.data.model.StorageProtocol.WEBDAV) {
                         "，HTTPS=${yesNo(s.tls)}，证书指纹=${if (s.tlsFingerprint.isNotBlank()) "已信任" else "未信任"}"

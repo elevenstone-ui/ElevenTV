@@ -482,7 +482,12 @@ fun ProtocolPicker(
         StorageProtocol.entries.forEach { p ->
             TvButton(
                 onClick = { onSelect(p) },
-                label = p.label,
+                // 「本地」按界面语言显示，其余协议名是品牌名不翻译（2.4.16）
+                label = if (p == StorageProtocol.LOCAL) {
+                    stringResource(R.string.protocol_local)
+                } else {
+                    p.label
+                },
                 variant = if (p == selected) TvButtonVariant.Primary else TvButtonVariant.Ghost,
             )
         }
@@ -500,6 +505,7 @@ fun ProtocolPicker(
                     R.string.protocol_port_nfs_fmt,
                     StorageProtocol.NFS.defaultPort,
                 )
+                StorageProtocol.LOCAL -> stringResource(R.string.protocol_local_hint)
             },
             style = T.Caption,
             color = C.Text3,

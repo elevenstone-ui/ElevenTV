@@ -193,7 +193,13 @@ fun StorageHealthScreen(
                 }
                 SettingsCard(title = server.name) {
                     TvText(
-                        text = "${server.display} · ${server.protocol.label} · ${stringResource(statusRes)}",
+                        text = "${server.display} · " +
+                            (if (server.protocol == com.eleventv.tv.data.model.StorageProtocol.LOCAL) {
+                                stringResource(R.string.protocol_local)
+                            } else {
+                                server.protocol.label
+                            }) +
+                            " · ${stringResource(statusRes)}",
                         style = T.Body2,
                         color = statusColor,
                         maxLines = 2,

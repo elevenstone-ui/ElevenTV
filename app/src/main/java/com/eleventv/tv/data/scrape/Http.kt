@@ -18,6 +18,8 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dns
 import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -590,6 +592,39 @@ object Http {
             }
         } catch (e: CancellationException) {
             // 取消必须继续上抛：吞掉会让外层以为「请求失败了」，继续走回落缓存的逻辑
+            throw e
+        } catch (e: Exception) {
+            logW("请求失败 ${url.redact()}：${e.message}")
+            0 to null
+        }
+    }
+
+    /**
+     * 发起 POST（JSON 请求体），返回 `状态码 to 响应体`；异常时状态码为 0。
+     *
+     * 与 [getWithStatus] 同一套可取消执行、有界读取与日志脱敏；Bangumi 的搜索接口只收
+     * POST JSON（v0 `/search/subjects`），GET 带关键词会 404。
+     */
+    suspend fun postWithStatus(
+        url: String,
+        jsonBody: String,
+        headers: Map<String, String> = emptyMap(),
+    ): Pair<Int, String?> = withContext(Dispatchers.IO) {
+        try {
+            val body = jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType())
+            val builder = Request.Builder().url(url).post(body)
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            executeCancellable(builder.build()).use { resp ->
+                val respBody = resp.body ?: return@use resp.code to null
+                val text = readBoundedText(respBody)
+                if (text == null) {
+                    logW("响应体超过 ${MAX_BODY_BYTES} 字节上限，已放弃：${url.redact()}")
+                    0 to null
+                } else {
+                    resp.code to text
+                }
+            }
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             logW("请求失败 ${url.redact()}：${e.message}")

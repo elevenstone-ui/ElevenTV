@@ -113,6 +113,9 @@ enum class TextId {
     MISS_NONE,
     MISS_NO_REASON,
 
+    // ---------------- Bangumi（2.4.16） ----------------
+    BANGUMI_REQUEST_ERROR,
+
     // ---------------- TMDB 传输层 ----------------
     TMDB_NO_CRED,
     TMDB_RATE_LIMITED,
@@ -151,6 +154,8 @@ enum class TextId {
     DIAG_HTTP_401,
     DIAG_DOUBAN,
     DIAG_DOUBAN_OK,
+    DIAG_BANGUMI,
+    DIAG_BANGUMI_SKIP,
 
     // ---------------- 备份 / 恢复 ----------------
     BACKUP_RENAME_FAILED,

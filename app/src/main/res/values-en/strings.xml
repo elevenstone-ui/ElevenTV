@@ -212,6 +212,9 @@
     <string name="settings_scrape">Scraping</string>
     <string name="settings_scrape_enabled">Enable scraping</string>
     <string name="settings_scrape_enabled_desc">When off, titles are organized by filename only — no posters or overviews fetched</string>
+<string name="settings_bangumi_scrape">Bangumi anime source</string>
+    <string name="settings_bangumi_scrape_desc">Anime entries get Chinese titles, summaries, ratings and episode titles from Bangumi; also tried when TMDB finds nothing</string>
+    <string name="bangumi_request_error">Bangumi request failed</string>
     <string name="settings_scrape_after_scan">Scrape after scan</string>
     <string name="settings_scrape_after_scan_desc">Fills in metadata for new titles automatically</string>
     <string name="settings_scrape_poster">Scrape posters</string>
@@ -822,6 +825,8 @@
     <string name="netdiag_http_401_fmt">HTTP %1$d (401 = invalid key)</string>
     <string name="netdiag_douban">Douban</string>
     <string name="netdiag_douban_ok">Reachable (empty results under rate limiting)</string>
+    <string name="netdiag_bangumi">Bangumi (anime source)</string>
+    <string name="netdiag_bangumi_skip">Disabled, skipped</string>
 
     <!-- Backup / restore -->
     <string name="backup_rename_failed">Could not rename the backup file</string>
@@ -1096,4 +1101,14 @@
     <string name="help_feedback_export_fail">Export failed</string>
     <string name="help_feedback_copied">Feedback info copied to clipboard</string>
     <string name="help_feedback_open_fail_fmt">No browser is available on this device. Open this URL on a computer: %1$s</string>
+    <string name="protocol_local">Local</string>
+    <string name="protocol_local_hint">Device or USB folder</string>
+    <string name="server_editor_local_path">Local folder</string>
+    <string name="server_editor_local_path_ph">/storage/emulated/0/Movies</string>
+    <string name="server_editor_roots_local_ph">Leave empty for the whole local folder</string>
+    <string name="local_storage_internal">Internal storage</string>
+    <string name="local_storage_grant">Grant all files access</string>
+    <string name="local_storage_hint">Folder on this device or a USB drive (e.g. /storage/emulated/0/Movies). NFO export writes back to this folder.</string>
+    <string name="local_storage_hint_ungranted">Reading device or USB folders requires "All files access" — grant it with the button above first.</string>
+    <string name="ob_local_required">Folder is required</string>
 </resources>

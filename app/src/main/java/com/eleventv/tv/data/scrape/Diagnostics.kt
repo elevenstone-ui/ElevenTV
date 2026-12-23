@@ -187,6 +187,22 @@ object ScrapeDiagnostics {
             },
         )
 
+        // 5b. Bangumi（2.4.16 动漫刮削源）：关闭时不发请求，直接说明已跳过
+        if (!settings.bangumiScrapeEnabled) {
+            items += Item(text(TextId.DIAG_BANGUMI), true, text(TextId.DIAG_BANGUMI_SKIP))
+        } else {
+            val (bgmOk, bgmCode) = BangumiSource.probe()
+            items += Item(
+                text(TextId.DIAG_BANGUMI),
+                bgmOk,
+                when {
+                    bgmOk -> text(TextId.DIAG_OK)
+                    bgmCode == 0 -> text(TextId.DIAG_CONNECT_FAIL)
+                    else -> text(TextId.DIAG_HTTP, bgmCode)
+                },
+            )
+        }
+
         items
     }
 

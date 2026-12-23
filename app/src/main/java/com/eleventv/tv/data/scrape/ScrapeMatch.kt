@@ -43,15 +43,22 @@ internal fun orderCandidates(
     hits: List<ScrapeHit>,
     currentTmdbId: Int?,
     limit: Int,
+    /** 当前条目由 Bangumi 匹配时的 subject id（2.4.16）；null = 当前不是 Bangumi 匹配 */
+    currentBangumiId: Int? = null,
 ): List<ScrapeHit> {
     if (hits.isEmpty()) return emptyList()
-    val chosen = currentTmdbId?.let { id -> hits.firstOrNull { it.id == id } }
-    val ordered = if (chosen == null) hits else hits.filter { it.id != chosen.id } + chosen
+    // 不同源的 id 各自编号：Bangumi 的 100 与 TMDB 的 100 是两部不同的作品，
+    // 必须按 source 分别比对，否则会把另一源的候选误标成「当前匹配」。
+    // 合并了 Bangumi 文案的条目同时有 tmdbId 与 bangumiId，两条都算当前匹配，一起挪到最后。
+    val isCurrent = { hit: ScrapeHit ->
+        if (hit.source == "Bangumi") hit.id == currentBangumiId else hit.id == currentTmdbId
+    }
+    val ordered = if (hits.none(isCurrent)) hits else hits.filterNot(isCurrent) + hits.filter(isCurrent)
     return ordered.take(limit)
 }
 
-/** 候选唯一键：电影/剧集各有一套 id，必须带 mediaType 一起判重 */
-internal fun hitKey(hit: ScrapeHit): String = "${hit.mediaType}:${hit.id}"
+/** 候选唯一键：不同源、电影/剧集各有独立编号，必须带 source + mediaType 一起判重 */
+internal fun hitKey(hit: ScrapeHit): String = "${hit.source}:${hit.mediaType}:${hit.id}"
 
 /**
  * 年份亲密度（0..3）：

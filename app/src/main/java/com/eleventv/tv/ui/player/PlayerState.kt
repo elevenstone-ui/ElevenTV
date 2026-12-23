@@ -23,6 +23,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -50,6 +51,7 @@ import com.eleventv.tv.data.model.Decoder
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.SmbServer
+import com.eleventv.tv.data.local.LocalPaths
 import com.eleventv.tv.data.model.StorageProtocol
 import com.eleventv.tv.data.model.TrackPref
 import com.eleventv.tv.data.player.NfsDataSource
@@ -294,6 +296,7 @@ class PlayerState(
                 )
             StorageProtocol.WEBDAV -> "WebDAV · HTTP"
             StorageProtocol.NFS -> "NFS · v3"
+            StorageProtocol.LOCAL -> "本地 · 文件"
             null -> "—"
         }
 
@@ -1591,6 +1594,8 @@ class PlayerState(
             })
         // NFS：自研 NFSv3/TCP 数据源，内部负责分块 READ、断线重连与重开文件
         StorageProtocol.NFS -> NfsDataSource.Factory(srv)
+        // 本地 / USB：直接读文件（2.4.16）
+        StorageProtocol.LOCAL -> FileDataSource.Factory()
     }
 
     /** 按协议构造视频 / 字幕文件 URI（2.4.15 从 start 与 buildMediaItem 抽出） */
@@ -1608,6 +1613,8 @@ class PlayerState(
             .authority(srv.id)
             .path(path)
             .build()
+        // 本地 / USB：真实文件 URI，交给 FileDataSource 读取
+        StorageProtocol.LOCAL -> android.net.Uri.fromFile(LocalPaths.fileFor(srv, path))
     }
 
     /**

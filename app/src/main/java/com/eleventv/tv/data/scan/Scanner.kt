@@ -7,6 +7,7 @@ import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.MediaKind
 import com.eleventv.tv.data.model.SmbServer
 import com.eleventv.tv.data.model.StorageProtocol
+import com.eleventv.tv.data.local.LocalStorage
 import com.eleventv.tv.data.nfs.NfsStorage
 import com.eleventv.tv.data.smb.SmbPool
 import com.eleventv.tv.data.smb.SmbStorage
@@ -317,11 +318,13 @@ class Scanner internal constructor(
                 StorageProtocol.WEBDAV -> SCAN_CONCURRENCY_WEBDAV
                 StorageProtocol.NFS -> SCAN_CONCURRENCY_NFS
                 StorageProtocol.SMB -> SCAN_CONCURRENCY_SMB
+                StorageProtocol.LOCAL -> SCAN_CONCURRENCY_LOCAL
             }
             val limiter: ScanLimiter = when (server.protocol) {
                 StorageProtocol.WEBDAV -> AdaptiveLimiter(SCAN_CONCURRENCY_WEBDAV)
                 StorageProtocol.SMB -> AdaptiveLimiter(SCAN_CONCURRENCY_SMB)
                 StorageProtocol.NFS -> AdaptiveLimiter(SCAN_CONCURRENCY_NFS)
+                StorageProtocol.LOCAL -> AdaptiveLimiter(SCAN_CONCURRENCY_LOCAL)
             }
             val injected = openStorage
             if (injected != null) {
@@ -350,6 +353,13 @@ class Scanner internal constructor(
                 StorageProtocol.NFS -> NfsStorage(server).use { nfs ->
                     walkRoots(
                         nfs, server, onFile, snap, skippedDeepPaths, onNfo,
+                        limiter, reuseNfo, concurrency,
+                    )
+                }
+                // 本地 / USB：直接按绝对路径列目录（2.4.16），无连接可关
+                StorageProtocol.LOCAL -> LocalStorage(server).use { local ->
+                    walkRoots(
+                        local, server, onFile, snap, skippedDeepPaths, onNfo,
                         limiter, reuseNfo, concurrency,
                     )
                 }
@@ -1147,6 +1157,9 @@ class Scanner internal constructor(
         private const val SCAN_CONCURRENCY_WEBDAV = 1
         private const val SCAN_CONCURRENCY_SMB = 3
         private const val SCAN_CONCURRENCY_NFS = 2
+
+        /** 本地存储：本机文件系统读取很快，4 路并发列目录即可（2.4.16） */
+        private const val SCAN_CONCURRENCY_LOCAL = 4
 
         /** 失败目录补扫前的恢复等待（2.2.32） */
         private const val RETRY_PASS_DELAY_MS = 800L

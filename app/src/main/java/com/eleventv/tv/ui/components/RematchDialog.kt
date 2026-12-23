@@ -280,6 +280,8 @@ private fun RematchCandidateRow(
                 hit.year?.let { add("$it") }
                 hit.voteAverage?.takeIf { it > 0 }?.let { add(fmtScore(it)) }
                 add(kindLabel)
+                // 2.4.16：Bangumi 候选标出来源，避免与 TMDB 同名候选分不清
+                if (hit.source != "TMDB") add(hit.source)
                 if (isCurrent) add(currentLabel)
             }.joinToString(" · ")
             TvText(

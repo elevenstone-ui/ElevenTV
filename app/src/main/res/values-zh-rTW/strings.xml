@@ -208,6 +208,9 @@
     <string name="settings_scrape">刮削</string>
     <string name="settings_scrape_enabled">啟用刮削</string>
     <string name="settings_scrape_enabled_desc">關閉後只按檔名整理，不連網取得海報與簡介</string>
+<string name="settings_bangumi_scrape">Bangumi 動漫刮削源</string>
+    <string name="settings_bangumi_scrape_desc">識別為動漫的條目會用 Bangumi 補全中文標題、簡介、評分和分集標題；TMDB 沒搜到時也會先試 Bangumi</string>
+    <string name="bangumi_request_error">Bangumi 請求失敗</string>
     <string name="settings_scrape_after_scan">掃描完成後自動刮削</string>
     <string name="settings_scrape_after_scan_desc">新項目自動補齊中繼資料</string>
     <string name="settings_scrape_poster">刮削海報</string>
@@ -816,6 +819,8 @@
     <string name="netdiag_http_401_fmt">HTTP %1$d（401 = Key 無效）</string>
     <string name="netdiag_douban">豆瓣</string>
     <string name="netdiag_douban_ok">可達（反爬限流時會回傳空結果）</string>
+    <string name="netdiag_bangumi">Bangumi（動漫刮削源）</string>
+    <string name="netdiag_bangumi_skip">已關閉，該源已略過</string>
 
     <!-- 備份 / 還原 -->
     <string name="backup_rename_failed">備份檔案重新命名失敗</string>
@@ -1087,4 +1092,14 @@
     <string name="help_feedback_export_fail">匯出失敗</string>
     <string name="help_feedback_copied">回報資訊已複製到剪貼簿</string>
     <string name="help_feedback_open_fail_fmt">這台裝置沒有可用的瀏覽器。請在電腦上開啟：%1$s</string>
+    <string name="protocol_local">本地</string>
+    <string name="protocol_local_hint">本機或 U 盤目錄</string>
+    <string name="server_editor_local_path">本機目錄</string>
+    <string name="server_editor_local_path_ph">/storage/emulated/0/Movies</string>
+    <string name="server_editor_roots_local_ph">留空表示整個本機目錄</string>
+    <string name="local_storage_internal">內部儲存</string>
+    <string name="local_storage_grant">授予所有檔案存取權限</string>
+    <string name="local_storage_hint">填本機或 U 盤上的媒體目錄（如 /storage/emulated/0/Movies）。NFO 匯出也會寫回該目錄。</string>
+    <string name="local_storage_hint_ungranted">讀取本機 / U 盤目錄需要「所有檔案存取權限」，請先點上方按鈕授權。</string>
+    <string name="ob_local_required">本機目錄為必填</string>
 </resources>

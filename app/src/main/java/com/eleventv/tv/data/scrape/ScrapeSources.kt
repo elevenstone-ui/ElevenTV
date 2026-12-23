@@ -37,6 +37,8 @@ data class ScrapeResult(
     val tmdbId: Int? = null,
     val imdbId: String? = null,
     val doubanId: String? = null,
+    /** Bangumi 条目 id（2.4.16）；null = 本次结果不来自 Bangumi */
+    val bangumiId: Int? = null,
     /** 季号 → 季简介 */
     val seasonOverviews: Map<Int, String> = emptyMap(),
     val seasonPosters: Map<Int, String> = emptyMap(),
@@ -98,6 +100,8 @@ data class ScrapeHit(
     val voteAverage: Double? = null,
     val mediaType: String = "movie",
     val popularity: Double = 0.0,
+    /** 候选来源："TMDB"（默认）或 "Bangumi"；不同源 id 各自编号，去重/当前匹配都要带它 */
+    val source: String = "TMDB",
 )
 
 internal const val IMAGE_BASE = "https://image.tmdb.org/t/p"

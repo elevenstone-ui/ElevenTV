@@ -258,6 +258,7 @@ fun PlaybackSettings(
                         "SMB" -> "SMB"
                         "WEBDAV" -> "WebDAV"
                         "NFS" -> "NFS"
+                        "LOCAL" -> stringResource(R.string.protocol_local)
                         else -> "—"
                     }
                     val decoderText = Decoder.entries

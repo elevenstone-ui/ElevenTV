@@ -1,5 +1,14 @@
 # 版本更新记录
 
+- **2.4.16-webdav**（versionCode 172）
+- 交付文件：`ElevenTV-2.4.16-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.16.zip`
+- 本版变化：**一次补齐路线图最后两项**（本地 / USB 存储来源、Bangumi 动漫刮削源）——
+  - **本地 / USB 存储来源**：`StorageProtocol` 新增 `LOCAL`，`SmbServer.host` 复用为本地根目录绝对路径（`share` 留空、端口恒 0，旧配置反序列化不受影响）。新增 `LocalStorage`（实现 `RemoteStorage`：列目录 / 读 / 写，路径解析带 canonical 检查拒绝 `..` 与符号链接越界）与 `LocalPaths`（路径规范化、卷探测：内部存储 `/storage/emulated/0` 优先，再扫 `/storage`、`/mnt/media_rw`、`/mnt/usb` 下的 U 盘 / SD 卡挂载点）。扫描、外挂字幕目录列举、NFO 导入导出、连接测试与本地测速、目录选择器（`browse`）全部接入本地来源；播放走 Media3 `FileDataSource`（`uriForPath` 返回 `file://` 真实路径），状态面板显示「本地 · 文件」。设置页服务器编辑弹窗与首次引导新增「本地」协议：路径输入框 + 检测到的存储快捷按钮 + 「授予所有文件访问权限」入口（`LocalPathField`，Android 11+ 走 `MANAGE_EXTERNAL_STORAGE`，旧系统回落到读写外部存储权限）；清单新增对应权限。
+  - **Bangumi 动漫刮削源**：新增 `BangumiSource`（`https://api.bgm.tv` v0：POST `/v0/search/subjects` 只查 `type=[2]` 动画、GET `/v0/subjects/{id}` 拉详情、GET `/v0/episodes?subject_id=&type=0` 分页拉分集，带自定义 User-Agent），`Http` 新增 `postWithStatus`。`Scraper` 接入：TMDB 命中且条目识别为动漫（标题 / 路径含假名、「动画 / 动漫 / 番剧 / 新番 / Anime」关键词或字幕组式方括号命名）时用 Bangumi 补全中文标题、简介、评分、标签、分集标题与简介，TMDB 保留背景图、演员、单集剧照、TMDB/IMDb 编号（`mergeAnimeResults`）；TMDB 完全没命中时先试 Bangumi 再降级豆瓣；非中文刮削保持 TMDB 结果不变。重新匹配候选 / 关键词搜索并入 Bangumi 候选（`ScrapeHit.source`、`hitKey` 带来源、`orderCandidates` 按来源比对当前匹配），`ScrapeResult` / `LibraryEntry` 新增 `bangumiId`，锁定 Bangumi 候选会清掉旧 TMDB / IMDb 身份；设置 → 媒体库新增「Bangumi 动漫刮削源」开关（`AppSettings.bangumiScrapeEnabled`，默认开），网络诊断新增 Bangumi 探活项，反馈信息记录开关状态，清除刮削与扫描继承同步处理 `bangumiId`。
+  - 三语字符串新增 15 键（Bangumi 5 键 + 本地存储 10 键，三种语言键集一致，各 1001 条）。
+  - 单测新增 28 例：`BangumiSourceTest`（15 例：搜索解析、详情解析中/英文/电影、分集解析、选季、标签、图片、年份、动漫识别、结果合并、候选去重与当前匹配排序）、`LocalStorageTest`（13 例：路径规范化、越界拒绝、目录列举、读取上限、写入建目录与越界、LOCAL 协议属性、卷探测）。
+  - 说明：Bangumi 接口按官方 v0 文档实现并做了纯解析单测，但出包环境网络无法访问 `api.bgm.tv`，真机首次使用请先在设置 → 媒体库 → 网络诊断查看 Bangumi 项；本地来源在 Android 11+ 必须先授予「所有文件访问权限」。
+
 - **2.4.15-webdav**（versionCode 171）
 - 交付文件：`ElevenTV-2.4.15-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.15.zip`
 - 本版变化：**一次补齐路线图第 2 / 3 / 4 / 7 项**（手动标记已看未看、音频直通、自动跳过片头片尾、下一集预加载）——

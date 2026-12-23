@@ -247,6 +247,14 @@ fun LibrarySettings(
                     checked = settings.autoScrapeAfterScan,
                     onToggle = { onUpdateSettings { s -> s.copy(autoScrapeAfterScan = !s.autoScrapeAfterScan) } },
                 )
+                // 2.4.16：Bangumi 动漫刮削源（只对动漫条目生效，TMDB 没命中时也会先试它）
+                ToggleRow(
+                    modifier = focus.bind("toggle_bangumi_scrape"),
+                    label = stringResource(R.string.settings_bangumi_scrape),
+                    description = stringResource(R.string.settings_bangumi_scrape_desc),
+                    checked = settings.bangumiScrapeEnabled,
+                    onToggle = { onUpdateSettings { s -> s.copy(bangumiScrapeEnabled = !s.bangumiScrapeEnabled) } },
+                )
                 ToggleRow(
                     modifier = focus.bind("toggle_scrape_poster"),
                     label = stringResource(R.string.settings_scrape_poster),
