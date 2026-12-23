@@ -799,6 +799,10 @@ data class AppSettings(
      * 已入库的旧 URL 也在网络层被重写，不需要重刮。
      * 例如自建反代 `https://tmdb.example.com/t/p`，
      * 或公共图片服务 `https://wsrv.nl/?url=image.tmdb.org/t/p`。
+     *
+     * 注意：自建反代（如 NAS 上的 `http://192.168.50.79:18080/t/p`）在刮削成功后会把
+     * `library.db` 快照推到同源的 `/__sync` 触发缓存预热；公共图片服务仅用于加载图片，
+     * 不会收到媒体库快照（见 [com.eleventv.tv.data.scrape.ImageCacheSync.endpointFrom]）。
      */
     val imageBaseUrl: String = "",
     /**

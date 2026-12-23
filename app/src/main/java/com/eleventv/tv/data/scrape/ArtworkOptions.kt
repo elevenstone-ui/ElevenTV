@@ -323,7 +323,6 @@ internal fun mergeArtworkOptions(
     extra: List<ArtworkOption>,
 ): List<ArtworkOption> {
     if (extra.isEmpty()) return primary
-    if (primary.isEmpty()) return extra.distinctBy { it.url }
     val seenUrls = HashSet<String>(primary.size + extra.size)
     val seenKeys = HashSet<String>(primary.size + extra.size)
     val out = ArrayList<ArtworkOption>(primary.size + extra.size)
@@ -365,8 +364,15 @@ private fun fanartLanguageRank(language: String?, preferred: String): Int {
 internal fun withCurrentArtwork(current: String?, options: List<ArtworkOption>): List<ArtworkOption> {
     val cur = current?.trim().orEmpty()
     if (cur.isEmpty()) return options
+    // 2.4.10 审查 P3-15：按 artworkDedupeKey 判重，http:// 与 https:// 写法不同但同一张图
+    // 不再各占一张卡；命中时优先保留列表里已有候选的完整元数据
+    val curKey = artworkDedupeKey(cur)
     val existing = options.firstOrNull { it.url == cur }
-    return listOf(existing ?: ArtworkOption(url = cur)) + options.filterNot { it.url == cur }
+        ?: options.firstOrNull { artworkDedupeKey(it.url) == curKey }
+    val rest = options.filterNot { o ->
+        o === existing || o.url == cur || (curKey.isNotEmpty() && artworkDedupeKey(o.url) == curKey)
+    }
+    return listOf(existing ?: ArtworkOption(url = cur)) + rest
 }
 
 private fun preferredLanguagePrefix(code: String): String = when {

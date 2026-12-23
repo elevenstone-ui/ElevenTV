@@ -521,6 +521,28 @@ class ScanIndexStoreTest {
     }
 
     @Test
+    fun `loadFilesBatch resolves multiple keys at once`() {
+        // 2.4.10 审查 P3-1：回放子树时批量读取，一次调用返回多个目录的 files
+        val fake = FakePersistence()
+        val aFiles = listOf(snapFile("e01.mkv", 10, 1))
+        val bFiles = listOf(snapFile("e02.mkv", 20, 2), snapFile("e03.mkv", 30, 3))
+        store(fake).write(
+            snapshot(
+                "a" to dirWithFiles("fp-a", aFiles),
+                "b" to dirWithFiles("fp-b", bFiles),
+            ),
+            fullCheckAt = 1_000L,
+        )
+        val loaded = store(fake).load()
+        val batch = loaded.loadFilesBatch
+        assertTrue("SQLite 模式的 load 必须带批量懒解析器", batch != null)
+        val resolved = batch!!(listOf("a", "b", "missing"))
+        assertEquals(aFiles, resolved?.get("a"))
+        assertEquals(bFiles, resolved?.get("b"))
+        assertFalse("缺失的目录不在结果里", resolved?.containsKey("missing") == true)
+    }
+
+    @Test
     fun `large index loads without touching heavy files column`() {
         // F-30 验收：万级目录量级的 load 只解轻列；这里用 2,000 目录 × 每目录多文件验证行为
         val fake = FakePersistence()

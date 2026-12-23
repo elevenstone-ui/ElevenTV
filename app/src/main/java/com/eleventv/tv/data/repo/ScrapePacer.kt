@@ -16,7 +16,8 @@ import java.util.concurrent.atomic.AtomicLong
 internal class ScrapePacer(
     private val batch: Int,
     private val minIntervalMs: Long,
-    private val clock: () -> Long = System::currentTimeMillis,
+    // 2.4.10 审查 P3-6：默认用单调时钟（nanoTime），系统时间回拨不会冻结中途落盘
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     /** 0 表示本轮还没有中途落盘过，首个满批直接放行 */
     private val lastSaveAt = AtomicLong(0L)

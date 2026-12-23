@@ -59,6 +59,24 @@ class HealthDiagnosticsTest {
     }
 
     @Test
+    fun `自动探活不递增健康计数只刷新最近状态`() {
+        // 2.4.10 审查 P3-3：页面自动探活 count=false，不把「打开页面次数」当健康度
+        val base = applyServerTest(null, "srv", 100L, true, 20L, "")
+        assertEquals(1, base.okCount)
+        val autoOk = applyServerTest(base, "srv", 200L, true, 15L, "", count = false)
+        assertEquals("自动探活成功不递增 okCount", 1, autoOk.okCount)
+        assertEquals("最近检测时间仍刷新", 200L, autoOk.lastCheckAt)
+        assertEquals(15L, autoOk.latencyMs)
+        val autoFail = applyServerTest(autoOk, "srv", 300L, false, 50L, "timeout", count = false)
+        assertEquals("自动探活失败不递增 failCount", 0, autoFail.failCount)
+        assertEquals(false, autoFail.lastOk)
+        assertEquals(300L, autoFail.lastFailAt)
+        // 手动检测仍正常累计
+        val manual = applyServerTest(autoFail, "srv", 400L, true, 18L, "", count = true)
+        assertEquals(2, manual.okCount)
+    }
+
+    @Test
     fun `测速只更新吞吐字段不影响连通性状态与次数`() {
         val base = applyServerTest(null, "srv", 100L, true, 20L, "")
         val measured = applyServerThroughput(base, "srv", 300L, 27.6, 8_388_608L, 310L)

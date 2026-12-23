@@ -18,7 +18,6 @@ import androidx.compose.ui.unit.dp
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.ArtworkCandidates
 import com.eleventv.tv.data.model.ArtworkKind
-import kotlinx.coroutines.delay
 import com.eleventv.tv.ui.design.C
 import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.T
@@ -48,14 +47,6 @@ fun FranchiseArtworkDialog(
     val closeFocus = remember { FocusRequester() }
     // 2.4.5：加载失败的候选卡（同 ArtworkDialog，点失败卡只重试加载、不选中）
     val failedUrls = remember(options) { mutableStateListOf<String>() }
-    LaunchedEffect(options) {
-        while (true) {
-            delay(1500)
-            if (failedUrls.isNotEmpty()) {
-                failedUrls.removeAll { !ArtworkLoadFailures.contains(it) }
-            }
-        }
-    }
 
     TvDialog(
         title = stringResource(R.string.artwork_title_fmt, name),
@@ -133,6 +124,8 @@ fun FranchiseArtworkDialog(
                             isCurrent = option.url == currentUrl,
                             focusRequester = if (index == 0) firstFocus else null,
                             onLoadFailed = { url -> if (url !in failedUrls) failedUrls.add(url) },
+                            onLoadSuccess = { url -> failedUrls.remove(url) },
+                            onRetry = { url -> failedUrls.remove(url) },
                             onClick = { onChoose(option.url) },
                         )
                     }

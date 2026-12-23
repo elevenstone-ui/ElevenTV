@@ -285,6 +285,10 @@ fun AppRoot(
     var franchiseArtworkJob by remember { mutableStateOf<Job?>(null) }
     var franchiseArtworkSeq by remember { mutableStateOf(0) }
 
+    // 直播页起播频道要 startActivity 跳到 PlayerActivity，图片选择失败要弹 Toast，
+    // 这里在组合层拿到 context 供回调使用（声明提前到本地函数之前）
+    val context = LocalContext.current
+
     fun startArtworkFetch(entryId: String) {
         artworkJob?.cancel()
         val seq = ++artworkSeq
@@ -371,17 +375,37 @@ fun AppRoot(
         startStillFetch(entryId, fileId)
     }
 
+    fun showArtworkChooseFailed() {
+        runCatching {
+            android.widget.Toast.makeText(
+                context,
+                context.getString(R.string.artwork_choose_failed),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
     fun chooseArtwork(entryId: String, kind: ArtworkKind, url: String?) {
         scope.launch {
-            repo.chooseArtwork(entryId, kind, url)
-            closeArtwork()
+            // 2.4.10 审查 P3-12：异常捕获 + 仅当弹窗仍属于该条目时才关闭，
+            // 避免异步落盘期间用户打开别的条目弹窗被旧协程误关
+            val done = runCatching { repo.chooseArtwork(entryId, kind, url) }.getOrNull() != null
+            if (done) {
+                if (artworkFor == entryId) closeArtwork()
+            } else {
+                showArtworkChooseFailed()
+            }
         }
     }
 
     fun chooseArtworkStill(entryId: String, fileId: String, url: String?) {
         scope.launch {
-            repo.chooseEpisodeStill(entryId, fileId, url)
-            closeArtwork()
+            val done = runCatching { repo.chooseEpisodeStill(entryId, fileId, url) }.getOrNull() != null
+            if (done) {
+                if (artworkFor == entryId) closeArtwork()
+            } else {
+                showArtworkChooseFailed()
+            }
         }
     }
 
@@ -420,8 +444,12 @@ fun AppRoot(
 
     fun chooseFranchisePoster(name: String, url: String?) {
         scope.launch {
-            repo.chooseFranchisePoster(name, url)
-            closeFranchiseArtwork()
+            val ok = runCatching { repo.chooseFranchisePoster(name, url) }.getOrDefault(false)
+            if (ok) {
+                if (franchiseArtworkFor == name) closeFranchiseArtwork()
+            } else {
+                showArtworkChooseFailed()
+            }
         }
     }
 
@@ -503,9 +531,6 @@ fun AppRoot(
     }
 
     val current = stack.lastOrNull() ?: return
-
-    // 直播页起播频道要 startActivity 跳到 PlayerActivity，这里在组合层拿到 context 供回调使用
-    val context = LocalContext.current
 
     fun go(target: Screen) {
         when (target) {
@@ -961,7 +986,7 @@ fun AppRoot(
                                     stringResource(e.kind.labelRes),
                                 )
                             },
-                        onTest = { server -> repo.testServer(server) },
+                        onTest = { server, countHealth -> repo.testServer(server, countHealth) },
                         onMeasureThroughput = { server -> repo.measureThroughput(server) },
                         onSaveServer = { server -> scope.launch { repo.saveServer(server) } },
                         onDeleteServer = { id -> scope.launch { repo.deleteServer(id) } },

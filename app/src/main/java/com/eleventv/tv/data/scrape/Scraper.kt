@@ -565,7 +565,7 @@ class Scraper(private val settings: AppSettings) {
     )
 
     /** 把刮削结果写回条目：只填空，不覆盖已有值（手改过的元数据不该被冲掉）。 */
-    private fun applyResult(entry: LibraryEntry, r: ScrapeResult): LibraryEntry {
+    internal fun applyResult(entry: LibraryEntry, r: ScrapeResult): LibraryEntry {
         // 详情结果才按「严格语言」写回：TMDB 在当前语言下没给某段文案就是空着，
         // 绝不回填上次（可能是另一种语言的）旧文案——「英文刮削后季简介还残留中文」
         // 的根因就是旧的 `ifEmpty { entry.seasonOverviews }` 回填。搜索兜底/豆瓣降级
@@ -573,24 +573,38 @@ class Scraper(private val settings: AppSettings) {
         val strict = r.fromDetail
         val (posterUrl, backdropUrl) = mergeArtworkUrls(entry, r, settings.scrapePoster, settings.scrapeBackdrop)
         val files = entry.files.map { file ->
-            if (!settings.scrapeEpisodeOverview) return@map file
             val scraped = r.episodes["${file.seasonNumber}-${file.episodeNumber}"]
+            // 2.4.9：TMDB 没给剧照时用 Fanart 点赞最多的季缩略 / 整剧横版图兜底
+            // （手动锁定的剧照仍优先，见 mergeEpisodeStillUrl）
+            val stillUrl = mergeEpisodeStillUrl(
+                file,
+                scraped?.stillUrl ?: r.episodeStillFallback?.pick(file.seasonNumber),
+            )
+            // 2.4.10 审查 P2-5：单集剧照与分集简介是两个独立功能，关闭「分集简介」时
+            // 仍要写回剧照（否则 Fanart 兜底请求白做、TMDB 剧照也永远补不上）。
+            if (!settings.scrapeEpisodeOverview) {
+                return@map if (stillUrl != file.stillUrl) file.copy(stillUrl = stillUrl) else file
+            }
             // 严格模式下，本次成功拉到的季里没有这一集 = TMDB 在该语言下没给，旧文案一并清掉；
             // 季请求失败/被季数上限截断时（不在 fetchedSeasons）才保留旧值。
             val seasonFetched = strict && file.seasonNumber in r.fetchedSeasons
-            if (scraped == null && !seasonFetched) return@map file
+            if (scraped == null && !seasonFetched) {
+                // 没有分集元数据可写，但 Fanart 兜底剧照仍可补上
+                return@map if (stillUrl != file.stillUrl) file.copy(stillUrl = stillUrl) else file
+            }
             file.copy(
                 episodeTitle = mergeLocalizedText(file.episodeTitle, scraped?.title, strict),
                 episodeOverview = mergeLocalizedText(file.episodeOverview, scraped?.overview, strict),
-                // 2.4.9：TMDB 没给剧照时用 Fanart 点赞最多的季缩略 / 整剧横版图兜底
-                // （手动锁定的剧照仍优先，见 mergeEpisodeStillUrl）
-                stillUrl = mergeEpisodeStillUrl(
-                    file,
-                    scraped?.stillUrl ?: r.episodeStillFallback?.pick(file.seasonNumber),
-                ),
+                stillUrl = stillUrl,
                 rating = scraped?.rating ?: file.rating,
             )
         }
+
+        val nextFranchise = if (strict) r.franchise else r.franchise ?: entry.franchise
+        // 2.4.10 审查 P2-1：换系列（如重新匹配到另一部作品）时旧系列封面不再适用，
+        // 清掉 URL 与锁；降级源（r.franchise == null）不误清。
+        val freshFranchise = r.franchise?.trim()?.takeIf { it.isNotEmpty() }
+        val franchiseChanged = freshFranchise != null && freshFranchise != entry.franchise?.trim()
 
         return entry.copy(
             title = mergeLocalizedText(entry.title, r.title, strict),
@@ -617,7 +631,9 @@ class Scraper(private val settings: AppSettings) {
             totalEpisodes = r.totalEpisodes ?: entry.totalEpisodes,
             // 系列名：仅 TMDB 电影详情给得出（belongs_to_collection）。没给到就保留旧值，
             // 与 totalEpisodes 同语义；「系列」分类页按这个字段分组。
-            franchise = if (strict) r.franchise else r.franchise ?: entry.franchise,
+            franchise = nextFranchise,
+            franchisePosterUrl = if (franchiseChanged) null else entry.franchisePosterUrl,
+            franchisePosterLocked = if (franchiseChanged) false else entry.franchisePosterLocked,
             // 每季集数：同 totalEpisodes 的语义——本次刮到就覆盖，没刮到（豆瓣源、或两季级
             // 开关都关导致没请求季详情）就保留上一次的值，不抹掉已有的按季统计。
             // 用 Map 的 `+`（右侧优先）合并：entry 旧值补缺，r 新值覆盖。

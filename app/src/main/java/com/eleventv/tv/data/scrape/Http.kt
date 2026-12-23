@@ -91,6 +91,12 @@ object Http {
     var imageHostFailures: Map<String, String> = emptyMap()
         private set
 
+    /**
+     * 2.4.10 审查 P3-10：拦截器运行在 OkHttp 分发线程上会并发更新失败表，
+     * copy-on-write 的「读 → 新建 Map → 写回」必须串行，否则后写覆盖先写会丢记录。
+     */
+    private val imageHostFailuresLock = Any()
+
     /** 2.4.5：最近一次图片加载**成功**的时间（毫秒）；0 = 本次进程还没有成功加载过任何图片。 */
     @Volatile
     var lastImageSuccessAt: Long = 0L
@@ -100,21 +106,25 @@ object Http {
     private fun recordImageHostFailure(host: String, reason: String) {
         val key = host.lowercase()
         if (key !in artworkHosts) return
-        val next = LinkedHashMap<String, String>(imageHostFailures)
-        // 同一 host 只保留最近一次原因，并按最近更新顺序排列
-        next.remove(key)
-        next[key] = reason.take(120)
-        while (next.size > 8) next.remove(next.keys.first())
-        imageHostFailures = next
+        synchronized(imageHostFailuresLock) {
+            val next = LinkedHashMap<String, String>(imageHostFailures)
+            // 同一 host 只保留最近一次原因，并按最近更新顺序排列
+            next.remove(key)
+            next[key] = reason.take(120)
+            while (next.size > 8) next.remove(next.keys.first())
+            imageHostFailures = next
+        }
     }
 
     /** 记录一次图片域名加载成功（清掉该 host 的失败记录，避免旧失败一直挂在诊断里）。 */
     private fun clearImageHostFailure(host: String) {
         val key = host.lowercase()
-        if (key !in imageHostFailures) return
-        val next = LinkedHashMap(imageHostFailures)
-        next.remove(key)
-        imageHostFailures = next
+        synchronized(imageHostFailuresLock) {
+            if (key !in imageHostFailures) return
+            val next = LinkedHashMap(imageHostFailures)
+            next.remove(key)
+            imageHostFailures = next
+        }
     }
 
     /**
@@ -229,6 +239,9 @@ object Http {
      * 前缀里必须包含 `assets.fanart.tv`（例如 `https://fanart.example.com/assets.fanart.tv`
      * 或 `https://wsrv.nl/?url=assets.fanart.tv`），因为 Fanart 返回的是绝对 URL，
      * 拦截器只替换域名部分：`prefix + 原 URL 去掉 "https://assets.fanart.tv"`。
+     *
+     * 注意：公共图片网关（wsrv.nl 等）只用于加载图片，刮削后的推库不会发往它们
+     * （见 [ImageCacheSync.endpointFrom]）。
      */
     @Volatile
     var fanartImageBaseUrl: String = ""
@@ -397,10 +410,15 @@ object Http {
                 // 2.4.10：请求被改写到反代（host 变了）时，TV 只和反代通信；上游偶发 502 是
                 // 单图问题，不能把整个源域名拉黑（否则一次抖动就全站图片 10 分钟不可用）。
                 val proxied = !req.url.host.equals(sourceHost, ignoreCase = true)
+                // 2.4.10 审查 P2-2：反代不可达（NAS 离线 / 域名解析失败）时必须快速失败，
+                // 否则弹窗里每张候选图都要等满 15s 连接超时。退避按「实际连接的 host」建：
+                // 未改写 = 源域名；改写到反代 = 反代 host，源域名与反代互不污染。
+                val actualHost = req.url.host.lowercase()
+                val backoffHost = if (proxied) actualHost else sourceHost
                 // 2.4.5：该域名已判定「整站不可达」（连续失败后进入退避期）→ 直接失败，
                 // 不发起网络请求：避免每次打开图片弹窗都按「每张候选 15 秒连接超时」再等一遍。
-                if (tracked && !proxied && isImageHostDown(sourceHost)) {
-                    throw IOException("Host is down (backoff): $sourceHost")
+                if (tracked && isImageHostDown(backoffHost)) {
+                    throw IOException("Host is down (backoff): $backoffHost")
                 }
                 val startedNs = if (tracked) System.nanoTime() else 0L
                 try {
@@ -410,11 +428,13 @@ object Http {
                         if (resp.isSuccessful) {
                             clearImageHostFailure(sourceHost)
                             noteImageHostSuccess(sourceHost)
+                            if (proxied) noteImageHostSuccess(actualHost)
                             lastImageSuccessAt = System.currentTimeMillis()
                         } else {
                             recordImageHostFailure(sourceHost, "HTTP ${resp.code}")
-                            if (!proxied) noteImageHostFailure(sourceHost)
-                            logW("图片加载失败 host=$sourceHost HTTP ${resp.code} (${costMs}ms) ${url.redact()}")
+                            noteImageHostFailure(backoffHost)
+                            val via = if (proxied) " via=$actualHost" else ""
+                            logW("图片加载失败 host=$sourceHost$via HTTP ${resp.code} (${costMs}ms) ${url.redact()}")
                         }
                     }
                     resp
@@ -422,8 +442,9 @@ object Http {
                     if (tracked && !isImageLoadCancellation(e)) {
                         val costMs = (System.nanoTime() - startedNs) / 1_000_000L
                         recordImageHostFailure(sourceHost, e.javaClass.simpleName + ": " + (e.message ?: ""))
-                        if (!proxied) noteImageHostFailure(sourceHost)
-                        logW("图片加载失败 host=$sourceHost ${e.javaClass.simpleName}: ${e.message?.take(120)} (${costMs}ms) ${url.redact()}")
+                        noteImageHostFailure(backoffHost)
+                        val via = if (proxied) " via=$actualHost" else ""
+                        logW("图片加载失败 host=$sourceHost$via ${e.javaClass.simpleName}: ${e.message?.take(120)} (${costMs}ms) ${url.redact()}")
                     }
                     throw e
                 }

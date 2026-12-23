@@ -126,15 +126,22 @@ internal fun applyFranchisePosterChoice(
 }
 
 /**
- * 清掉条目上所有手动图片锁（海报 / 背景图 / 全部单集剧照），保留当前图片 URL（2.4.2）。
- * 用于换作品（重新匹配、解除匹配锁定）与「解除匹配」回到自动刮削：旧作品的手选图不再适用。
+ * 清掉条目上所有手动图片锁（海报 / 背景图 / 全部单集剧照 / 系列封面），保留海报、背景图与
+ * 单集剧照的当前 URL（2.4.2）。用于换作品（重新匹配、解除匹配锁定）与「解除匹配」回到自动
+ * 刮削：旧作品的手选图不再适用。
+ *
+ * 2.4.10 审查 P2-1：系列封面属于「作品所属系列」的图片，换作品后旧系列的封面 URL 与锁
+ * 一并清掉，否则重新匹配到另一个系列时旧封面会被当成新系列的锁定封面沿用（跨系列串图）。
  */
 internal fun LibraryEntry.clearArtworkLocks(): LibraryEntry {
     val stillLocked = files.any { it.stillLocked }
-    if (!posterLocked && !backdropLocked && !stillLocked) return this
+    val franchiseDirty = franchisePosterLocked || franchisePosterUrl != null
+    if (!posterLocked && !backdropLocked && !stillLocked && !franchiseDirty) return this
     return copy(
         posterLocked = false,
         backdropLocked = false,
+        franchisePosterUrl = null,
+        franchisePosterLocked = false,
         files = if (stillLocked) files.map { if (it.stillLocked) it.copy(stillLocked = false) else it } else files,
     )
 }

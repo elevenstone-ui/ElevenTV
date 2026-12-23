@@ -149,6 +149,34 @@ class LibraryHealthTest {
     }
 
     @Test
+    fun `季集号未知的文件不计入已有集数不掩盖缺集`() {
+        // 2.4.10 审查 P3-11：未知季/集号文件只报 EPISODE_UNKNOWN，不参与缺集口径
+        val unknownEp = MediaFile(
+            id = "u-ep",
+            serverId = "srv",
+            share = "/media",
+            path = "TV/show/unknown.mkv",
+            fileName = "unknown.mkv",
+            seasonNumber = 1,
+            episodeNumber = 2,
+            seasonKnown = true,
+            episodeKnown = false,
+        )
+        val item = entry(
+            "tot",
+            "Total Only",
+            kind = MediaKind.SERIES,
+            files = listOf(file("e1", 1, 1), unknownEp),
+            totalEpisodes = 2,
+        )
+        val report = analyzeLibraryHealth(listOf(item), emptyMap(), cleanScan, false)
+        val gap = report.issues.single { it.kind == LibraryHealthKind.EPISODE_GAP }
+        assertEquals(2, gap.expected)
+        assertEquals("未知集号文件不算已有集数", 1, gap.actual)
+        assertTrue(report.issues.any { it.kind == LibraryHealthKind.EPISODE_UNKNOWN })
+    }
+
+    @Test
     fun `未识别季集号只对非电影计数`() {
         val unknown = entry(
             "unk", "Unnumbered", kind = MediaKind.SERIES,

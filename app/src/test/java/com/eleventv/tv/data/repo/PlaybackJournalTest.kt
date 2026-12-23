@@ -113,6 +113,18 @@ class PlaybackJournalTest {
         assertTrue("应记录追加字节：$delta", delta.contains("playback.wal.bytes="))
     }
 
+    /** 2.4.10 审查 P3-5：断电留下无换行半截行后，下一次追加必须先补换行，不能粘连丢记录 */
+    @Test
+    fun `append after a truncated line starts a new line`() {
+        val file = tmp.newFile("truncated.wal")
+        file.writeText("""{"entryId":"half""")
+        val journal = PlaybackJournal(file)
+        assertTrue(journal.append(rec("fresh", pos = 4_321L)))
+        val loaded = journal.load(listOf(rec("keep", pos = 1L)))
+        assertEquals(listOf("keep", "fresh"), loaded.map { it.entryId })
+        assertEquals(4_321L, loaded.first { it.entryId == "fresh" }.positionMs)
+    }
+
     /** 2.4.4（审查 #5）：逐行流式加载，最后一行无换行也能重放 */
     @Test
     fun `load streams last line without trailing newline`() {

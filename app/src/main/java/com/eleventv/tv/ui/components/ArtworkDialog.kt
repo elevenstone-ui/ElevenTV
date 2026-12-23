@@ -21,7 +21,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -117,16 +116,7 @@ fun ArtworkDialog(
     // 2.4.5：当前页里已判定加载失败的候选（进程级失败记录 + 重组订阅）。只要有失败卡，
     // 底部给一句说明，让用户知道是「图源挂了」而不是还在加载或应用坏了。
     val failedUrls = remember(activeTab, options) { mutableStateListOf<String>() }
-    // 卡片自己点失败卡重试时不走外层 onClick，失败记录被清掉后这里也要同步移除，
-    // 否则底部「部分图片无法加载」提示会一直挂着
-    LaunchedEffect(activeTab, options) {
-        while (true) {
-            delay(1500)
-            if (failedUrls.isNotEmpty()) {
-                failedUrls.removeAll { !ArtworkLoadFailures.contains(it) }
-            }
-        }
-    }
+    // 卡片重试 / 加载成功时同步移除失败记录（2.4.10 审查 P3-15：不再常驻 1.5s 轮询）
     val failedImageCount = failedUrls.size
 
     TvDialog(
@@ -272,6 +262,8 @@ fun ArtworkDialog(
                             onLoadFailed = { url ->
                                 if (url !in failedUrls) failedUrls.add(url)
                             },
+                            onLoadSuccess = { url -> failedUrls.remove(url) },
+                            onRetry = { url -> failedUrls.remove(url) },
                             onClick = {
                                 if (stillTab) {
                                     selectedStill?.let { onChooseStill(it.id, option.url) }
@@ -352,19 +344,37 @@ internal object ArtworkLoadFailures {
     /** 最多记住多少条失败地址（进程级，按插入顺序淘汰） */
     const val MAX_FAILED_ARTWORK_URLS = 256
 
-    private val entries = object : java.util.LinkedHashMap<String, Boolean>(16, 0.75f, false) {
+    /**
+     * 失败记忆有效期（2.4.10 审查 P2-4）：超过后自动视为未失败并重新发起加载。
+     * 此前是进程级永久记忆，一次网络抖动后整个进程内所有候选图都显示「无法加载」。
+     */
+    const val TTL_MS = 60_000L
+
+    /** 可注入时钟（单测用）；生产用墙钟，失败记忆只做 UI 优化，不受时钟回拨影响正确性 */
+    @Volatile
+    internal var clock: () -> Long = { System.currentTimeMillis() }
+
+    private val entries = object : java.util.LinkedHashMap<String, Long>(16, 0.75f, false) {
         override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<String, Boolean>?,
+            eldest: MutableMap.MutableEntry<String, Long>?,
         ): Boolean = size > MAX_FAILED_ARTWORK_URLS
     }
 
-    fun contains(url: String): Boolean = synchronized(entries) { entries.containsKey(url) }
+    fun contains(url: String): Boolean = synchronized(entries) {
+        val failedAt = entries[url] ?: return false
+        if (clock() - failedAt > TTL_MS) {
+            entries.remove(url)
+            false
+        } else {
+            true
+        }
+    }
 
     fun mark(url: String) {
         synchronized(entries) {
             // 先删再插，让「重试过又失败」的地址排到最新，不因仍是错误状态提前被淘汰
             entries.remove(url)
-            entries[url] = true
+            entries[url] = clock()
         }
     }
 
@@ -396,6 +406,8 @@ internal fun ArtworkOptionCard(
     focusRequester: FocusRequester?,
     onClick: () -> Unit,
     onLoadFailed: (String) -> Unit = {},
+    onLoadSuccess: (String) -> Unit = {},
+    onRetry: (String) -> Unit = {},
 ) {
     val poster = kind == ArtworkKind.POSTER
     // 失败记录是跨弹窗的进程级状态；用 state 驱动重组，Coil 状态变化会触发
@@ -417,6 +429,7 @@ internal fun ArtworkOptionCard(
                         ArtworkLoadFailures.clear(option.url)
                         retryToken += 1
                         failed = false
+                        onRetry(option.url)
                     } else {
                         onClick()
                     }
@@ -441,6 +454,7 @@ internal fun ArtworkOptionCard(
                     } else if (state is AsyncImagePainter.State.Success) {
                         ArtworkLoadFailures.clear(option.url)
                         failed = false
+                        onLoadSuccess(option.url)
                     }
                 },
                 modifier = Modifier.fillMaxSize(),

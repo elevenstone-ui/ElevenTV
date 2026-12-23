@@ -102,6 +102,24 @@ class HttpTest {
     }
 
     @Test
+    fun `反代 host 独立退避不影响源域名`() {
+        // 2.4.10 审查 P2-2：改写到反代后按实际连接 host 退避，源域名与反代互不污染
+        Http.resetImageHostBackoff()
+        Http.nowMsForTest = { 3_000_000L }
+        try {
+            val proxyHost = "nas.example.com"
+            repeat(4) { Http.noteImageHostFailureForTest(proxyHost) }
+            assertTrue("反代 host 连续失败达到阈值后进入退避", Http.isImageHostDown(proxyHost))
+            assertFalse("源域名不应被反代失败拉黑", Http.isImageHostDown("image.tmdb.org"))
+            Http.noteImageHostSuccessForTest(proxyHost)
+            assertFalse("反代恢复后立即解除退避", Http.isImageHostDown(proxyHost))
+        } finally {
+            Http.nowMsForTest = null
+            Http.resetImageHostBackoff()
+        }
+    }
+
+    @Test
     fun `调用方取消图片请求不算域名失败`() {
         // 2.4.10：Coil 滚动/切页 cancel 抛出的 Canceled / Socket closed 不计入域名退避
         assertTrue(Http.isImageLoadCancellation(java.io.IOException("Canceled")))

@@ -30,6 +30,10 @@ object ScrapeDiagnostics {
 
     suspend fun run(settings: AppSettings): List<Item> = withContext(Dispatchers.IO) {
         val items = mutableListOf<Item>()
+        // 2.4.10 审查 P3-9：在发起任何诊断探测前快照使用期的图片失败记录（与成功时间），
+        // 否则 3/3b/4 探测自身的失败会写进 Http.imageHostFailures 并顶掉真实使用期失败。
+        val imageFailuresBeforeProbe = Http.imageHostFailures
+        val lastImageSuccessBeforeProbe = Http.lastImageSuccessAt
 
         // 1. DNS：两个 TMDB 域名都要能解出 IP
         for (host in listOf("api.tmdb.org", "image.tmdb.org")) {
@@ -113,43 +117,45 @@ object ScrapeDiagnostics {
             )
         }
 
-        // 快照 4b 探测之前的失败记录（探测本身会走 Http 拦截器并改写失败表）
-        val imageFailuresBeforeProbe = Http.imageHostFailures
         // 4b. Fanart 图片 CDN（assets.fanart.tv，2.4.5）：手动候选里的 Fanart 图片走这个域名，
         // 它与 API 域名（webservice.fanart.tv）常被分别处置——API 通不代表图能显示。
         // 探测 URL 用 Fanart API 返回的真实候选（先请求轻量接口取第一张），这样路径
         // 一定存在、不会因为写死示例图路径失效而误报；API 不可达时退回域名连通性探测。
-        val assetsUrl = fanartProbeAssetUrl(fanartKey)
-        if (assetsUrl != null) {
-            // 若已配置 Fanart 图片反代前缀，这里测的就是「改写后的地址」，与实际加载路径一致
-            val (faCode, _) = Http.getWithStatus(assetsUrl)
-            items += Item(
-                text(TextId.DIAG_FANART_ASSETS),
-                faCode in 200..399,
-                when {
-                    faCode in 200..399 -> text(TextId.DIAG_OK)
-                    faCode == 0 -> text(TextId.DIAG_CONNECT_FAIL)
-                    else -> text(TextId.DIAG_HTTP, faCode)
-                },
-            )
+        // 2.4.10 审查 P3-8：未配置 Fanart Key 时与第 4 步一致显示「跳过」，不再误报连不上。
+        if (fanartKey.isBlank()) {
+            items += Item(text(TextId.DIAG_FANART_ASSETS), true, text(TextId.DIAG_FANART_SKIP))
         } else {
-            items += Item(
-                text(TextId.DIAG_FANART_ASSETS),
-                false,
-                text(TextId.DIAG_CONNECT_FAIL),
-            )
+            val assetsUrl = fanartProbeAssetUrl(fanartKey)
+            if (assetsUrl != null) {
+                // 若已配置 Fanart 图片反代前缀，这里测的就是「改写后的地址」，与实际加载路径一致
+                val (faCode, _) = Http.getWithStatus(assetsUrl)
+                items += Item(
+                    text(TextId.DIAG_FANART_ASSETS),
+                    faCode in 200..399,
+                    when {
+                        faCode in 200..399 -> text(TextId.DIAG_OK)
+                        faCode == 0 -> text(TextId.DIAG_CONNECT_FAIL)
+                        else -> text(TextId.DIAG_HTTP, faCode)
+                    },
+                )
+            } else {
+                items += Item(
+                    text(TextId.DIAG_FANART_ASSETS),
+                    false,
+                    text(TextId.DIAG_CONNECT_FAIL),
+                )
+            }
         }
 
         // 4c. 最近一次图片加载失败（2.4.5）：图片拦截器记录的失败域名与原因，
         // 让「Fanart 候选加入后显示占位」这类问题在诊断页能直接定位到具体域名。
-        // 注意：成功加载（2xx）的域名会从记录里清掉，而「Fanart 图片 CDN 连不上」这一步
-        // 自己产生的失败会被下面的 Http.getWithStatus 记入同一张表——所以这里必须在
-        // 4b 探测**之前**快照一份，否则刚探测出的失败会把真实的使用期失败顶掉；
-        // 同时只有「本次进程至少成功加载过一张图片」时才说「正常」，
+        // 注意：成功加载（2xx）的域名会从记录里清掉，而诊断探测自身产生的失败会被
+        // Http.getWithStatus 记入同一张表——所以必须用 run() 开头（任何探测之前）快照的
+        // 使用期记录；同时只有「本次进程至少成功加载过一张图片」时才说「正常」，
         // 否则「无失败记录」会误导用户以为图片加载正常。
         val failures = imageFailuresBeforeProbe
         if (failures.isEmpty()) {
-            val everLoaded = Http.lastImageSuccessAt > 0L
+            val everLoaded = lastImageSuccessBeforeProbe > 0L
             items += Item(
                 text(TextId.DIAG_FAILURE_REASON_FMT, "最近图片加载"),
                 everLoaded,

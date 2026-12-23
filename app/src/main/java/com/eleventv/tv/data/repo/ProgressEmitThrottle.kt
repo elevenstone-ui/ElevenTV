@@ -14,7 +14,8 @@ import java.util.concurrent.atomic.AtomicLong
  */
 internal class ProgressEmitThrottle(
     private val minIntervalMs: Long,
-    private val clock: () -> Long = System::currentTimeMillis,
+    // 2.4.10 审查 P3-6：默认用单调时钟（nanoTime），系统时间回拨不会把节流冻结
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     /** 上次发射时刻；[NEVER] 表示本轮尚未发射过（首条必放行） */
     private val lastEmitAt = AtomicLong(NEVER)

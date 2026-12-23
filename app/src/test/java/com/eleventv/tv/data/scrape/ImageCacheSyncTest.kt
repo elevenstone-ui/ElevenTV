@@ -52,6 +52,24 @@ class ImageCacheSyncTest {
     }
 
     @Test
+    fun `endpointFrom skips public image gateways but keeps self-hosted NAS`() {
+        // 2.4.10 审查 P1-1：公共图片网关只做图片转存，不能向其 POST 整份 library.db
+        assertNull(ImageCacheSync.endpointFrom("https://wsrv.nl/?url=image.tmdb.org/t/p"))
+        assertNull(ImageCacheSync.endpointFrom("https://wsrv.nl/?url=assets.fanart.tv"))
+        assertNull(ImageCacheSync.endpointFrom("https://images.weserv.nl/?url=image.tmdb.org/t/p"))
+        assertNull(ImageCacheSync.endpointFrom("https://img.wsrv.nl/?url=image.tmdb.org/t/p"))
+        // 自建 NAS / 内网反代保持原行为（推库给用户自己的 /__sync）
+        assertEquals(
+            "http://192.168.50.79:18080/__sync",
+            ImageCacheSync.endpointFrom("http://192.168.50.79:18080/t/p"),
+        )
+        assertEquals(
+            "https://nas.example.com:8443/__sync",
+            ImageCacheSync.endpointFrom("https://nas.example.com:8443/assets.fanart.tv"),
+        )
+    }
+
+    @Test
     fun `upload posts raw bytes and returns true on 2xx`() = runBlocking {
         val received = ByteArray(32)
         var receivedLen = -1

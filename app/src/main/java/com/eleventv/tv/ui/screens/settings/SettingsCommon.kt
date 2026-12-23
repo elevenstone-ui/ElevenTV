@@ -879,7 +879,7 @@ fun ServerEditorDialog(
 }
 
 /** 证书有效期展示：本地时区 `yyyy-MM-dd HH:mm`，仅用于「证书已过期/尚未生效」报错 */
-private fun formatCertTime(epochMs: Long): String =
+internal fun formatCertTime(epochMs: Long): String =
     java.time.Instant.ofEpochMilli(epochMs)
         .atZone(java.time.ZoneId.systemDefault())
         .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.getDefault()))

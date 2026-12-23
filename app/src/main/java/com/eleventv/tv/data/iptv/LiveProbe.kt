@@ -256,7 +256,6 @@ class LiveProbeService(
         onResult: (id: String, alive: Boolean) -> Unit,
     ) {
         if (channels.isEmpty()) return
-        val myRun = runSeq.incrementAndGet()
         val now = System.currentTimeMillis()
         val cache = cached()
 
@@ -271,7 +270,10 @@ class LiveProbeService(
                 toProbe += c
             }
         }
+        // 2.4.10 审查 P3-7：所有频道都命中新鲜缓存（不探测）时不推进 runSeq——
+        // 否则上一轮被取消的 run 收尾会因 owner 失配直接返回，WAL 残留且整表/memo 不更新。
         if (toProbe.isEmpty()) return
+        val myRun = runSeq.incrementAndGet()
 
         val perfBefore = PerfStats.snapshot()
         val startedNs = System.nanoTime()

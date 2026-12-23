@@ -178,10 +178,13 @@ private fun episodeKey(season: Int, episode: Int): Long =
  * 无每季数据时退回全剧总集数 vs 去重集数。返回 (应有集数, 库内集数) 或 null（无需提示）。
  */
 private fun episodeGapOf(entry: LibraryEntry): Pair<Int, Int>? {
+    // 2.4.10 审查 P3-11：季/集号未知的文件只计入 EPISODE_UNKNOWN，不再按 0/未知集号算进
+    // 「已有集数」（否则可能与真实集号碰撞、凭空多算 1 集而掩盖缺集）。
     val seasonCounts = entry.seasonEpisodeCounts.filterValues { it > 0 }
     if (seasonCounts.isNotEmpty()) {
         val seenBySeason = HashMap<Int, HashSet<Long>>()
         for (f in entry.files) {
+            if (!f.seasonKnown || !f.episodeKnown) continue
             seenBySeason.getOrPut(f.seasonNumber) { HashSet() } += episodeKey(f.seasonNumber, f.episodeNumber)
         }
         var expected = 0
@@ -195,6 +198,9 @@ private fun episodeGapOf(entry: LibraryEntry): Pair<Int, Int>? {
     val total = entry.totalEpisodes ?: 0
     if (total <= 0) return null
     val seen = HashSet<Long>()
-    for (f in entry.files) seen += episodeKey(f.seasonNumber, f.episodeNumber)
+    for (f in entry.files) {
+        if (!f.seasonKnown || !f.episodeKnown) continue
+        seen += episodeKey(f.seasonNumber, f.episodeNumber)
+    }
     return if (total > seen.size) total to seen.size else null
 }

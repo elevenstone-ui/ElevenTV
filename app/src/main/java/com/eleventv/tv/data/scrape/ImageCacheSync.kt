@@ -25,7 +25,10 @@ import kotlin.coroutines.resumeWithException
  * 落盘后自己拉起 prewarm，全程无人值守。
  *
  * 设计约束：
- * - 只在用户配置了自建反代前缀（[imageBaseUrl]）时启用；官方直连 / 空配置不推。
+ * - 只在用户配置了自建反代前缀（[imageBaseUrl] / `fanartImageBaseUrl`）时启用；官方直连 /
+ *   空配置不推。自建 NAS 反代前缀（如 `http://192.168.50.79:18080/t/p`）照常推导 `/__sync`；
+ *   已知公共图片网关（`wsrv.nl` / `images.weserv.nl` 等）只提供图片转存、没有 `/__sync`
+ *   端点，也不应收到整份媒体库快照，[endpointFrom] 对其返回 null（2.4.10 审查 P1-1 澄清）。
  * - 纯函数 [endpointFrom] 负责从前缀推断 origin，便于 JVM 单测。
  * - 上传失败只是记日志，绝不抛给刮削流程（刮削结果 already saved）。
  */
@@ -39,11 +42,26 @@ object ImageCacheSync {
     private val OFFICIAL_HOSTS = setOf("image.tmdb.org", "assets.fanart.tv")
 
     /**
+     * 已知公共图片网关（只做图片转存/代理，没有 `/__sync` 端点）：
+     * 即使设置里填了它们，也不向其 POST 整份 `library.db`。
+     * 自建 NAS 反代（内网 IP / 自定义域名）不受影响，保持原推库行为。
+     */
+    private val PUBLIC_IMAGE_GATEWAYS = setOf(
+        "wsrv.nl",
+        "images.weserv.nl",
+    )
+
+    private fun isPublicImageGateway(host: String): Boolean {
+        val h = host.lowercase()
+        return PUBLIC_IMAGE_GATEWAYS.any { h == it || h.endsWith(".$it") }
+    }
+
+    /**
      * 从图片反代前缀推断同步端点。纯函数，无副作用，可单测。
      *
      * 例：`http://192.168.50.79:18080/t/p` → `http://192.168.50.79:18080/__sync`
      *
-     * @return 完整的同步 URL；空串 / 非法 URL / 官方域名 / 非 http(s) 返回 null。
+     * @return 完整的同步 URL；空串 / 非法 URL / 官方域名 / 公共图片网关 / 非 http(s) 返回 null。
      */
     fun endpointFrom(imageBaseUrl: String): String? {
         val raw = imageBaseUrl.trim()
@@ -52,6 +70,7 @@ object ImageCacheSync {
         if (url.scheme != "http" && url.scheme != "https") return null
         val host = url.host
         if (OFFICIAL_HOSTS.any { host.equals(it, ignoreCase = true) }) return null
+        if (isPublicImageGateway(host)) return null
         return url.scheme + "://" + host + ":" + url.port + SYNC_PATH
     }
 

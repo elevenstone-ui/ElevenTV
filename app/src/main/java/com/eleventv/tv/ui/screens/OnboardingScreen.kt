@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -46,10 +48,12 @@ import com.eleventv.tv.data.model.MediaRoot
 import com.eleventv.tv.data.model.SmbServer
 import com.eleventv.tv.data.model.StorageProtocol
 import com.eleventv.tv.data.smb.SmbEntry
+import com.eleventv.tv.data.webdav.SslTrust
 import com.eleventv.tv.ui.labelRes
 import com.eleventv.tv.ui.components.BrandLogo
 import com.eleventv.tv.ui.components.ChoiceRow
 import com.eleventv.tv.ui.components.ProtocolPicker
+import com.eleventv.tv.ui.components.ToggleRow
 import com.eleventv.tv.ui.components.TvButton
 import com.eleventv.tv.ui.components.TvButtonVariant
 import com.eleventv.tv.ui.components.TvText
@@ -61,16 +65,21 @@ import com.eleventv.tv.ui.design.T
 import com.eleventv.tv.ui.design.focusRing
 import com.eleventv.tv.data.model.userText
 import com.eleventv.tv.ui.resolveWith
-import androidx.compose.ui.platform.LocalContext
+import com.eleventv.tv.ui.screens.settings.formatCertTime
+import androidx.compose.ui.platform.LocalResources
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
  * 添加 NAS（SMB / WebDAV / NFS）引导。
  *
- * 只在「一个服务器都没有」时出现。两步：
- * 1. 填连接参数 → 测试连接（必须成功才能继续）
- * 2. 浏览共享目录，选一个起始路径（也可以直接用共享根）
+ * 只在「一个服务器都没有」时出现。四步：
+ * 1. 填连接参数（WebDAV 可选 HTTPS 并信任自签证书）→ 测试连接（必须成功才能继续）
+ * 2. 浏览共享目录，选起始路径（也可以直接用共享根）
+ * 3. 给选中的目录指定类型（电影 / 剧集 / 动漫 / 综艺 / 自动）
+ * 4. 准备就绪：说明保存后会自动扫描并刮削、之后在哪里调整设置
  *
  * 测试通过才放行是刻意的：参数错了直接存下来，用户会在首页看到一片空白，
  * 却不知道是地址错了还是共享名错了。
@@ -83,7 +92,8 @@ fun OnboardingScreen(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
-    val res = LocalContext.current.resources
+    // 用 LocalResources 而不是 LocalContext.resources：界面语言被应用内覆盖时也能取到对应文案
+    val res = LocalResources.current
 
     // 同一个 id 反复保存只会覆盖自己，不会在设置页里攒出一堆重复服务器
     val serverId = remember { "srv-" + UUID.randomUUID().toString().take(8) }
@@ -108,6 +118,16 @@ fun OnboardingScreen(
     var tested by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
+    // WebDAV HTTPS 与自签证书 pin（与设置页的服务器编辑弹窗同一套流程）：
+    // 首次引导里如果没法开 HTTPS / 信任自签证书，自签 NAS 的用户根本走不完引导，
+    // 只能先用明文 HTTP 存下服务器再去设置里改。
+    var tls by remember { mutableStateOf(false) }
+    var fingerprint by remember { mutableStateOf("") }
+    var untrustedFingerprint by remember { mutableStateOf<String?>(null) }
+
+    fun defaultPortFor(p: StorageProtocol, https: Boolean): Int =
+        if (p == StorageProtocol.WEBDAV && https) 5006 else p.defaultPort
+
     // 选目录状态
     var browsePath by remember { mutableStateOf("") }
     var browseItems by remember { mutableStateOf<List<SmbEntry>>(emptyList()) }
@@ -118,7 +138,7 @@ fun OnboardingScreen(
         id = serverId,
         name = name.trim().ifBlank { host.trim() },
         host = host.trim(),
-        port = port.toIntOrNull()?.takeIf { it in 1..65535 } ?: protocol.defaultPort,
+        port = port.toIntOrNull()?.takeIf { it in 1..65535 } ?: defaultPortFor(protocol, tls),
         // 切到 WebDAV 也不清空：share 同时是文件 id 的一段，清掉等于整库换 id
         share = if (protocol == StorageProtocol.NFS) {
             com.eleventv.tv.data.nfs.NfsPaths.normalizeExport(share)
@@ -131,6 +151,12 @@ fun OnboardingScreen(
         protocol = protocol,
         basePath = if (protocol == StorageProtocol.WEBDAV) basePath.trim().trim('/') else "",
         mediaRoots = selected.value.sorted().map { MediaRoot(it, kindOf.value[it]) },
+        tls = protocol == StorageProtocol.WEBDAV && tls,
+        tlsFingerprint = if (protocol == StorageProtocol.WEBDAV && tls) {
+            SslTrust.normalizeFingerprint(fingerprint).orEmpty()
+        } else {
+            ""
+        },
     )
 
     val valid = host.isNotBlank() &&
@@ -155,12 +181,53 @@ fun OnboardingScreen(
         }
     }
 
-    fun runTest() {
+    /**
+     * 测试连接（可带刚确认的证书 pin）。
+     *
+     * 失败且像证书问题时，只做 TLS 握手探测服务器叶子证书的指纹（不发 HTTP 请求，
+     * 不会把用户名密码带出去），交给界面让用户核对后决定是否信任；过期 / 尚未生效
+     * 的证书直接说明原因——pin 命中也要过有效期校验，给「信任」按钮只会无限失败。
+     */
+    fun runTest(trustPin: String? = null) {
         testing = true
         error = null
+        untrustedFingerprint = null
         scope.launch {
-            val result = onTest(buildServer())
+            val draft = buildServer().let { d ->
+                if (trustPin != null) d.copy(tls = true, tlsFingerprint = trustPin) else d
+            }
+            val result = onTest(draft)
             testing = false
+            val ex = result.exceptionOrNull()
+            if (ex != null) {
+                tested = false
+                val probe = if (draft.protocol == StorageProtocol.WEBDAV && draft.tls &&
+                    SslTrust.isCertificateFailure(ex)
+                ) {
+                    withContext(Dispatchers.IO) { SslTrust.probeResult(draft.host, draft.port) }
+                } else {
+                    null
+                }
+                when {
+                    probe != null && probe.isExpired() -> {
+                        if (trustPin != null) fingerprint = ""
+                        error = res.getString(
+                            R.string.server_editor_tls_expired_fmt,
+                            formatCertTime(probe.notAfter),
+                        )
+                    }
+                    probe != null && probe.isNotYetValid() -> {
+                        if (trustPin != null) fingerprint = ""
+                        error = res.getString(
+                            R.string.server_editor_tls_not_yet_valid_fmt,
+                            formatCertTime(probe.notBefore),
+                        )
+                    }
+                    probe != null -> untrustedFingerprint = probe.fingerprint
+                    else -> error = ex.userText()?.resolveWith(res) ?: ex.message ?: connectFail
+                }
+                return@launch
+            }
             result.onSuccess { ok ->
                 // 测试可能把路径大小写改成了服务器上的实际写法，表单要跟着变：
                 // 不跟就会「测试通过、保存的却是原来那份错的」
@@ -168,9 +235,6 @@ fun OnboardingScreen(
                 tested = true
                 step = 1
                 loadDir("")
-            }.onFailure {
-                tested = false
-                error = it.userText()?.resolveWith(res) ?: it.message ?: connectFail
             }
         }
     }
@@ -189,7 +253,7 @@ fun OnboardingScreen(
                 .weight(1f)
                 .fillMaxHeight(),
         ) {
-            StepDots(step)
+            StepDots(step, 4)
 
             VSpace(D.X2l)
 
@@ -200,20 +264,48 @@ fun OnboardingScreen(
                     protocol = protocol,
                     onProtocol = { picked ->
                         if (picked != protocol) {
-                            if (port.toIntOrNull() == protocol.defaultPort) port = picked.defaultPort.toString()
+                            // 端口还停在旧协议的默认值时才跟着切，用户手填过的端口不动
+                            if (port.toIntOrNull() == defaultPortFor(protocol, tls)) {
+                                port = picked.defaultPort.toString()
+                            }
+                            // 切到 SMB/NFS 时清掉 HTTPS 与旧 pin：tls 只对 WebDAV 有意义
+                            if (picked != StorageProtocol.WEBDAV) {
+                                tls = false
+                                fingerprint = ""
+                                untrustedFingerprint = null
+                            }
+                            // SMB → WebDAV 时用共享名兜底路径前缀，避免文件相对路径多一层
+                            if (picked == StorageProtocol.WEBDAV && basePath.isBlank() && share.isNotBlank()) {
+                                basePath = share.trim('/')
+                            }
                             protocol = picked
                             tested = false
                             error = null
                         }
                     },
                     host = host,
-                    onHost = { host = it; tested = false; error = null },
+                    onHost = { host = it; tested = false; error = null; untrustedFingerprint = null },
                     port = port,
                     onPort = { port = it; tested = false },
                     share = share,
                     onShare = { share = it; tested = false; error = null },
                     basePath = basePath,
                     onBasePath = { basePath = it; tested = false; error = null },
+                    tls = tls,
+                    onTls = {
+                        val next = !tls
+                        // 只在端口还停在旧默认值（HTTP 5005 / HTTPS 5006）时跟着切
+                        if (port.toIntOrNull() == defaultPortFor(StorageProtocol.WEBDAV, tls)) {
+                            port = defaultPortFor(StorageProtocol.WEBDAV, next).toString()
+                        }
+                        tls = next
+                        tested = false
+                        error = null
+                        untrustedFingerprint = null
+                        // 关掉 HTTPS 即撤销已信任的证书 pin，避免下次打开时沿用旧指纹
+                        if (!next) fingerprint = ""
+                    },
+                    fingerprint = fingerprint,
                     user = user,
                     onUser = { user = it },
                     pass = pass,
@@ -221,6 +313,11 @@ fun OnboardingScreen(
                     testing = testing,
                     valid = valid,
                     error = error,
+                    untrustedFingerprint = untrustedFingerprint,
+                    onTrustRetry = { fp ->
+                        fingerprint = fp
+                        runTest(fp)
+                    },
                     onSubmit = { if (valid && !testing) runTest() },
                 )
             } else if (step == 1) {
@@ -242,20 +339,28 @@ fun OnboardingScreen(
                         val parent = browsePath.substringBeforeLast('/', "")
                         loadDir(parent)
                     },
-                    // 一个都没选 = 收录整个共享，类型无从映射，直接保存
+                    // 一个都没选 = 收录整个共享，类型无从映射，直接进完成页
                     onPick = {
-                        if (selected.value.isEmpty()) onSave(buildServer()) else step = 2
+                        step = if (selected.value.isEmpty()) 3 else 2
                     },
                     onBack = { step = 0 },
                     onRetry = { loadDir(browsePath) },
                 )
-            } else {
+            } else if (step == 2) {
                 KindMapper(
                     paths = selected.value.sorted(),
                     kinds = kindOf.value,
                     onChange = { path, kind -> kindOf.value = kindOf.value + (path to kind) },
-                    onDone = { onSave(buildServer()) },
+                    onDone = { step = 3 },
                     onBack = { step = 1 },
+                )
+            } else {
+                FinishStep(
+                    serverName = buildServer().let { it.name.ifBlank { it.host } },
+                    protocolLabel = protocol.label,
+                    folderCount = selected.value.size,
+                    onStart = { onSave(buildServer()) },
+                    onBack = { step = if (selected.value.isEmpty()) 1 else 2 },
                 )
             }
         }
@@ -305,11 +410,11 @@ private fun IntroBullet(index: String, text: String) {
     }
 }
 
-/** 三步进度点：连接 → 选目录 → 指定类型 */
+/** 四步进度点：连接 → 选目录 → 指定类型 → 开始使用 */
 @Composable
-private fun StepDots(step: Int) {
+private fun StepDots(step: Int, total: Int) {
     Row(horizontalArrangement = Arrangement.spacedBy(D.Md)) {
-        repeat(3) { i ->
+        repeat(total) { i ->
             Box(
                 modifier = Modifier
                     .width(if (i == step) 22.dp else 8.dp)
@@ -334,6 +439,9 @@ private fun ConnectionForm(
     onShare: (String) -> Unit,
     basePath: String,
     onBasePath: (String) -> Unit,
+    tls: Boolean,
+    onTls: () -> Unit,
+    fingerprint: String,
     user: String,
     onUser: (String) -> Unit,
     pass: String,
@@ -341,12 +449,18 @@ private fun ConnectionForm(
     testing: Boolean,
     valid: Boolean,
     error: String?,
+    untrustedFingerprint: String?,
+    onTrustRetry: (String) -> Unit,
     onSubmit: () -> Unit,
 ) {
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+    ) {
         ProtocolPicker(selected = protocol, onSelect = onProtocol)
         VSpace(D.Xl)
         Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
@@ -409,6 +523,41 @@ private fun ConnectionForm(
                 color = C.Text3,
                 maxLines = 2,
             )
+            VSpace(D.Sm)
+            ToggleRow(
+                label = stringResource(R.string.server_editor_tls),
+                description = stringResource(R.string.server_editor_tls_desc),
+                checked = tls,
+                onToggle = onTls,
+            )
+            VSpace(D.Sm)
+            if (!tls) {
+                TvText(
+                    text = stringResource(R.string.server_editor_webdav_warning),
+                    style = T.Caption,
+                    color = C.Error,
+                    maxLines = 2,
+                )
+            } else {
+                TvText(
+                    text = stringResource(R.string.server_editor_webdav_https_hint),
+                    style = T.Caption,
+                    color = C.Text3,
+                    maxLines = 2,
+                )
+                SslTrust.normalizeFingerprint(fingerprint)?.let { pin ->
+                    VSpace(D.Xs)
+                    TvText(
+                        text = stringResource(
+                            R.string.server_editor_tls_trusted_fmt,
+                            SslTrust.formatFingerprint(pin),
+                        ),
+                        style = T.Caption,
+                        color = C.Text3,
+                        maxLines = 3,
+                    )
+                }
+            }
         }
 
         VSpace(D.Xl)
@@ -445,7 +594,7 @@ private fun ConnectionForm(
             placeholder = stringResource(R.string.ob_name_ph),
         )
 
-        if (error != null) {
+        if (untrustedFingerprint == null && error != null) {
             VSpace(D.Xl)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -457,8 +606,33 @@ private fun ConnectionForm(
                     tint = C.Error,
                     modifier = Modifier.size(13.dp),
                 )
-                TvText(error, style = T.Body2, color = C.Error, maxLines = 2)
+                TvText(error, style = T.Body2, color = C.Error, maxLines = 4)
             }
+        }
+
+        untrustedFingerprint?.let { fp ->
+            VSpace(D.Xl)
+            TvText(
+                text = stringResource(R.string.server_editor_tls_untrusted),
+                style = T.Caption,
+                color = C.Error,
+                maxLines = 4,
+            )
+            VSpace(D.Sm)
+            TvText(
+                text = SslTrust.formatFingerprint(fp),
+                style = T.Caption,
+                color = C.Text1,
+                maxLines = 3,
+            )
+            VSpace(D.Sm)
+            TvButton(
+                onClick = { onTrustRetry(fp) },
+                label = stringResource(R.string.server_editor_tls_trust_retry),
+                icon = R.drawable.ic_check_circle,
+                variant = TvButtonVariant.Ghost,
+                enabled = !testing,
+            )
         }
 
         VSpace(D.X2l)
@@ -728,6 +902,76 @@ private fun FolderPicker(
             TvButton(
                 onClick = onBack,
                 label = stringResource(R.string.ob_back_edit),
+                icon = R.drawable.ic_chevron_left,
+                variant = TvButtonVariant.Ghost,
+            )
+        }
+    }
+}
+
+/**
+ * 第四步：准备就绪。
+ *
+ * 前几步只解决「连上 NAS」；保存后应用会自动扫描并刮削，用户第一眼看到的是首页。
+ * 这里先把接下来会发生什么、之后还能改什么说清楚，避免「保存完不知道干嘛」。
+ */
+@Composable
+private fun FinishStep(
+    serverName: String,
+    protocolLabel: String,
+    folderCount: Int,
+    onStart: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val startFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { startFocus.requestFocus() } }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        TvText(stringResource(R.string.ob_finish_title), style = T.Title2, color = C.Text1)
+        VSpace(D.Xs)
+        TvText(
+            text = stringResource(R.string.ob_finish_desc),
+            style = T.Body2,
+            color = C.Text2,
+            maxLines = 2,
+        )
+        VSpace(D.Xl)
+        Column(verticalArrangement = Arrangement.spacedBy(D.Md)) {
+            TvText(
+                text = stringResource(R.string.ob_finish_server_fmt, serverName, protocolLabel),
+                style = T.Body2,
+                color = C.Text1,
+                maxLines = 2,
+            )
+            TvText(
+                text = if (folderCount == 0) {
+                    stringResource(R.string.ob_finish_whole_share)
+                } else {
+                    stringResource(R.string.ob_finish_folders_fmt, folderCount)
+                },
+                style = T.Body2,
+                color = C.Text2,
+                maxLines = 2,
+            )
+        }
+        VSpace(D.Xl)
+        IntroBullet("1", stringResource(R.string.ob_finish_tip_scan))
+        IntroBullet("2", stringResource(R.string.ob_finish_tip_settings))
+        IntroBullet("3", stringResource(R.string.ob_finish_tip_help))
+
+        VSpace(D.X2l)
+        Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
+            Box(Modifier.focusRequester(startFocus)) {
+                TvButton(
+                    onClick = onStart,
+                    label = stringResource(R.string.ob_start),
+                    icon = R.drawable.ic_check,
+                    variant = TvButtonVariant.Primary,
+                )
+            }
+            TvButton(
+                onClick = onBack,
+                label = stringResource(R.string.ob_prev),
                 icon = R.drawable.ic_chevron_left,
                 variant = TvButtonVariant.Ghost,
             )

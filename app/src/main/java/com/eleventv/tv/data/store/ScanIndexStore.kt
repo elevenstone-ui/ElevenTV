@@ -62,6 +62,19 @@ internal interface ScanIndexPersistence {
     /** 按需读单个目录的 files 列表 JSON（重内容）；行不存在或读取失败返回 null */
     fun loadDirFiles(dirKey: String): String?
 
+    /**
+     * 2.4.10 审查 P3-1：批量读取多个目录的 files 列表 JSON（一次查询 / 一次加锁）。
+     * 回放整棵子树时用，避免每目录一次查询 + 解码；默认实现退化为逐个调用 [loadDirFiles]。
+     */
+    fun loadDirFilesBatch(dirKeys: Collection<String>): Map<String, String> {
+        if (dirKeys.isEmpty()) return emptyMap()
+        val out = HashMap<String, String>(dirKeys.size)
+        for (key in dirKeys) {
+            loadDirFiles(key)?.let { out[key] = it }
+        }
+        return out
+    }
+
     fun getMeta(key: String): String?
 
     /**
@@ -134,6 +147,27 @@ internal class SqliteScanIndexPersistence(file: File) : ScanIndexPersistence {
         db.rawQuery("SELECT files FROM scan_dirs WHERE dir_key=?", arrayOf(dirKey)).use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         }
+
+    override fun loadDirFilesBatch(dirKeys: Collection<String>): Map<String, String> {
+        if (dirKeys.isEmpty()) return emptyMap()
+        val keys = dirKeys.toList()
+        val out = HashMap<String, String>(keys.size)
+        var start = 0
+        while (start < keys.size) {
+            val end = minOf(keys.size, start + BATCH_QUERY_CHUNK)
+            val chunk = keys.subList(start, end)
+            // 分块 IN 查询：SQLite 单条语句绑定变量数有上限，500 远低于默认 999
+            val placeholders = chunk.joinToString(",") { "?" }
+            db.rawQuery(
+                "SELECT dir_key, files FROM scan_dirs WHERE dir_key IN ($placeholders)",
+                chunk.toTypedArray(),
+            ).use { c ->
+                while (c.moveToNext()) out[c.getString(0)] = c.getString(1)
+            }
+            start = end
+        }
+        return out
+    }
 
     override fun getMeta(key: String): String? =
         db.rawQuery("SELECT value FROM meta WHERE key=?", arrayOf(key)).use { c ->
@@ -240,6 +274,8 @@ internal class SqliteScanIndexPersistence(file: File) : ScanIndexPersistence {
 
     private companion object {
         const val TAG = "ElevenTV"
+        /** 单条 IN 查询最多绑定的目录键数（低于 SQLite 默认 999 变量上限） */
+        const val BATCH_QUERY_CHUNK = 500
     }
 }
 
@@ -254,6 +290,8 @@ data class ScanIndexLoaded(
     val snapshot: ScanSnapshot,
     val usable: Boolean,
     val loadFiles: ((String) -> List<ScanSnapshot.SnapFile>?)? = null,
+    /** 2.4.10 审查 P3-1：批量懒解码（回放整棵子树时一次加锁、一次 IN 查询） */
+    val loadFilesBatch: ((Collection<String>) -> Map<String, List<ScanSnapshot.SnapFile>>?)? = null,
 )
 
 /**
@@ -493,6 +531,20 @@ class ScanIndexStore internal constructor(
             ScanSnapshot(version = version, settingsSig = settingsSig, dirs = dirs),
             true,
             loadFiles = resolver,
+            loadFilesBatch = { keys ->
+                synchronized(lock) {
+                    val cur = persistence
+                    if (cur !== p || legacyMode) {
+                        null
+                    } else {
+                        runCatching {
+                            cur.loadDirFilesBatch(keys).mapValues { (_, filesJson) ->
+                                json.decodeFromString(filesSerializer, filesJson)
+                            }
+                        }.getOrNull()
+                    }
+                }
+            },
         )
     }
 

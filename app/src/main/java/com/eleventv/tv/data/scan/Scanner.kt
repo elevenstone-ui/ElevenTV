@@ -136,6 +136,8 @@ class Scanner internal constructor(
         val now: Long = 0L,
         /** 2.3.10（F-30）：懒加载基线按需解码目录 files 列表；null = prev 已带完整 files */
         val loadFiles: ((String) -> List<ScanSnapshot.SnapFile>?)? = null,
+        /** 2.4.10 审查 P3-1：批量按需解码（回放子树时一次加锁/一次查询） */
+        val loadFilesBatch: ((Collection<String>) -> Map<String, List<ScanSnapshot.SnapFile>>?)? = null,
     ) {
         /** 目录遍历并发进行，所有共享集合都必须是线程安全的（P-02） */
         val next: MutableMap<String, ScanSnapshot.DirSnapshot> = ConcurrentHashMap()
@@ -189,6 +191,11 @@ class Scanner internal constructor(
          * （回退模式 / 迁移后完整快照 / 单测直接构造）。
          */
         loadSnapshotFiles: ((String) -> List<ScanSnapshot.SnapFile>?)? = null,
+        /**
+         * 2.4.10 审查 P3-1：批量版 [loadSnapshotFiles]，回放整棵子树时一次加锁批量读取解码；
+         * null 时退回逐个调用 [loadSnapshotFiles]。
+         */
+        loadSnapshotFilesBatch: ((Collection<String>) -> Map<String, List<ScanSnapshot.SnapFile>>?)? = null,
     ): ScanResult = withContext(Dispatchers.IO) {
         val minBytes = settings.minFileSizeMb.toLong() * 1024 * 1024
         // 影响「哪些文件被接受」的设置签名；与快照里的不一致就强制全量
@@ -205,6 +212,7 @@ class Scanner internal constructor(
             deepEnabled = canReplay && settings.incrementalDeepScan,
             now = nowMs(),
             loadFiles = if (canReplay) loadSnapshotFiles else null,
+            loadFilesBatch = if (canReplay) loadSnapshotFilesBatch else null,
         )
         // 扩展名只认设置里那一条：以前还叠了一个 FilenameParser.isVideoFile，
         // 于是用户新增 `strm` / `vob` 之类的扩展名永远不生效（白名单有两份，改一份没用）
@@ -790,6 +798,9 @@ class Scanner internal constructor(
     /**
      * 2.3.10（F-30）：按需收集回放子树里每个目录的完整快照（把懒加载的 files 解出来）。
      * 只沿快照里的 [subDirs] 遍历（与回放同一棵树），全部成功才返回 true。
+     *
+     * 2.4.10 审查 P3-1：先收集全部懒加载目录键，再一次性批量读取 + 一次加锁解码；
+     * 没有批量接口时退回逐目录读取。
      */
     private fun collectReplayDirs(
         snap: SnapshotState,
@@ -798,19 +809,42 @@ class Scanner internal constructor(
         path: String,
         out: MutableMap<String, ScanSnapshot.DirSnapshot>,
     ): Boolean {
+        val pending = ArrayList<String>()
+        if (!collectReplayKeys(prev, dirKeyPrefix, path, out, pending)) return false
+        if (pending.isEmpty()) return true
+        val batch = snap.loadFilesBatch?.invoke(pending)
+        if (batch != null) {
+            for (key in pending) {
+                val base = out[key] ?: return false
+                // 批量结果缺行/解码失败 → 放弃回放退回实扫
+                val files = batch[key] ?: return false
+                out[key] = base.copy(files = files).also { it.filesDeferred = false }
+            }
+            return true
+        }
+        for (key in pending) {
+            val base = out[key] ?: return false
+            val files = snap.loadFiles?.invoke(key) ?: return false
+            out[key] = base.copy(files = files).also { it.filesDeferred = false }
+        }
+        return true
+    }
+
+    /** 沿快照子目录树收集目录项；files 懒加载的目录键放进 [pending] 待批量读取。 */
+    private fun collectReplayKeys(
+        prev: ScanSnapshot,
+        dirKeyPrefix: String,
+        path: String,
+        out: MutableMap<String, ScanSnapshot.DirSnapshot>,
+        pending: MutableList<String>,
+    ): Boolean {
         val dirKey = dirKeyPrefix + "|" + (if (path.isBlank()) "" else path)
         val base = prev.dirs[dirKey] ?: return false
-        val full = if (base.filesDeferred) {
-            // 懒加载占位：files 列未解码，按需取；取不到/坏 JSON → 放弃回放退回实扫
-            val files = snap.loadFiles?.invoke(dirKey) ?: return false
-            base.copy(files = files).also { it.filesDeferred = false }
-        } else {
-            base
-        }
-        out[dirKey] = full
-        for (sd in full.subDirs) {
+        out[dirKey] = base
+        if (base.filesDeferred) pending += dirKey
+        for (sd in base.subDirs) {
             val childPath = if (path.isBlank()) sd.name else "$path/${sd.name}"
-            if (!collectReplayDirs(snap, prev, dirKeyPrefix, childPath, out)) return false
+            if (!collectReplayKeys(prev, dirKeyPrefix, childPath, out, pending)) return false
         }
         return true
     }
@@ -1492,9 +1526,24 @@ private fun mergeOneGroup(groupKey: String, grp: List<LibraryEntry>): LibraryEnt
     val backdropSource = grp.filter { it.backdropLocked && !it.backdropUrl.isNullOrBlank() }
         .maxByOrNull { it.scrapedAt }
     // 系列封面（2.4.2）：任一电影条目手动锁定封面则优先，且合并结果保留锁定
+    // 2.4.10 审查 P2-1：只认与合并后系列名一致的条目，避免换系列后旧系列封面串到新系列
+    val mergedFranchise = updated.franchise ?: base.franchise
+    val mergedFranchiseKey = mergedFranchise?.trim()?.takeIf { it.isNotEmpty() }
     val franchisePosterSource = grp
-        .filter { it.franchisePosterLocked && !it.franchisePosterUrl.isNullOrBlank() }
+        .filter {
+            mergedFranchiseKey != null &&
+                it.franchisePosterLocked &&
+                !it.franchisePosterUrl.isNullOrBlank() &&
+                it.franchise?.trim() == mergedFranchiseKey
+        }
         .maxByOrNull { it.addedAt }
+    val franchisePosterFallback = if (mergedFranchiseKey == null) {
+        null
+    } else {
+        listOf(updated, base).firstOrNull {
+            it.franchise?.trim() == mergedFranchiseKey && !it.franchisePosterUrl.isNullOrBlank()
+        }?.franchisePosterUrl
+    }
     return base.copy(
         id = stableIdForMerge("merged|$groupKey"),
         rawTitle = base.rawTitle,
@@ -1528,9 +1577,8 @@ private fun mergeOneGroup(groupKey: String, grp: List<LibraryEntry>): LibraryEnt
         scrapeSource = updated.scrapeSource ?: base.scrapeSource,
         totalEpisodes = updated.totalEpisodes ?: base.totalEpisodes,
         seasonEpisodeCounts = seasonCounts,
-        franchise = updated.franchise ?: base.franchise,
-        franchisePosterUrl = franchisePosterSource?.franchisePosterUrl
-            ?: updated.franchisePosterUrl ?: base.franchisePosterUrl,
+        franchise = mergedFranchise,
+        franchisePosterUrl = franchisePosterSource?.franchisePosterUrl ?: franchisePosterFallback,
         franchisePosterLocked = franchisePosterSource != null,
         matchLocked = grp.any { it.matchLocked },
         // 组内只要有一条锁定，解除标记就不算数（锁定优先）；否则任一解锁过就保留待重刮

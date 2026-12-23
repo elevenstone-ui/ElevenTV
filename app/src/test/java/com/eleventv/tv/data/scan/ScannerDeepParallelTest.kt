@@ -397,6 +397,41 @@ class ScannerDeepParallelTest {
     }
 
     @Test
+    fun `deferred snapshot replays through batch loader in one call`() {
+        // 2.4.10 审查 P3-1：优先走批量加载器（一次加锁/一次查询），不再逐目录调用单键解析
+        val tree = mapOf(
+            "R" to listOf(dir("A")),
+            "R/A" to listOf(video("One.2020.mkv")),
+        )
+        val (first, _) = scanSingle(tree, prev = null)
+        val full = first.newSnapshot
+        val (scanner, storage) = lazyScanner(tree)
+        val batchCalls = AtomicInteger(0)
+        val singleCalls = AtomicInteger(0)
+
+        val result = runBlocking {
+            scanner.scan(
+                listOf(server("s", listOf("R"))),
+                settings(),
+                snapshot = deferredSnapshot(full),
+                loadSnapshotFiles = {
+                    singleCalls.incrementAndGet()
+                    null
+                },
+                loadSnapshotFilesBatch = { keys ->
+                    batchCalls.incrementAndGet()
+                    keys.associateWith { key -> full.dirs[key]?.files ?: emptyList() }
+                },
+            )
+        }
+
+        assertEquals("回放的文件不能丢", 1, result.entries.sumOf { it.files.size })
+        assertFalse("子目录 A 应整棵回放，不再 list", storage.listed.contains("R/A"))
+        assertEquals("批量加载器只调用一次", 1, batchCalls.get())
+        assertEquals("不应退回逐目录单键解析", 0, singleCalls.get())
+    }
+
+    @Test
     fun `deferred snapshot with unreadable files falls back to real listing without losing data`() {
         val tree = mapOf(
             "R" to listOf(dir("A")),

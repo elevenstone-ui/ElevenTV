@@ -44,12 +44,16 @@ data class LibraryHealthReport(
     val totalEntries: Int = 0,
     val issues: List<LibraryHealthIssue> = emptyList(),
 ) {
-    val criticalCount: Int get() = issues.count { it.severity == HealthSeverity.CRITICAL }
-    val suggestionCount: Int get() = issues.count { it.severity == HealthSeverity.SUGGESTION }
-    val infoCount: Int get() = issues.count { it.severity == HealthSeverity.INFO }
+    // 2.4.10 审查 P3-15：按严重级别分组一次算好，避免 UI 一次组合内多次全量遍历
+    private val issuesBySeverity: Map<HealthSeverity, List<LibraryHealthIssue>> =
+        issues.groupBy { it.severity }
+
+    val criticalCount: Int get() = issuesBySeverity[HealthSeverity.CRITICAL]?.size ?: 0
+    val suggestionCount: Int get() = issuesBySeverity[HealthSeverity.SUGGESTION]?.size ?: 0
+    val infoCount: Int get() = issuesBySeverity[HealthSeverity.INFO]?.size ?: 0
 
     fun issuesOf(severity: HealthSeverity): List<LibraryHealthIssue> =
-        issues.filter { it.severity == severity }
+        issuesBySeverity[severity].orEmpty()
 
     fun countOf(kind: LibraryHealthKind): Int = issues.count { it.kind == kind }
 
@@ -160,7 +164,12 @@ fun sanitizeDiagnosticText(raw: String, maxLen: Int = 240): String {
     return if (s.length > maxLen) s.take(maxLen - 1) + "…" else s
 }
 
-/** 更新一次连接检测结果（纯函数，供仓储与单测共用）。 */
+/**
+ * 更新一次连接检测结果（纯函数，供仓储与单测共用）。
+ *
+ * @param count 是否累计 okCount/failCount（2.4.10 审查 P3-3）：页面自动探活传 false，
+ *   只刷新最近状态/延迟/错误，不把「打开页面次数」当成健康度计数。
+ */
 internal fun applyServerTest(
     existing: ServerHealthRecord?,
     serverId: String,
@@ -168,6 +177,7 @@ internal fun applyServerTest(
     ok: Boolean,
     latencyMs: Long,
     error: String,
+    count: Boolean = true,
 ): ServerHealthRecord {
     val base = existing ?: ServerHealthRecord(serverId = serverId)
     return if (ok) {
@@ -177,7 +187,7 @@ internal fun applyServerTest(
             lastOkAt = now,
             latencyMs = latencyMs.coerceAtLeast(0),
             lastError = "",
-            okCount = base.okCount + 1,
+            okCount = if (count) base.okCount + 1 else base.okCount,
         )
     } else {
         base.copy(
@@ -186,7 +196,7 @@ internal fun applyServerTest(
             lastFailAt = now,
             latencyMs = latencyMs.coerceAtLeast(0),
             lastError = sanitizeDiagnosticText(error),
-            failCount = base.failCount + 1,
+            failCount = if (count) base.failCount + 1 else base.failCount,
         )
     }
 }

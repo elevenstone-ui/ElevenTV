@@ -40,7 +40,8 @@ import java.util.Locale
 fun StorageHealthScreen(
     servers: List<SmbServer>,
     data: StorageHealthData,
-    onTest: suspend (SmbServer) -> Result<SmbServer>,
+    /** 第二参数 countHealth：自动探活传 false，不递增 okCount/failCount（2.4.10 审查 P3-3） */
+    onTest: suspend (SmbServer, Boolean) -> Result<SmbServer>,
     onMeasureThroughput: suspend (SmbServer) -> ThroughputSample?,
     onScan: () -> Unit,
     onBack: () -> Unit,
@@ -53,7 +54,7 @@ fun StorageHealthScreen(
             if (!srv.enabled || srv.id in checking) continue
             checking = checking + srv.id
             try {
-                val result = onTest(srv)
+                val result = onTest(srv, withSpeed)
                 if (result.isSuccess && withSpeed) onMeasureThroughput(srv)
             } catch (e: CancellationException) {
                 throw e

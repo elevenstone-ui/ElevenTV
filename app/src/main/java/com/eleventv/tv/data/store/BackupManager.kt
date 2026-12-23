@@ -390,10 +390,11 @@ class BackupManager internal constructor(
             }
             // 事务内移除旧 library.json（在提交点之前；失败则抛异常走回滚）
             removalStates.forEachIndexed { idx, st ->
-                removalsDone = idx + 1
+                // 2.4.10 审查 P3-14：先判断注入失败再记录下标——未删除的文件不需要回滚覆盖
                 if (failBeforeDelete?.invoke(st.target.name) == true) {
                     throw BackupFailure(text(TextId.BACKUP_WRITE_FAILED, st.target.name))
                 }
+                removalsDone = idx + 1
                 val ok = runCatching {
                     !st.target.exists() || (st.target.delete() && !st.target.exists())
                 }.getOrDefault(false)

@@ -83,7 +83,14 @@ interface ElevenRepository {
 
     // ---- 服务器 ----
 
-    suspend fun testServer(server: SmbServer): Result<SmbServer>
+    /**
+     * 测试连接。
+     *
+     * @param countHealth 是否把本次结果计入 NAS 健康缓存的 okCount/failCount（2.4.10 审查 P3-3）：
+     *   页面打开时的自动探活传 false（只更新 lastCheckAt/lastOk/latency，不把「打开健康页次数」
+     *   当成健康度）；用户主动「检测」保持默认 true。
+     */
+    suspend fun testServer(server: SmbServer, countHealth: Boolean = true): Result<SmbServer>
 
     /**
      * 测速：挑一个足够大的真实文件下载一段（默认 ~16MB），算出吞吐量。

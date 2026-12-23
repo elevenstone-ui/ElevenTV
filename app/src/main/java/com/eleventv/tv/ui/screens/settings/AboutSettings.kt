@@ -49,7 +49,10 @@ import java.util.Locale
  * 一键清理（清理走 Coil 的 clear()，保留 journal 一致性）。
  */
 @Composable
-fun AboutSettings(onBack: () -> Unit) {
+fun AboutSettings(
+    onOpenHelp: () -> Unit,
+    onBack: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focus = rememberSettingsFocus()
@@ -135,6 +138,25 @@ fun AboutSettings(onBack: () -> Unit) {
                     style = T.Caption,
                     color = C.Text3,
                 )
+            }
+        }
+
+        item("help") {
+            SettingsCard(title = stringResource(R.string.settings_about_help_title)) {
+                TvText(
+                    text = stringResource(R.string.settings_about_help_desc),
+                    style = T.Body2,
+                    color = C.Text2,
+                )
+                VSpace(D.Md)
+                Row(horizontalArrangement = Arrangement.spacedBy(D.Lg)) {
+                    TvButton(
+                        modifier = focus.bind("btn_open_help"),
+                        label = stringResource(R.string.settings_about_help_open),
+                        variant = TvButtonVariant.Ghost,
+                        onClick = onOpenHelp,
+                    )
+                }
             }
         }
 

@@ -159,6 +159,10 @@ class LocalRepository(
     private val playerFailureLock = Any()
     private var playerFailureJob: Job? = null
 
+    /** 2.4.10 审查 P3-2：健康缓存写盘单飞 + 脏标记，避免每次变化都排队一个持锁 fsync 协程 */
+    private var storageHealthWriteJob: Job? = null
+    private var storageHealthDirty = false
+
     private val serversSerializer = ListSerializer(SmbServer.serializer())
     private val playbackSerializer = ListSerializer(PlaybackRecord.serializer())
     private val trackPrefSerializer = ListSerializer(TrackPref.serializer())
@@ -445,7 +449,7 @@ class LocalRepository(
      * 换大小写再试，试通了就把修好的那份返回给调用方保存。调用方要保存返回值，
      * 而不是自己手里那份原始参数，否则「测试通过」与「实际存下的配置」会不一致。
      */
-    override suspend fun testServer(server: SmbServer): Result<SmbServer> = withContext(Dispatchers.IO) {
+    override suspend fun testServer(server: SmbServer, countHealth: Boolean): Result<SmbServer> = withContext(Dispatchers.IO) {
         val startedNs = System.nanoTime()
         val result = testServerNetwork(server)
         val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
@@ -453,7 +457,7 @@ class LocalRepository(
         val ok = result.isSuccess
         val error = result.exceptionOrNull()?.let { sanitizedErrorSummary(it) } ?: ""
         upsertServerRecord(server.id) { rec ->
-            applyServerTest(rec, server.id, now, ok, elapsedMs, error)
+            applyServerTest(rec, server.id, now, ok, elapsedMs, error, count = countHealth)
         }
         result
     }
@@ -877,6 +881,8 @@ class LocalRepository(
                 reuseNfo = previous.isNotEmpty(),
                 // 2.3.10（F-30）：SQLite 索引拆列后 files 懒解码，回放到某目录时才按需读该行
                 loadSnapshotFiles = if (isFullCheck) null else loaded.loadFiles,
+                // 2.4.10 审查 P3-1：回放整棵子树时批量读取解码，避免每目录一次查询/加锁
+                loadSnapshotFilesBatch = if (isFullCheck) null else loaded.loadFilesBatch,
             )
             // 扫描是整表重建；刮削结果必须继承下来，否则每扫一次海报就全掉，
             // 又得重刮——网络不稳时就会永远停在「只刮到一部分」的状态
@@ -1313,11 +1319,15 @@ class LocalRepository(
             if (reason == null) next.remove(entryId) else next[entryId] = reason
             next
         }
-        refreshLibraryHealth()
-        val merged = ConcurrentHashMap<String, LibraryEntry>().apply { put(entryId, result) }
-        mergeAndSave(merged)
+        // 2.4.10 审查 P2-6：刮削失败（result === entry）只刷新失败原因与健康报告，
+        // 不再重建整库派生索引、不触发无效保存；成功时 mergeAndSave 内部会刷新健康报告
+        if (result == entry) {
+            refreshLibraryHealth()
+            return
+        }
+        mergeAndSave(mapOf(entryId to result))
         // 2.4.8：单条刮削失败时 result === entry（元数据没变），不推库
-        if (result != entry) notifyImageCacheAfterScrape()
+        notifyImageCacheAfterScrape()
     }
 
     override suspend fun clearScraped() = withContext(Dispatchers.IO) {
@@ -1603,15 +1613,14 @@ class LocalRepository(
                 it.kind == MediaKind.MOVIE && it.franchise?.trim() == target
             }
             if (group.isEmpty()) return@withContext ArtworkCandidates()
-            val locked = group.filter {
+            // 2.4.10 审查 P3-15：只排一次序，复用结果取锁定封面 / 回退封面 / 成员海报
+            val byAdded = group.sortedByDescending { it.addedAt }
+            val locked = byAdded.firstOrNull {
                 it.franchisePosterLocked && !it.franchisePosterUrl.isNullOrBlank()
-            }.maxByOrNull { it.addedAt }
-            val fallback = group.sortedByDescending { it.addedAt }
-                .firstOrNull { !it.posterUrl.isNullOrBlank() }?.posterUrl
+            }
+            val fallback = byAdded.firstOrNull { !it.posterUrl.isNullOrBlank() }?.posterUrl
             val current = locked?.franchisePosterUrl ?: fallback
-            val memberPosters = group.sortedByDescending { it.addedAt }
-                .mapNotNull { it.posterUrl?.takeIf { url -> url.isNotBlank() } } +
-                listOfNotNull(fallback)
+            val memberPosters = byAdded.mapNotNull { it.posterUrl?.takeIf { url -> url.isNotBlank() } }
             val (options, remoteFailed) = runCatchingCancellable {
                 Scraper(_settings.value).franchisePosterOptions(target, memberPosters)
             }.getOrElse { emptyList<ArtworkOption>() to true }
@@ -1654,7 +1663,10 @@ class LocalRepository(
         // 不再对整表 sortedByDescending { addedAt }：刮削只改元数据、不改入库时间，
         // 整表重排在批量落盘时每 20 条跑一次纯属浪费（P-04）；列表顺序沿用当前快照。
         synchronized(saveLock) {
-            val next = _library.value.entries.map { merged[it.id] ?: it }
+            val current = _library.value.entries
+            val next = current.map { merged[it.id] ?: it }
+            // 2.4.10 审查 P2-6：合并内容与当前快照完全一致时跳过派生索引重建与落盘
+            if (next == current) return
             publishLibrary(next)
         }
         saveLibrary()
@@ -1905,6 +1917,9 @@ class LocalRepository(
     /**
      * 2.4.0：更新 NAS 健康/扫描摘要缓存。内存 StateFlow 立即更新，磁盘写放到 IO 协程，
      * 连续写时始终落盘最新快照（诊断数据允许丢最近一次，不阻塞主线程/扫描收尾）。
+     *
+     * 2.4.10 审查 P3-2：改为单飞 + 脏标记——同一时刻只跑一个写盘协程，写盘时在锁外取快照
+     * （[JsonStore] 自带写锁），避免连续更新排队多个 fsync 且长时间持有 [healthLock]。
      */
     private fun updateStorageHealth(transform: (StorageHealthData) -> StorageHealthData) {
         val changed = synchronized(healthLock) {
@@ -1918,11 +1933,22 @@ class LocalRepository(
         }
         if (!changed) return
         refreshLibraryHealth()
-        scope.launch(Dispatchers.IO) {
-            synchronized(healthLock) {
-                val snapshot = _storageHealth.value
-                runCatching { storageHealthStore.write(snapshot) }
-                    .onFailure { Log.w(TAG, "写入存储健康缓存失败：${it.message}") }
+        synchronized(healthLock) {
+            storageHealthDirty = true
+            if (storageHealthWriteJob?.isActive == true) return
+            storageHealthWriteJob = scope.launch(Dispatchers.IO) {
+                while (true) {
+                    val snapshot = synchronized(healthLock) {
+                        if (!storageHealthDirty) {
+                            storageHealthWriteJob = null
+                            return@launch
+                        }
+                        storageHealthDirty = false
+                        _storageHealth.value
+                    }
+                    runCatching { storageHealthStore.write(snapshot) }
+                        .onFailure { Log.w(TAG, "写入存储健康缓存失败：${it.message}") }
+                }
             }
         }
     }

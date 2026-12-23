@@ -164,6 +164,9 @@ internal class DavGate(
                 backoffMs = if (backoffMs == 0L) maxOf(1L, baseBackoffMs) else minOf(maxBackoffMs, backoffMs * 2)
                 blockedUntil = now + backoffMs
             }
+            // 2.4.10 审查 P3-13：延长退避/熔断窗口后唤醒等待者，按新的 blockedUntil 重新计算等待，
+            // 否则等待者会按旧窗口睡满（givenUp 快速失败也最多延迟一个旧冷却窗口）
+            gateChanged.signalAll()
         }
     }
 

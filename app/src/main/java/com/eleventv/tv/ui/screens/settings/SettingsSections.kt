@@ -32,7 +32,7 @@ fun SettingsSectionScreen(
     playerFailure: PlayerFailureReport?,
     onOpenSubSection: (String) -> Unit,
     onOpenEntry: (String) -> Unit,
-    onTest: suspend (SmbServer) -> Result<SmbServer>,
+    onTest: suspend (SmbServer, Boolean) -> Result<SmbServer>,
     onMeasureThroughput: suspend (SmbServer) -> com.eleventv.tv.data.model.ThroughputSample?,
     onSaveServer: (SmbServer) -> Unit,
     onDeleteServer: (String) -> Unit,
@@ -86,7 +86,7 @@ fun SettingsSectionScreen(
         SettingsSectionId.STORAGE -> StorageSettings(
             servers = servers,
             settings = settings,
-            onTest = onTest,
+            onTest = { server -> onTest(server, true) },
             onMeasureThroughput = onMeasureThroughput,
             onSaveServer = onSaveServer,
             onDeleteServer = onDeleteServer,
@@ -134,7 +134,19 @@ fun SettingsSectionScreen(
             onBack = onBack,
         )
 
-        SettingsSectionId.ABOUT -> AboutSettings(onBack = onBack)
+        SettingsSectionId.ABOUT -> AboutSettings(
+            onOpenHelp = { onOpenSubSection(SettingsSectionId.HELP) },
+            onBack = onBack,
+        )
+
+        SettingsSectionId.HELP -> HelpSettings(
+            settings = settings,
+            servers = servers,
+            entryCount = entryCount,
+            scrapedCount = scrapedCount,
+            playerFailure = playerFailure,
+            onBack = onBack,
+        )
 
         // 未知 id 不应该出现（入口全来自 SettingsSectionId）；退回设置首页而不是空白页
         else -> onBack()

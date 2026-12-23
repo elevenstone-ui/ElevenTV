@@ -83,7 +83,11 @@ internal class PlaybackJournal(private val file: File) {
         val bytes = line.toByteArray(Charsets.UTF_8)
         return try {
             file.parentFile?.mkdirs()
+            // 2.4.10 审查 P3-5：断电可能留下无换行结尾的半截 JSON；新追加前若末字节不是 '\n'
+            // 先补一个换行，否则新记录会粘在坏行尾部被一起当成坏行跳过（丢断电后第一条进度）。
+            val needsNewline = file.isFile && file.length() > 0 && !endsWithNewline(file)
             FileOutputStream(file, true).use { out ->
+                if (needsNewline) out.write('\n'.code)
                 out.write(bytes)
                 out.flush()
             }
@@ -93,6 +97,16 @@ internal class PlaybackJournal(private val file: File) {
         } catch (_: Exception) {
             false
         }
+    }
+
+    /** 文件末字节是否为换行（空文件/读失败按需要补换行处理由调用方判断长度） */
+    private fun endsWithNewline(f: File): Boolean = try {
+        java.io.RandomAccessFile(f, "r").use { raf ->
+            raf.seek(raf.length() - 1)
+            raf.read() == '\n'.code
+        }
+    } catch (_: Exception) {
+        true
     }
 
     /** 读取增量日志并重放到 [base] 之上；文件不存在 / 读取失败按无日志处理（2.4.4 逐行流式读）。 */

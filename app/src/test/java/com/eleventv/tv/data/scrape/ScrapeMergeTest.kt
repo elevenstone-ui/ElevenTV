@@ -1,7 +1,13 @@
 package com.eleventv.tv.data.scrape
 
+import com.eleventv.tv.data.model.AppSettings
+import com.eleventv.tv.data.model.LibraryEntry
+import com.eleventv.tv.data.model.MediaFile
+import com.eleventv.tv.data.model.MediaKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -76,5 +82,83 @@ class ScrapeMergeTest {
         )
         val fresh = mapOf(1 to "Season 1")
         assertEquals(fresh, mergeSeasonOverviews(previous, fresh, setOf(1), strict = false))
+    }
+
+    @Test
+    fun `换系列时清掉旧系列封面而降级源不误清`() {
+        // 2.4.10 审查 P2-1：重新匹配到另一系列时旧 franchisePosterUrl/Locked 不能留下
+        val scraper = Scraper(AppSettings())
+        val entry = LibraryEntry(
+            id = "m1",
+            kind = MediaKind.MOVIE,
+            rawTitle = "Old Movie",
+            franchise = "旧系列",
+            franchisePosterUrl = "https://img/old-series.jpg",
+            franchisePosterLocked = true,
+        )
+        val changed = scraper.applyResult(
+            entry,
+            ScrapeResult(title = "New Movie", franchise = "新系列", fromDetail = true),
+        )
+        assertEquals("新系列", changed.franchise)
+        assertNull("换系列必须清空旧系列封面", changed.franchisePosterUrl)
+        assertFalse("换系列必须清掉旧系列封面锁", changed.franchisePosterLocked)
+
+        // 降级源（搜索兜底/豆瓣，franchise 为 null）不清已有系列与封面
+        val downgraded = scraper.applyResult(
+            changed.copy(
+                franchisePosterUrl = "https://img/new-series.jpg",
+                franchisePosterLocked = true,
+            ),
+            ScrapeResult(title = "New Movie", franchise = null, fromDetail = false),
+        )
+        assertEquals("新系列", downgraded.franchise)
+        assertEquals("https://img/new-series.jpg", downgraded.franchisePosterUrl)
+        assertTrue(downgraded.franchisePosterLocked)
+    }
+
+    @Test
+    fun `关闭分集简介时仍写回单集剧照与 Fanart 兜底`() {
+        // 2.4.10 审查 P2-5：分集简介开关不影响单集剧照写回
+        val file = MediaFile(
+            id = "f1",
+            serverId = "s",
+            share = "sh",
+            path = "Show/S01E01.mkv",
+            fileName = "S01E01.mkv",
+            seasonNumber = 1,
+            episodeNumber = 1,
+        )
+        val entry = LibraryEntry(id = "s1", kind = MediaKind.SERIES, rawTitle = "Show", files = listOf(file))
+        val scraper = Scraper(AppSettings(scrapeEpisodeOverview = false))
+
+        val tmdb = scraper.applyResult(
+            entry,
+            ScrapeResult(
+                fromDetail = true,
+                episodes = mapOf(
+                    "1-1" to EpisodeScrape(
+                        title = "Pilot",
+                        overview = "Overview",
+                        stillUrl = "https://img/tmdb-still.jpg",
+                    ),
+                ),
+            ),
+        )
+        assertEquals("https://img/tmdb-still.jpg", tmdb.files.single().stillUrl)
+        assertNull("关闭分集简介时不应写回单集标题", tmdb.files.single().episodeTitle)
+        assertNull("关闭分集简介时不应写回单集简介", tmdb.files.single().episodeOverview)
+
+        val fanart = scraper.applyResult(
+            entry,
+            ScrapeResult(
+                fromDetail = true,
+                episodeStillFallback = FanartEpisodeFallback(
+                    bySeason = mapOf(1 to "https://assets.fanart.tv/s1.jpg"),
+                    showWide = null,
+                ),
+            ),
+        )
+        assertEquals("https://assets.fanart.tv/s1.jpg", fanart.files.single().stillUrl)
     }
 }

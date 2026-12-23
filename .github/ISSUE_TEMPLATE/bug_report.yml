@@ -1,0 +1,66 @@
+name: 问题反馈 / Bug report
+description: 播放、扫描、刮削、连接或界面出现问题
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先看 README 的「常见问题」，并尽量附上应用里导出的反馈信息
+        （设置 → 关于 ElevenTV → 使用帮助与问题反馈 → 导出反馈信息）。
+        反馈信息不包含用户名、密码、密钥、路径和主机地址，可以放心粘贴。
+  - type: textarea
+    id: what
+    attributes:
+      label: 问题描述
+      description: 发生了什么？期望的结果是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 …
+        2. 点击 …
+        3. 看到 …
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及功能
+      multiple: true
+      options:
+        - 连接 / 扫描（SMB / WebDAV / NFS）
+        - 刮削 / 图片 / NFO
+        - 播放 / 字幕 / 解码
+        - 直播 / 节目单
+        - 备份与恢复
+        - 设置 / 界面 / 语言
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本
+      description: 设置 → 关于 ElevenTV 里的版本号与构建时间
+      placeholder: "例：2.4.12-webdav · 12-23 23:30"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 电视 / 盒子型号与系统版本
+      placeholder: "例：小米电视 4S · Android 9"
+  - type: textarea
+    id: feedback
+    attributes:
+      label: 反馈信息
+      description: 粘贴「导出反馈信息」得到的文件内容（已脱敏）
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充说明
+      description: 截图、日志或其它你觉得有帮助的信息

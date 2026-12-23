@@ -369,7 +369,7 @@ class ArtworkTest {
     }
 
     @Test
-    fun `清图片锁同时清三类锁并保留当前图片`() {
+    fun `清图片锁同时清三类锁与系列封面锁并保留当前图片`() {
         val f = mediaFile("f1", episode = 1, still = "https://img/still.jpg").copy(stillLocked = true)
         val locked = LibraryEntry(
             id = "e",
@@ -380,14 +380,27 @@ class ArtworkTest {
             posterLocked = true,
             backdropUrl = "https://img/backdrop.jpg",
             backdropLocked = true,
+            franchisePosterUrl = "https://img/franchise.jpg",
+            franchisePosterLocked = true,
         )
         val cleared = locked.clearArtworkLocks()
         assertFalse(cleared.posterLocked)
         assertFalse(cleared.backdropLocked)
         assertFalse(cleared.files.single().stillLocked)
+        assertFalse("系列封面锁也必须清掉（2.4.10 P2-1）", cleared.franchisePosterLocked)
+        assertNull("旧系列封面 URL 一并清空，避免换系列串图", cleared.franchisePosterUrl)
         assertEquals("https://img/poster.jpg", cleared.posterUrl)
         assertEquals("https://img/backdrop.jpg", cleared.backdropUrl)
         assertEquals("https://img/still.jpg", cleared.files.single().stillUrl)
+        // 没有任何锁时原样返回（不产生无谓 copy）
+        val plain = locked.copy(
+            posterLocked = false,
+            backdropLocked = false,
+            franchisePosterLocked = false,
+            franchisePosterUrl = null,
+            files = listOf(mediaFile("f2", episode = 1, still = "https://img/still.jpg")),
+        )
+        assertTrue(plain === plain.clearArtworkLocks())
     }
 
     @Test
@@ -592,6 +605,53 @@ class ArtworkTest {
         assertTrue(ArtworkLoadFailures.contains("https://assets.fanart.tv/${ArtworkLoadFailures.MAX_FAILED_ARTWORK_URLS + 4}.jpg"))
         ArtworkLoadFailures.clearAll()
         assertEquals(0, ArtworkLoadFailures.size())
+    }
+
+    @Test
+    fun `失败图片记录超过 TTL 自动过期`() {
+        // 2.4.10 审查 P2-4：失败记忆不再永久驻留，TTL 过期后视为未失败可重新加载
+        ArtworkLoadFailures.clearAll()
+        var now = 10_000L
+        val oldClock = ArtworkLoadFailures.clock
+        ArtworkLoadFailures.clock = { now }
+        try {
+            val url = "https://assets.fanart.tv/ttl.jpg"
+            ArtworkLoadFailures.mark(url)
+            assertTrue(ArtworkLoadFailures.contains(url))
+            now += ArtworkLoadFailures.TTL_MS
+            assertTrue("TTL 边界内仍视为失败", ArtworkLoadFailures.contains(url))
+            now += 1L
+            assertFalse("超过 TTL 后自动过期", ArtworkLoadFailures.contains(url))
+            assertEquals("过期读取会顺手清理记录", 0, ArtworkLoadFailures.size())
+        } finally {
+            ArtworkLoadFailures.clock = oldClock
+            ArtworkLoadFailures.clearAll()
+        }
+    }
+
+    @Test
+    fun `合并候选与当前图对 http 与 https 写法去重`() {
+        // 2.4.10 审查 P3-15：primary 为空时也按 artworkDedupeKey 去重
+        val extra = listOf(
+            ArtworkOption(url = "http://assets.fanart.tv/x.jpg"),
+            ArtworkOption(url = "https://assets.fanart.tv/x.jpg"),
+            ArtworkOption(url = "https://assets.fanart.tv/y.jpg"),
+        )
+        assertEquals(
+            listOf("http://assets.fanart.tv/x.jpg", "https://assets.fanart.tv/y.jpg"),
+            mergeArtworkOptions(emptyList(), extra).map { it.url },
+        )
+        // withCurrentArtwork 遇到同一张图的 https 候选时不再各占一张卡
+        val options = listOf(
+            ArtworkOption(url = "https://image.tmdb.org/t/p/w500/t1.jpg"),
+            ArtworkOption(url = "https://assets.fanart.tv/x.jpg", language = "zh"),
+        )
+        val current = withCurrentArtwork("http://assets.fanart.tv/x.jpg", options)
+        assertEquals(
+            listOf("https://assets.fanart.tv/x.jpg", "https://image.tmdb.org/t/p/w500/t1.jpg"),
+            current.map { it.url },
+        )
+        assertEquals("zh", current.first().language)
     }
 
     @Test

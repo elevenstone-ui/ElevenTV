@@ -547,6 +547,8 @@ class PlayerState(
         // 用户手动重试重新给自动恢复预算；自动延迟回调不走这里（见 autoRestart），
         // 否则每次自动重试又把计数清零会无限循环。
         autoRetryCount = 0
+        // 2.4.10 审查 P3-4：解码回退预算与网络重试预算一起复位，手动重试后仍能自动切解码
+        decoderFallbacks = 0
         errorSelected = 0
         start(file, positionMs)
     }
@@ -1736,6 +1738,25 @@ class PlayerState(
                     }
                     error = context.getString(R.string.player_timeout_fmt, tail)
                     Log.w(TAG, "读取超时：${ioSummary()}")
+                    // 2.4.10 审查 P2-3：卡顿超时也要写入播放故障报告（此前 STALL_TIMEOUT
+                    // 是死枚举，健康面板与 NAS 健康记录看不到「NAS 假死 / 链路卡住」类故障）
+                    repo.reportPlaybackFailure(
+                        PlayerFailureReport(
+                            at = System.currentTimeMillis(),
+                            serverId = boundServer?.id ?: file.serverId,
+                            protocol = boundServer?.protocol?.name ?: "",
+                            stage = PlayerFailureStage.STALL_TIMEOUT,
+                            kind = PlaybackFailureKind.TRANSIENT_NETWORK,
+                            errorCode = 0,
+                            errorCodeName = "STALL_TIMEOUT",
+                            decoder = decoder.name,
+                            buffering = true,
+                            positionMs = positionMs,
+                            attempt = autoRetryCount,
+                            outcome = PlayerFailureOutcome.FAILED,
+                            detail = sanitizeDiagnosticText(ioSummary()),
+                        ),
+                    )
                 } else if (waited / 5_000 != (waited - TICK_MS) / 5_000) {
                     Log.i(TAG, "仍在缓冲 ${waited / 1000}s：${ioSummary()}")
                 }
