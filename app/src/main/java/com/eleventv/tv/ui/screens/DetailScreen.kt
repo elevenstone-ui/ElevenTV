@@ -66,6 +66,7 @@ import com.eleventv.tv.ui.DetailText
 import com.eleventv.tv.ui.FocusRules
 import com.eleventv.tv.ui.FormatCompatText
 import com.eleventv.tv.ui.MovieVersions
+import com.eleventv.tv.ui.SeasonDisplay
 import com.eleventv.tv.ui.TechFacts
 import com.eleventv.tv.ui.TechStrings
 import com.eleventv.tv.ui.player.PlaybackFormats
@@ -140,9 +141,11 @@ fun DetailScreen(
     }
 
     val seasons = entry.seasons
+    // 2.4.18：季标签顺序把特别篇（第 0 季）排最后，其余按季号升序
+    val seasonOrder = remember(entry.id, entry.files) { SeasonDisplay.ordered(seasons) }
     val currentFile = record?.let { rec -> entry.files.firstOrNull { it.id == rec.fileId } }
     var season by remember(entry.id) {
-        mutableIntStateOf(currentFile?.seasonNumber ?: seasons.firstOrNull() ?: 1)
+        mutableIntStateOf(currentFile?.seasonNumber ?: seasonOrder.firstOrNull() ?: 1)
     }
 
     // 同一集可能有两份文件（同一台 NAS 的 SMB 与 WebDAV 条目都启用时各扫了一遍，
@@ -169,14 +172,21 @@ fun DetailScreen(
         (movieFile.id in movieRecord.watchedFiles || (movieRecord.fileId == movieFile.id && movieRecord.watched))
     // 头部播放按钮的续播态：电影跟随所选版本，剧集跟随最近播放记录
     val headerRecord = if (entry.kind == MediaKind.MOVIE) movieRecord else record
+    // 头部主按钮的播放目标，与下面 resumeLabel 的口径保持一致：电影跟随所选版本；
+    // 剧集没记录或当前集已看完时从第一集/特别篇重播，其余情况接着上次那集播
+    val headerPlayFile = when {
+        entry.kind == MediaKind.MOVIE -> movieFile
+        headerRecord == null || headerRecord.finished -> primary
+        else -> movieFile
+    }
     val playLabel = stringResource(R.string.common_play)
     val resumeLabel = when {
         headerRecord == null || headerRecord.finished -> when {
             entry.kind == MediaKind.MOVIE -> playLabel
             primary == null -> playLabel
-            // 库里最早的一集是特别篇（ep=0）时不能写死「从第 1 集开始」，
+            // 库里最早的一集是特别篇（ep=0 或第 0 季）时不能写死「从第 1 集开始」，
             // 否则文案和实际播放目标（Sp）对不上（蓝色星球2 库里只有 S2Sp 一条，按钮却写"第 1 集"）
-            primary.episodeNumber == 0 ->
+            primary.episodeNumber == 0 || SeasonDisplay.isSpecials(primary.seasonNumber) ->
                 if (primary.seasonNumber > 1) {
                     stringResource(R.string.detail_play_season_special_fmt, primary.seasonNumber)
                 } else {
@@ -300,7 +310,7 @@ fun DetailScreen(
                         onToggleWatched = {
                             movieFile?.let { onToggleWatched(entry, it, !movieWatched) }
                         },
-                        onPlay = { movieFile?.let { onPlay(entry, it) } },
+                        onPlay = { headerPlayFile?.let { onPlay(entry, it) } },
                         onRematch = onRematch,
                         onOpenArtwork = onOpenArtwork,
                         onBack = onBack,
@@ -389,9 +399,13 @@ fun DetailScreen(
                                 .focusOverflowRoom(D.FocusOverflowRoom),
                         ) {
                             // 稳定 key：切换季度/重进详情时季标签复用节点，不再整行重建（2.2.30 / S3）
-                            items(seasons, key = { it }) { s ->
+                            items(seasonOrder, key = { it }) { s ->
                                 SeasonChip(
-                                    label = stringResource(R.string.detail_season_fmt, s),
+                                    label = if (SeasonDisplay.isSpecials(s)) {
+                                        stringResource(R.string.detail_season_specials)
+                                    } else {
+                                        stringResource(R.string.detail_season_fmt, s)
+                                    },
                                     selected = s == season,
                                     onClick = { season = s },
                                 )
@@ -469,7 +483,11 @@ fun DetailScreen(
                             }
                             // 各部分文案先取出来：buildList 是 inline 但语义上是普通 lambda，
                             // 不在里层调 stringResource 更稳（也避免每项重复查资源）
-                            val seasonPart = stringResource(R.string.detail_season_fmt, season)
+                            val seasonPart = if (SeasonDisplay.isSpecials(season)) {
+                                stringResource(R.string.detail_season_specials)
+                            } else {
+                                stringResource(R.string.detail_season_fmt, season)
+                            }
                             val totalPart = seasonTotal?.let {
                                 pluralStringResource(R.plurals.detail_episodes, it, it)
                             }
@@ -535,7 +553,11 @@ fun DetailScreen(
                                     (file.id in record.watchedFiles || (isCurrent && record.watched))
                                 EpisodePosterCard(
                                     // 电影没有集号，角标留空；显示 E01 会让人以为这是剧集
-                                    code = if (isMovie) null else episodeCode(file, seasons.size),
+                                    code = if (isMovie) null else SeasonDisplay.episodeBadge(
+                                        file.seasonNumber,
+                                        file.episodeNumber,
+                                        seasons.size,
+                                    ),
                                     title = if (isMovie) {
                                         entry.displayTitle
                                     } else {
@@ -714,21 +736,6 @@ fun DetailScreen(
 private fun resumeFileOf(entry: LibraryEntry, record: PlaybackRecord?): MediaFile? =
     entry.continueFileFor(record)
 
-/**
- * 集号角标：单季 `E03`，多季 `S2E03`。
- *
- * 多季合并成一个条目后，只写 `E03` 会出现两张卡都叫 E03（第 1 季第 3 集、第 2 季第 3 集），
- * 所以只要存在多季就必须带季号。
- */
-private fun episodeCode(file: MediaFile, seasonCount: Int): String {
-    // 0 号集是特别篇：用 Sp 而不是 E0，跟 [Mappers] 的 episodeLabel 口径一致
-    if (file.episodeNumber == 0) {
-        return if (seasonCount > 1 || file.seasonNumber > 1) "S${file.seasonNumber}Sp" else "Sp"
-    }
-    val ep = file.episodeNumber.toString().padStart(2, '0')
-    return if (seasonCount > 1 || file.seasonNumber > 1) "S${file.seasonNumber}E$ep" else "E$ep"
-}
-
 @Composable
 private fun Poster(entry: LibraryEntry) {
     Box(
@@ -821,14 +828,17 @@ private fun InfoColumn(
                     // 合计到单季会误导（3 季 90 集，某季可能只 30 集），每季「共 X 集」
                     // 已由下方选集区按季展示（第 N 季 · 共 X 集 · 库里 Y 集），头部不重复。
                     // 总集数还没刮到时只报「库里 M 集」，绝不退化成「共 X 季」。
-                    val inLibrary = entry.episodeCount
+                    // 2.4.18：第 0 季特别篇不算进「X 季」和「库里 M 集」
+                    val regularSeasons = SeasonDisplay.regular(entry.seasons)
+                    val regularEpisodes = entry.files.count { !SeasonDisplay.isSpecials(it.seasonNumber) }
+                    val inLibrary = if (regularEpisodes > 0) regularEpisodes else entry.files.size
                     val total = entry.totalEpisodes?.takeIf { it > 0 }
-                    val multiSeason = entry.seasons.size > 1
+                    val multiSeason = regularSeasons.size > 1
                     when {
                         multiSeason -> stringResource(
                             R.string.detail_seasons_in_library_fmt,
                             inLibrary,
-                            entry.seasons.size,
+                            regularSeasons.size,
                         )
                         total != null -> stringResource(
                             R.string.detail_total_in_library_fmt,

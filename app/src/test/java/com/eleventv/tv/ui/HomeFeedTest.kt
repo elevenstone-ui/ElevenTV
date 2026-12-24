@@ -206,6 +206,42 @@ class HomeFeedTest {
     }
 
     @Test
+    fun `特别篇不算进共几季`() {
+        val files = listOf(
+            file("s0e1", 0, 1),
+            file("s1e1", 1, 1),
+            file("s2e1", 2, 1),
+        )
+        val hero = HomeFeed.hero(
+            listOf(
+                entry("tv", addedAt = 1, kind = MediaKind.SERIES, backdrop = "https://img/t.jpg", files = files),
+            ),
+            emptyMap(),
+        )
+        assertTrue(hero!!.meta.any { it is MetaItem.Seasons && it.value == 2 })
+        assertTrue(hero.meta.none { it is MetaItem.Seasons && it.value == 3 })
+    }
+
+    @Test
+    fun `单季加特别篇只算正片集数`() {
+        val files = listOf(
+            file("s0e1", 0, 1),
+            file("s0e2", 0, 2),
+            file("s1e1", 1, 1),
+            file("s1e2", 1, 2),
+            file("s1e3", 1, 3),
+        )
+        val hero = HomeFeed.hero(
+            listOf(
+                entry("tv", addedAt = 1, kind = MediaKind.SERIES, backdrop = "https://img/t.jpg", files = files),
+            ),
+            emptyMap(),
+        )
+        assertTrue(hero!!.meta.none { it is MetaItem.Seasons })
+        assertTrue(hero.meta.any { it is MetaItem.Episodes && it.value == 3 })
+    }
+
+    @Test
     fun `看到一半才显示续播集号`() {
         val files = listOf(file("e1", 1, 1), file("e2", 1, 2), file("e3", 1, 3))
         val tv = entry("tv", addedAt = 1, kind = MediaKind.SERIES, backdrop = "https://img/t.jpg", files = files)

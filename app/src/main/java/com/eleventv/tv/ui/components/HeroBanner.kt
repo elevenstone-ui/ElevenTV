@@ -172,7 +172,12 @@ fun TVHeroBanner(
                         is MetaItem.Text -> item.value
                         is MetaItem.Kind -> stringResource(item.kind.labelRes)
                         is MetaItem.Minutes -> stringResource(R.string.meta_runtime_fmt, item.value)
-                        is MetaItem.Season -> stringResource(R.string.meta_season_fmt, item.value)
+                        is MetaItem.Season -> if (item.value == 0) {
+                            // 2.4.18：Season(0) = 只有特别篇的条目
+                            stringResource(R.string.detail_season_specials)
+                        } else {
+                            stringResource(R.string.meta_season_fmt, item.value)
+                        }
                         is MetaItem.Seasons -> stringResource(R.string.meta_seasons_fmt, item.value)
                         is MetaItem.Episodes -> pluralStringResource(
                             R.plurals.meta_episodes,

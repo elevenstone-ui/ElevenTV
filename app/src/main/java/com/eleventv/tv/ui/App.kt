@@ -664,7 +664,14 @@ fun AppRoot(
     val homePlayback = remember(library, playback) {
         playback.filter { repo.entry(it.entryId) != null }
     }
-    val homeRows = remember(library, homePlayback) { repo.homeRows() }
+    // 2.4.18：首页类型栏目按设置隐藏 / 重排（主视觉与「最近添加」不受影响）
+    val homeRows = remember(library, homePlayback, settings.homeKindOrder, settings.homeHiddenKinds) {
+        HomeLayout.apply(
+            repo.homeRows(),
+            order = settings.homeKindOrder,
+            hidden = settings.homeHiddenKinds,
+        )
+    }
 
     /**
      * 首页的主视觉与「最近添加」。

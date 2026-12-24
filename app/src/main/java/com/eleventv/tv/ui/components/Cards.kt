@@ -242,7 +242,12 @@ private fun subtitleOf(item: TitleSummary): String {
     val episodes = item.meta.filterIsInstance<MetaItem.Episodes>().firstOrNull()?.value
     return when (val season = item.meta.firstOrNull()) {
         is MetaItem.Seasons -> stringResource(R.string.meta_seasons_episodes_fmt, season.value, episodes ?: 0)
-        is MetaItem.Season -> stringResource(R.string.meta_season_episodes_fmt, season.value, episodes ?: 0)
+        // 2.4.18：Season(0) = 只有特别篇的条目
+        is MetaItem.Season -> if (season.value == 0) {
+            stringResource(R.string.meta_specials_episodes_fmt, episodes ?: 0)
+        } else {
+            stringResource(R.string.meta_season_episodes_fmt, season.value, episodes ?: 0)
+        }
         else -> item.subtitle?.takeIf { it.isNotBlank() }.orEmpty()
     }
 }

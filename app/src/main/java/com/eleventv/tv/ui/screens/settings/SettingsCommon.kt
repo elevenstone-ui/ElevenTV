@@ -298,7 +298,7 @@ fun ServerBlock(
                 modifier = focus?.bind("srv_${server.id}_up") ?: Modifier,
                 onClick = onMoveUp,
                 icon = R.drawable.ic_chevron_up,
-                contentDescription = stringResource(R.string.settings_server_move_up),
+                contentDescription = stringResource(R.string.common_move_up),
                 variant = TvButtonVariant.Icon,
                 enabled = canMoveUp,
             )
@@ -306,7 +306,7 @@ fun ServerBlock(
                 modifier = focus?.bind("srv_${server.id}_down") ?: Modifier,
                 onClick = onMoveDown,
                 icon = R.drawable.ic_chevron_down,
-                contentDescription = stringResource(R.string.settings_server_move_down),
+                contentDescription = stringResource(R.string.common_move_down),
                 variant = TvButtonVariant.Icon,
                 enabled = canMoveDown,
             )

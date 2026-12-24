@@ -267,8 +267,8 @@
     <string name="settings_test_fail">連線失敗</string>
     <string name="settings_test_ok_body_fmt">%1$s / %2$s 可以存取。\n%3$s</string>
     <string name="settings_server_dirs_fmt">%1$d 個目錄 · %2$s</string>
-    <string name="settings_server_move_up">上移</string>
-    <string name="settings_server_move_down">下移</string>
+    <string name="common_move_up">上移</string>
+    <string name="common_move_down">下移</string>
     <string name="settings_server_root_kind_fmt">（%1$s）</string>
     <string name="settings_correction_title">已自動修正為伺服器上的實際寫法</string>
     <string name="settings_correction_body_fmt">%1$s\n\nWebDAV 路徑區分大小寫，SMB 不區分，從 SMB 切過來時最容易踩到這一條。</string>
@@ -340,6 +340,8 @@
     <string name="settings_light_theme_desc">關閉即深色。播放器與詳情頁固定深色，不受此開關影響</string>
     <string name="settings_ui_sound">介面音效</string>
     <string name="settings_ui_sound_desc">焦點移動時輕點、點擊時確認。播放器內不出聲</string>
+    <string name="settings_home_rows">首頁欄目</string>
+    <string name="settings_home_rows_desc">首頁的電影、劇集、動漫、綜藝列可以單獨關掉，或用上下箭頭調整順序；主視覺和最近加入不受影響</string>
     <string name="lang_label">介面語言</string>
     <string name="lang_desc">切換後立即生效；不影響影片刮削語言與海報/簡介語言</string>
     <string name="lang_auto">跟隨系統</string>
@@ -486,6 +488,7 @@
     <string name="detail_resume">繼續觀看</string>
     <string name="detail_overview_empty">還沒有簡介。點「重新匹配」再試一次，或檢查設定裡的刮削資料來源。</string>
     <string name="detail_season_fmt">第 %1$d 季</string>
+    <string name="detail_season_specials">特別篇</string>
     <string name="detail_in_library_fmt">庫裡 %1$d 集</string>
     <string name="detail_arrow_hint">左右選擇</string>
     <string name="detail_episodes_title">選集</string>
@@ -601,6 +604,7 @@
     <string name="meta_season_fmt">第 %1$d 季</string>
     <string name="meta_seasons_episodes_fmt">共 %1$d 季 · %2$d 集</string>
     <string name="meta_season_episodes_fmt">第 %1$d 季 · %2$d 集</string>
+    <string name="meta_specials_episodes_fmt">特別篇 · %1$d 集</string>
     <string name="meta_seasons_fmt">共 %1$d 季</string>
     <string name="common_watched">已觀看</string>
     <string name="badge_dolby_vision">杜比視界</string>

@@ -271,8 +271,8 @@
     <string name="settings_test_fail">Connection failed</string>
     <string name="settings_test_ok_body_fmt">%1$s / %2$s is reachable.\n%3$s</string>
     <string name="settings_server_dirs_fmt">%1$d folders · %2$s</string>
-    <string name="settings_server_move_up">Move up</string>
-    <string name="settings_server_move_down">Move down</string>
+    <string name="common_move_up">Move up</string>
+    <string name="common_move_down">Move down</string>
     <string name="settings_server_root_kind_fmt">(%1$s)</string>
     <string name="settings_correction_title">Automatically corrected to what the server actually uses</string>
     <string name="settings_correction_body_fmt">%1$s\n\nWebDAV paths are case-sensitive, SMB paths are not — switching from SMB is where this bites most often.</string>
@@ -344,6 +344,8 @@
     <string name="settings_light_theme_desc">Off means dark. The player and detail page stay dark regardless</string>
     <string name="settings_ui_sound">Interface sounds</string>
     <string name="settings_ui_sound_desc">A tick on focus, a confirm on click. Silent inside the player</string>
+    <string name="settings_home_rows">Home sections</string>
+    <string name="settings_home_rows_desc">Turn movie, series, anime or variety rows on or off, or reorder them with the arrows. Featured and Recently added stay as they are</string>
     <string name="lang_label">Interface language</string>
     <string name="lang_desc">Applies immediately; does not affect the media-scraping or poster/overview language</string>
     <string name="lang_auto">System</string>
@@ -490,6 +492,7 @@
     <string name="detail_resume">Resume</string>
     <string name="detail_overview_empty">No overview yet. Tap Rematch to try again, or check the scrape sources in Settings.</string>
     <string name="detail_season_fmt">Season %1$d</string>
+    <string name="detail_season_specials">Specials</string>
     <string name="detail_in_library_fmt">%1$d in library</string>
     <string name="detail_arrow_hint">Use left / right</string>
     <string name="detail_episodes_title">Episodes</string>
@@ -607,6 +610,7 @@
     <string name="meta_season_fmt">Season %1$d</string>
     <string name="meta_seasons_episodes_fmt">%1$d seasons · %2$d episodes</string>
     <string name="meta_season_episodes_fmt">S%1$d · %2$d episodes</string>
+    <string name="meta_specials_episodes_fmt">Specials · %1$d episodes</string>
     <string name="meta_seasons_fmt">%1$d seasons</string>
     <string name="common_watched">Watched</string>
     <string name="badge_dolby_vision">Dolby Vision</string>

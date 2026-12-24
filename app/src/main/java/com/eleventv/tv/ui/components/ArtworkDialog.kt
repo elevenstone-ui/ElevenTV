@@ -325,6 +325,8 @@ private fun stillChipLabel(file: MediaFile, multiSeason: Boolean): String {
     val withSeason = multiSeason || file.seasonNumber > 1
     return when {
         file.episodeNumber == 0 -> if (withSeason) "S${file.seasonNumber}Sp" else "Sp"
+        // 2.4.18：第 0 季是特别篇，用 SP 前缀，和 episodeLabel 口径一致
+        file.seasonNumber == 0 -> "SP${file.episodeNumber}"
         withSeason -> "S${file.seasonNumber}E${file.episodeNumber}"
         else -> "E${file.episodeNumber}"
     }

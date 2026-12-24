@@ -73,22 +73,33 @@ fun LibraryEntry.continueFileFor(record: PlaybackRecord?): MediaFile? =
  *
  * 用 [LibraryEntry.kind] 而不是 effectiveKind：形态由扫描决定。
  */
-private fun LibraryEntry.subtitleMeta(): List<MetaItem> = when {
-    kind == MediaKind.MOVIE -> buildList {
-        year?.let { add(MetaItem.Text(it.toString())) }
-        runtimeMin?.let { add(MetaItem.Minutes(it)) }
-        add(MetaItem.Kind(MediaKind.MOVIE))
+private fun LibraryEntry.subtitleMeta(): List<MetaItem> {
+    if (kind == MediaKind.MOVIE) {
+        return buildList {
+            year?.let { add(MetaItem.Text(it.toString())) }
+            runtimeMin?.let { add(MetaItem.Minutes(it)) }
+            add(MetaItem.Kind(MediaKind.MOVIE))
+        }
     }
-
-    seasons.size > 1 -> listOf(
-        MetaItem.Seasons(seasons.size),
-        MetaItem.Episodes(files.size),
-    )
-    // 只下了最新一季（比如只有第 3 季）时，写死「第 1 季」是错的
-    else -> listOf(
-        MetaItem.Season(seasons.firstOrNull() ?: 1),
-        MetaItem.Episodes(files.size),
-    )
+    // 2.4.18：第 0 季是特别篇，不算进「共 N 季」「第 N 季」和集数；只剩特别篇时退回集数
+    val regularSeasons = seasons.filter { it > 0 }
+    val regularEpisodes = files.count { it.seasonNumber > 0 }
+    return when {
+        // 只剩特别篇时用 Season(0) 表示，卡片按「特别篇 · N 集」显示
+        regularSeasons.isEmpty() -> listOf(
+            MetaItem.Season(0),
+            MetaItem.Episodes(files.size),
+        )
+        regularSeasons.size > 1 -> listOf(
+            MetaItem.Seasons(regularSeasons.size),
+            MetaItem.Episodes(regularEpisodes),
+        )
+        // 只下了最新一季（比如只有第 3 季）时，写死「第 1 季」是错的
+        else -> listOf(
+            MetaItem.Season(regularSeasons.first()),
+            MetaItem.Episodes(regularEpisodes),
+        )
+    }
 }
 
 /**
@@ -186,6 +197,8 @@ fun MediaFile.episodeNumberLabel(specialLabel: String): String =
         // 0 号是特别篇（specials）：不写 "E0"，写调用方传入的本地化「特别篇」文案
         // （英文 Special / 繁中 特別篇，来自资源 detail_special），多季时带季前缀。
         episodeNumber == 0 -> if (seasonNumber > 1) "S$seasonNumber $specialLabel" else specialLabel
+        // 2.4.18：第 0 季（S00E01 这类）用 SP 前缀，和 episodeLabel 口径一致
+        seasonNumber == 0 -> "SP$episodeNumber"
         else -> if (seasonNumber > 1) "S${seasonNumber}E$episodeNumber" else "E$episodeNumber"
     }
 
@@ -197,11 +210,13 @@ fun MediaFile.episodeNumberLabel(specialLabel: String): String =
  */
 fun MediaFile.episodeLabel(isMovie: Boolean = false): String {
     if (isMovie) return episodeTitle?.takeIf { it.isNotBlank() } ?: ""
-    val number = if (episodeNumber == 0) {
+    val number = when {
         // 特别篇：紧凑写法 Sp（多季带季前缀），配单集标题
-        if (seasonNumber > 1) "S${seasonNumber}Sp" else "Sp"
-    } else {
-        if (seasonNumber > 1) "S${seasonNumber}E$episodeNumber" else "E$episodeNumber"
+        episodeNumber == 0 -> if (seasonNumber > 1) "S${seasonNumber}Sp" else "Sp"
+        // 2.4.18：第 0 季是特别篇（S00E01 这类），写成 SP1 而不是 E1，避免和正片混淆
+        seasonNumber == 0 -> "SP$episodeNumber"
+        seasonNumber > 1 -> "S${seasonNumber}E$episodeNumber"
+        else -> "E$episodeNumber"
     }
     val title = episodeTitle?.takeIf { it.isNotBlank() }
     return if (title != null) "$number · $title" else number

@@ -138,9 +138,13 @@ object HomeFeed {
         entry.year?.let { add(MetaItem.Text(it.toString())) }
         add(MetaItem.Kind(entry.kind))
         entry.genres.take(2).forEach { add(MetaItem.Text(it)) }
+        // 2.4.18：第 0 季是特别篇，不算进「共 N 季」和「N 集」
+        val regularSeasons = SeasonDisplay.regular(entry.seasons)
+        val regularFiles = entry.files.count { !SeasonDisplay.isSpecials(it.seasonNumber) }
         when {
             entry.kind == MediaKind.MOVIE -> entry.runtimeMin?.let { add(MetaItem.Minutes(it)) }
-            entry.seasons.size > 1 -> add(MetaItem.Seasons(entry.seasons.size))
+            regularSeasons.size > 1 -> add(MetaItem.Seasons(regularSeasons.size))
+            regularFiles > 0 -> add(MetaItem.Episodes(regularFiles))
             else -> entry.files.size.takeIf { it > 0 }?.let { add(MetaItem.Episodes(it)) }
         }
     }

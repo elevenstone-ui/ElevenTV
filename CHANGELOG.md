@@ -1,5 +1,14 @@
 # 版本更新记录
 
+- **2.4.18-webdav**（versionCode 174）
+- 交付文件：`ElevenTV-2.4.18-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.18.zip`
+- 本版变化：**首页栏目自定义 + 特别篇单独分组**——
+  - **首页栏目自定义**：新增纯逻辑 `HomeLayout`（默认顺序、解析保存顺序并补齐缺失类型、可见栏目、应用到首页行、显示开关、按可见顺序上移 / 下移）。`AppSettings` 新增 `homeKindOrder` / `homeHiddenKinds`（存 `MediaKind.name.lowercase()`，空列表 = 默认顺序 / 全部显示，老配置兼容）。`App.kt` 用 `HomeLayout.apply` 过滤并重排 `homeRows()`，主视觉与「最近添加」不参与。设置 → 外观与语言新增「首页栏目」卡片：电影 / 剧集 / 动漫 / 综艺四行，整行开关控制显示，右侧上移 / 下移按钮在可见栏目间交换位置（隐藏的栏目不挡路，到边界自动置灰）。
+  - **特别篇（第 0 季）分组与标注**：新增纯逻辑 `SeasonDisplay`（`ordered` 把第 0 季排最后并去重、`isSpecials`、`regular` 正片季、`episodeBadge`）。详情页季标签中第 0 季显示「特别篇」并排在最后；集号角标对第 0 季显示 `SP01`（不再显示成 `S0E01` / `E01`）；`MediaFile.episodeLabel` / `episodeNumberLabel` 与剧照弹窗胶囊同步对第 0 季用 `SP` 前缀，续播说明、顶栏集号一致；库里最早一集是特别篇（0 号集或第 0 季）时主按钮显示「播放特别篇」而不是「从第 1 集开始」。特别篇不再算进「共 N 季」「第 N 季」「库里 M 集」（海报卡副标题、首页主视觉元信息、详情页头部统计；只剩特别篇的条目卡片显示「特别篇 · N 集」）。`LibraryEntry.primaryFile` 排序改为正片优先（特别篇排最后），避免有特别篇的剧按「播放」先播特别篇；详情页头部主按钮在「当前集已看完」时真正从第一集重播，与「从第 1 集开始」文案一致。
+  - 图标按钮的「上移 / 下移」无障碍文案合并为通用键 `common_move_up` / `common_move_down`（服务器条目与首页栏目共用），删除 `settings_server_move_up` / `settings_server_move_down`；新增 `settings_home_rows`、`settings_home_rows_desc`、`detail_season_specials`、`meta_specials_episodes_fmt`。三语字符串键集一致，各 1010 条。
+  - 设置页焦点：上移 / 下移到边界后按钮会置灰（不可聚焦），此时把待恢复焦点改指到另一侧仍可用的按钮（服务器列表与首页栏目都处理），避免刷新后焦点掉回页首；首页栏目开关改为在回调里按最新设置计算，连按不会失效。
+  - 单测新增 25 例：`HomeLayoutTest` 10 例（默认顺序、自定义顺序补齐、未知键忽略、隐藏、apply 重排与全隐藏、开关、上移下移、跳过隐藏、边界）、`SeasonDisplayTest` 6 例（排序去重、特别篇识别、正片季、集号角标）、`EpisodeLabelTest` 7 例（第 0 季 SP 前缀、0 号集 Sp、普通季、电影、顶栏集号、卡片副标题季数/集数、主文件正片优先）、`HomeFeedTest` 2 例（特别篇不算进共几季、单季加特别篇只算正片集数）；总数 1112。
+
 - **2.4.17-webdav**（versionCode 173）
 - 交付文件：`ElevenTV-2.4.17-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.17.zip`
 - 本版变化：**借鉴 BoxPlayer 的四项体验改进**（同名剧防误合并、多版本电影选择、未命中清单独立页、媒体来源排序）——

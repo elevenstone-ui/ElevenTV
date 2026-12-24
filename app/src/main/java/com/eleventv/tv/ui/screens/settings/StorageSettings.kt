@@ -104,8 +104,16 @@ fun StorageSettings(
                         testing = testingServerId == server.id,
                         canMoveUp = index > 0,
                         canMoveDown = index < servers.lastIndex,
-                        onMoveUp = { onMoveServer(server.id, -1) },
-                        onMoveDown = { onMoveServer(server.id, 1) },
+                        onMoveUp = {
+                            onMoveServer(server.id, -1)
+                            // 移到第一位后「上移」按钮会置灰（不可聚焦），把待恢复焦点改到
+                            // 仍可用的「下移」，否则设置刷新后焦点找不到节点会掉回页首
+                            if (index == 1) focus.redirectTo("srv_${server.id}_down")
+                        },
+                        onMoveDown = {
+                            onMoveServer(server.id, 1)
+                            if (index == servers.lastIndex - 1) focus.redirectTo("srv_${server.id}_up")
+                        },
                         focus = focus,
                         onTest = {
                             scope.launch {

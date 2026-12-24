@@ -694,8 +694,16 @@ data class LibraryEntry(
 
     val episodeCount: Int get() = files.size
 
-    /** 主文件：电影用第一个，剧集用第一集 */
-    val primaryFile: MediaFile? get() = files.minByOrNull { it.seasonNumber * 1000 + it.episodeNumber }
+    /**
+     * 主文件：电影用第一个，剧集用第一集。
+     *
+     * 2.4.18：第 0 季是特别篇，排序时排在所有正片之后——否则「只有特别篇排在最前」的条目
+     * 按「播放」会先播特别篇而不是 S1E1。只有特别篇时它仍然会被选中。
+     */
+    val primaryFile: MediaFile? get() = files.minByOrNull { file ->
+        val specialsRank = if (file.seasonNumber == 0) 1 else 0
+        specialsRank * 1_000_000 + file.seasonNumber * 1000 + file.episodeNumber
+    }
 
     fun filesOfSeason(season: Int): List<MediaFile> =
         files.filter { it.seasonNumber == season }.sortedBy { it.episodeNumber }
@@ -949,6 +957,17 @@ data class AppSettings(
      * 老设置没此字段时走默认值 true，不崩。
      */
     val uiSound: Boolean = true,
+    /**
+     * 首页类型栏目的显示顺序（2.4.18）：存 `MediaKind.name.lowercase()`，如
+     * `["series","movie","anime","variety"]`。空列表 = 默认顺序（电影 → 剧集 → 动漫 → 综艺），
+     * 漏掉的类型按默认顺序补在后面。老设置没有此字段时走默认空列表。
+     */
+    val homeKindOrder: List<String> = emptyList(),
+    /**
+     * 首页隐藏的类型栏目（2.4.18），取值同 [homeKindOrder]。空列表 = 全部显示。
+     * 主视觉与「最近添加」不参与，始终显示。
+     */
+    val homeHiddenKinds: List<String> = emptyList(),
     // 直播
     /**
      * 国内直播源 M3U 地址。默认用 iptv-org 的中国分片，进「直播」页拉取并自动刷新。
