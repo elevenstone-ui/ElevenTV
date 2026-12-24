@@ -65,6 +65,7 @@ import com.eleventv.tv.data.repo.episodeLabel
 import com.eleventv.tv.ui.DetailText
 import com.eleventv.tv.ui.FocusRules
 import com.eleventv.tv.ui.FormatCompatText
+import com.eleventv.tv.ui.MovieVersions
 import com.eleventv.tv.ui.TechFacts
 import com.eleventv.tv.ui.TechStrings
 import com.eleventv.tv.ui.player.PlaybackFormats
@@ -153,13 +154,24 @@ fun DetailScreen(
     // 2.4.15：当前焦点所在的集（用于「标记已看/未看」按钮）；没聚焦过时默认最近播放/第一集
     var focusedEpisodeId by remember(entry.id, season) { mutableStateOf<String?>(null) }
     val primary = entry.primaryFile
-    // 电影：详情页头部按钮直接切换已看/未看
-    val movieFile = resumeFileOf(entry, record)
-    val movieWatched = record != null && movieFile != null &&
-        (movieFile.id in record.watchedFiles || (record.fileId == movieFile.id && record.watched))
+    // 2.4.17：电影多版本（同一部片多个文件）可在详情页选择版本；默认选上次播放/主文件
+    val movieHasVersions = MovieVersions.hasVersions(entry)
+    var selectedVersionId by remember(entry.id) { mutableStateOf<String?>(null) }
+    val selectedVersion = if (movieHasVersions) {
+        entry.files.firstOrNull { it.id == selectedVersionId }
+            ?: entry.files.firstOrNull { it.id == MovieVersions.initialSelectedId(entry, record) }
+            ?: primary
+    } else null
+    // 电影：详情页头部按钮直接切换已看/未看（多版本按当前选中的版本算）
+    val movieFile = selectedVersion ?: resumeFileOf(entry, record)
+    val movieRecord = record?.takeIf { it.fileId == movieFile?.id }
+    val movieWatched = movieRecord != null && movieFile != null &&
+        (movieFile.id in movieRecord.watchedFiles || (movieRecord.fileId == movieFile.id && movieRecord.watched))
+    // 头部播放按钮的续播态：电影跟随所选版本，剧集跟随最近播放记录
+    val headerRecord = if (entry.kind == MediaKind.MOVIE) movieRecord else record
     val playLabel = stringResource(R.string.common_play)
     val resumeLabel = when {
-        record == null || record.finished -> when {
+        headerRecord == null || headerRecord.finished -> when {
             entry.kind == MediaKind.MOVIE -> playLabel
             primary == null -> playLabel
             // 库里最早的一集是特别篇（ep=0）时不能写死「从第 1 集开始」，
@@ -277,7 +289,7 @@ fun DetailScreen(
                 Box(Modifier.weight(1f)) {
                     InfoColumn(
                         entry = entry,
-                        record = record,
+                        record = headerRecord,
                         onDownToEpisodes = {
                             epJump++
                             // 先让外层滚到选集那一项（否则 item 没组合，跳转落空）
@@ -288,7 +300,7 @@ fun DetailScreen(
                         onToggleWatched = {
                             movieFile?.let { onToggleWatched(entry, it, !movieWatched) }
                         },
-                        onPlay = { resumeFileOf(entry, record)?.let { onPlay(entry, it) } },
+                        onPlay = { movieFile?.let { onPlay(entry, it) } },
                         onRematch = onRematch,
                         onOpenArtwork = onOpenArtwork,
                         onBack = onBack,
@@ -321,6 +333,41 @@ fun DetailScreen(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth(0.92f),
                     )
+                }
+
+                // 2.4.17：电影多版本选择（同一部片多个文件）。放在简介之后、演员/技术信息之前；
+                // 剧集的多文件是分集，不出这一行（选集行已经按集展示）。
+                if (movieHasVersions) {
+                    item("versions") {
+                        Column(modifier = Modifier.padding(top = D.Sm)) {
+                            TvText(
+                                stringResource(R.string.detail_versions_title),
+                                style = T.Title1,
+                                color = C.Text1,
+                            )
+                            VSpace(D.Sm)
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(D.Md),
+                                // 同季标签行：首个版本标签的焦点环不能被视口切掉
+                                contentPadding = PaddingValues(
+                                    start = D.FocusOverflowRoom,
+                                    top = D.Sm,
+                                    end = D.FocusOverflowRoom,
+                                    bottom = D.Sm,
+                                ),
+                                modifier = Modifier.focusOverflowRoom(D.FocusOverflowRoom),
+                            ) {
+                                items(entry.files, key = { it.id }) { file ->
+                                    val selected = file.id == movieFile?.id
+                                    SeasonChip(
+                                        label = MovieVersions.label(file) { TechFacts.size(it) },
+                                        selected = selected,
+                                        onClick = { selectedVersionId = file.id },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // 季标签：只有多季时才出现，单季剧集加一排「第 1 季」纯属噪音。

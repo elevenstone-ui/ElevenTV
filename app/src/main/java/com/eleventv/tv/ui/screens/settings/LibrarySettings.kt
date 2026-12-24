@@ -50,8 +50,10 @@ fun LibrarySettings(
     libraryStorageFault: Boolean,
     entryCount: Int,
     scrapedCount: Int,
-    unmatched: List<String>,
+    /** 未命中条目数：只用于按钮文案，点进去是独立的未命中清单页（2.4.17） */
+    unmatchedCount: Int,
     onOpenHealth: () -> Unit,
+    onOpenUnmatched: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onScan: () -> Unit,
     onStopScan: () -> Unit,
@@ -80,9 +82,6 @@ fun LibrarySettings(
     // 诊断结果在协程里拼（拿不到组合上下文），先把当前语言的 Resources 取出来
     val res = LocalResources.current
     val diagnoseTitle = stringResource(R.string.settings_diagnose_title)
-    val unmatchedTitle = stringResource(R.string.settings_unmatched_title_fmt, unmatched.size)
-    val unmatchedNone = stringResource(R.string.settings_unmatched_none)
-    val unmatchedHelp = stringResource(R.string.settings_unmatched_help)
     val sep = enumSeparator()
 
     val keyValueLabel = stringResource(R.string.key_edit_field)
@@ -470,16 +469,8 @@ fun LibrarySettings(
                     )
                     TvButton(
                         modifier = focus.bind("action_unmatched"),
-                        onClick = {
-                            message = unmatchedTitle to
-                                if (unmatched.isEmpty()) {
-                                    unmatchedNone
-                                } else {
-                                    unmatchedHelp + "\n\n" +
-                                        unmatched.joinToString("\n") { "· $it" }
-                                }
-                        },
-                        label = stringResource(R.string.settings_unmatched),
+                        onClick = onOpenUnmatched,
+                        label = stringResource(R.string.settings_unmatched_title_fmt, unmatchedCount),
                         icon = R.drawable.ic_metadata,
                         variant = TvButtonVariant.Ghost,
                     )

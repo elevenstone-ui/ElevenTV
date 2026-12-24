@@ -17,6 +17,12 @@ class ScannerMergeTest {
         path = "/x/$id", fileName = "$id.mkv",
     )
 
+    private fun epFile(id: String, season: Int, episode: Int): MediaFile = MediaFile(
+        id = id, serverId = "s1", share = "media",
+        path = "/x/$id", fileName = "$id.mkv",
+        seasonNumber = season, episodeNumber = episode,
+    )
+
     private fun entry(
         id: String,
         rawTitle: String,
@@ -264,5 +270,64 @@ class ScannerMergeTest {
         val merged = mergeEntries(listOf(a, b)).single()
 
         assertEquals(TmdbSource.MAX_CAST, merged.cast.size)
+    }
+
+    // ---------------- 2.4.17：同名不同剧防误合并 ----------------
+
+    @Test
+    fun `同名不同剧集号撞车且年份差大时不合并`() {
+        // 两版 The Office：集号都从 S01E01 起，年份 2001 / 2005。
+        // 扫描阶段 splitByIdentity 已把它们拆成两条，这里不能又按归一化剧名并回去。
+        val uk = entry(
+            "idA", "The Office", null, tmdbId = null,
+            files = listOf(epFile("a1", 1, 1), epFile("a2", 1, 2)),
+        ).copy(year = 2001)
+        val us = entry(
+            "idB", "The Office", null, tmdbId = null,
+            files = listOf(epFile("b1", 1, 1), epFile("b2", 1, 2)),
+        ).copy(year = 2005)
+
+        val merged = mergeEntries(listOf(uk, us))
+
+        assertEquals(2, merged.size)
+        assertEquals("拆开的两条 id 必须不同", 2, merged.map { it.id }.distinct().size)
+    }
+
+    @Test
+    fun `同名剧不同季集号不撞车时仍合并`() {
+        // 同一部剧的两季：S1 与 S2 的集号集合不相交，年份差再大也还是同一部剧
+        val s1 = entry("idA", "蓝色星球", null, files = listOf(epFile("a1", 1, 1))).copy(year = 2001)
+        val s2 = entry("idB", "蓝色星球2", null, files = listOf(epFile("b1", 2, 1))).copy(year = 2017)
+
+        assertEquals(1, mergeEntries(listOf(s1, s2)).size)
+    }
+
+    @Test
+    fun `同名不同剧年份相近时仍按旧规则合并`() {
+        // 年份差 ≤1 视为播出年/压制年误差，与扫描阶段 splitByIdentity 的判据保持一致
+        val a = entry("idA", "The Office", null, files = listOf(epFile("a1", 1, 1))).copy(year = 2004)
+        val b = entry("idB", "The Office", null, files = listOf(epFile("b1", 1, 1))).copy(year = 2005)
+
+        assertEquals(1, mergeEntries(listOf(a, b)).size)
+    }
+
+    @Test
+    fun `集号未识别的同名剧条目仍按剧名合并`() {
+        // 集号识别不出的文件不参与撞车判断，保持旧兜底行为（避免把同一部剧拆散）
+        val unknownEp = file("f1").copy(seasonKnown = false, episodeKnown = false)
+        val unknownEp2 = file("f2").copy(seasonKnown = false, episodeKnown = false)
+        val a = entry("idA", "蓝色星球", null, files = listOf(unknownEp)).copy(year = 2001)
+        val b = entry("idB", "蓝色星球2", null, files = listOf(unknownEp2)).copy(year = 2017)
+
+        assertEquals(1, mergeEntries(listOf(a, b)).size)
+    }
+
+    @Test
+    fun `同名不同剧拆开的 id 不受输入顺序影响`() {
+        val uk = entry("idA", "The Office", null, files = listOf(epFile("a1", 1, 1))).copy(year = 2001)
+        val us = entry("idB", "The Office", null, files = listOf(epFile("b1", 1, 1))).copy(year = 2005)
+        val first = mergeEntries(listOf(uk, us)).map { it.id }.toSet()
+        val second = mergeEntries(listOf(us, uk)).map { it.id }.toSet()
+        assertEquals(first, second)
     }
 }

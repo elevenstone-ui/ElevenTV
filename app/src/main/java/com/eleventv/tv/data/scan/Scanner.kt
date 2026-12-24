@@ -1440,7 +1440,15 @@ internal fun stableIdForMerge(key: String): String {
 fun mergeEntries(entries: List<LibraryEntry>): List<LibraryEntry> {
     if (entries.size <= 1) return entries
     val groups = LinkedHashMap<String, MutableList<LibraryEntry>>()
-    for (e in entries) {
+    // 2.4.17：剧集无 TMDB id 时的兜底分桶。
+    // 同名条目可能其实是两部同名不同剧（The Office 2001 / 2005）：扫描阶段 splitByIdentity
+    // 已按「集号撞车 + 年份差 > 1」把它们拆成两条，这里若只按归一化剧名并回去，等于白拆，
+    // 刮削只剩一部、另一部的剧集和播放记录全被吞掉。所以每个归一化剧名下维护若干簇，
+    // 逐条判断能不能合（判据与 splitByIdentity 一致：集号不撞车或年份差 ≤1 才算同一部剧）。
+    val tvClusters = HashMap<String, MutableList<TvFallbackCluster>>()
+    // 先按 (年份, id) 排序再分簇：输入顺序不影响分簇结果，拆出来的分组键与 id 才稳定
+    val ordered = entries.sortedWith(compareBy({ it.year ?: Int.MAX_VALUE }, { it.id }))
+    for (e in ordered) {
         // 电影与剧集的判同键不同：
         // 剧集允许「同名不同季」收拢（蓝色星球 / 蓝色星球2 同剧），所以只看 tmdbId 或归一化剧名。
         // 电影一旦只按这两者合并，续集就会被吞成一条：《电锯惊魂》(2004)、《电锯惊魂2》(2005)、
@@ -1450,7 +1458,28 @@ fun mergeEntries(entries: List<LibraryEntry>): List<LibraryEntry> {
             val sig = movieYearSig(e)
             e.tmdbId?.let { "tmdb|$it|$sig" } ?: "title|${groupKeyOf(e)}|$sig"
         } else {
-            e.tmdbId?.let { "tmdb|$it" } ?: "title|" + groupKeyOf(e)
+            val tmdbId = e.tmdbId
+            if (tmdbId != null) {
+                "tmdb|$tmdbId"
+            } else {
+                val base = "title|" + groupKeyOf(e)
+                val clusters = tvClusters.getOrPut(base) { ArrayList() }
+                val eps = entryEpisodeKeys(e)
+                val year = e.year
+                val target = clusters.firstOrNull { it.canMerge(eps, year) }
+                if (target != null) {
+                    target.eps.addAll(eps)
+                    if (target.year == null) target.year = year
+                    target.key
+                } else {
+                    val index = clusters.size
+                    // 第一个簇沿用旧键（保持既有合并 id 不变）；拆出来的后续簇追加年份与序号，
+                    // 保证同组不同簇 id 不同（否则 indexEntriesById 静默丢条、LazyColumn 撞 key 崩溃）
+                    val clusterKey = if (index == 0) base else "$base|${year ?: 0}|$index"
+                    clusters += TvFallbackCluster(clusterKey, eps.toMutableSet(), year)
+                    clusterKey
+                }
+            }
         }
         groups.getOrPut(key) { ArrayList() } += e
     }
@@ -1468,6 +1497,36 @@ fun mergeEntries(entries: List<LibraryEntry>): List<LibraryEntry> {
     }
     return out.sortedByDescending { it.addedAt }
 }
+
+/** 剧集无 TMDB id 时的兜底簇：记录簇的集号集合与年份，判断下一条同名条目能不能并进来 */
+private class TvFallbackCluster(
+    val key: String,
+    val eps: MutableSet<String>,
+    var year: Int?,
+) {
+    /**
+     * 与扫描阶段 splitByIdentity 同一判据：
+     * - 集号集合不撞车 → 同一部剧的不同季，可合；
+     * - 年份差 ≤ 1 或任一条没有年份 → 压制年/播出年误差，可合；
+     * - 集号撞车且年份差 > 1 → 同名不同剧，拆开。
+     */
+    fun canMerge(otherEps: Set<String>, otherYear: Int?): Boolean {
+        if (eps.isEmpty() || otherEps.isEmpty()) return true
+        if (eps.none { it in otherEps }) return true
+        val a = year
+        val b = otherYear
+        if (a == null || b == null) return true
+        return kotlin.math.abs(a - b) <= 1
+    }
+}
+
+/** 条目里可识别的「季-集」集合；集号没识别出来的文件不参与判断（空集合 = 不比集号） */
+private fun entryEpisodeKeys(e: LibraryEntry): Set<String> =
+    e.files.mapNotNullTo(HashSet()) { f ->
+        if (!f.episodeKnown) return@mapNotNullTo null
+        // 季号未识别时按第 1 季算，与扫描阶段 epKeySet 的兜底口径一致
+        "${if (f.seasonKnown) f.seasonNumber else 1}-${f.episodeNumber}"
+    }
 
 /**
  * 电影条目的「文件年份签名」：按文件名解析出的年份去重排序。

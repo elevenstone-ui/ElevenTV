@@ -107,6 +107,9 @@ interface ElevenRepository {
     suspend fun saveServer(server: SmbServer)
     suspend fun deleteServer(id: String)
 
+    /** 调整媒体来源的显示顺序（2.4.17）：[delta] 为 -1 上移 / +1 下移 */
+    suspend fun moveServer(id: String, delta: Int)
+
     // ---- 设置 ----
 
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings)

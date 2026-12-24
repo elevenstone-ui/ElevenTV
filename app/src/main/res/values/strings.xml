@@ -248,8 +248,10 @@
     <string name="settings_diagnose_title">刮削网络诊断</string>
     <string name="settings_unmatched_title_fmt">未命中清单（%1$d 条）</string>
     <string name="settings_unmatched_none">全部条目都已刮削</string>
-    <string name="settings_unmatched_help">每行：失败原因 ｜ 当前标题 ｜ 文件所在目录名 ｜ 判定类型。\n已按失败原因排序，同类问题连在一起；原因来自上一轮刮削，\n若显示「本轮未记录原因」，请先跑一次刮削再看。</string>
-    <string name="settings_unmatched_line_fmt">%1$s ｜ %2$s ｜ 目录：%3$s ｜ %4$s</string>
+    <string name="unmatched_item_meta_fmt">%1$s · 目录：%2$s · %3$s</string>
+    <string name="unmatched_action_open">打开详情</string>
+    <string name="unmatched_action_rescrape">重新刮削</string>
+    <string name="settings_unmatched_help">这些条目还没匹配到影视信息，按失败原因排序。\n可以打开详情重新匹配，或单独重新刮削；每次扫描后也会自动重试未命中的条目。</string>
     <string name="settings_clear_confirm_text">所有海报、简介与评分会被清空，重新刮削需要再联网一次。</string>
     <string name="settings_nfo_export">导出 NFO 到 NAS</string>
     <string name="settings_nfo_export_confirm">会把媒体库里的信息写成 movie.nfo、tvshow.nfo 和单集 NFO 存回 NAS，已有同名文件会被覆盖。</string>
@@ -270,6 +272,8 @@
     <string name="settings_test_fail">连接失败</string>
     <string name="settings_test_ok_body_fmt">%1$s / %2$s 可以访问。\n%3$s</string>
     <string name="settings_server_dirs_fmt">%1$d 个目录 · %2$s</string>
+    <string name="settings_server_move_up">上移</string>
+    <string name="settings_server_move_down">下移</string>
     <string name="settings_server_root_kind_fmt">（%1$s）</string>
     <string name="settings_correction_title">已自动修正为服务器上的实际写法</string>
     <string name="settings_correction_body_fmt">%1$s\n\nWebDAV 路径区分大小写，SMB 不区分，从 SMB 切过来时最容易踩这一条。</string>
@@ -490,6 +494,7 @@
     <string name="detail_in_library_fmt">库里 %1$d 集</string>
     <string name="detail_arrow_hint">左右选择</string>
     <string name="detail_episodes_title">选集</string>
+    <string name="detail_versions_title">版本</string>
     <string name="detail_special">特别篇</string>
     <string name="detail_episode_fmt">第 %1$d 集</string>
     <string name="detail_cast_title">参演</string>

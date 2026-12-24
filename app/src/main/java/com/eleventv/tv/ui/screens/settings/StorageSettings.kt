@@ -42,6 +42,7 @@ fun StorageSettings(
     onMeasureThroughput: suspend (SmbServer) -> com.eleventv.tv.data.model.ThroughputSample?,
     onSaveServer: (SmbServer) -> Unit,
     onDeleteServer: (String) -> Unit,
+    onMoveServer: (String, Int) -> Unit = { _, _ -> },
     onOpenHealth: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -97,10 +98,14 @@ fun StorageSettings(
                     )
                 }
 
-                servers.forEach { server ->
+                servers.forEachIndexed { index, server ->
                     ServerBlock(
                         server = server,
                         testing = testingServerId == server.id,
+                        canMoveUp = index > 0,
+                        canMoveDown = index < servers.lastIndex,
+                        onMoveUp = { onMoveServer(server.id, -1) },
+                        onMoveDown = { onMoveServer(server.id, 1) },
                         focus = focus,
                         onTest = {
                             scope.launch {

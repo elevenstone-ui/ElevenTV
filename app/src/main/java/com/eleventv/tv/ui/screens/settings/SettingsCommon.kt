@@ -213,6 +213,11 @@ fun ServerBlock(
     onDelete: () -> Unit,
     /** 启用 / 停用。停用的服务器完全不参与扫描，媒体库里不会留下它的文件 */
     onToggle: () -> Unit = {},
+    /** 2.4.17：媒体来源显示顺序（上移 / 下移），到头时对应按钮置灰 */
+    canMoveUp: Boolean = false,
+    canMoveDown: Boolean = false,
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {},
     /**
      * 设置页焦点记忆（B-10）：四个按钮各自绑定稳定 key，服务器列表变化后
      * RestoreFocusOnSettingsChange 才能把焦点还给刚操作的那个按钮。
@@ -288,6 +293,23 @@ fun ServerBlock(
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(D.Sm)) {
+            // 2.4.17：上移 / 下移（纯图标，避免 6 个带字按钮把卡片撑出屏幕）
+            TvButton(
+                modifier = focus?.bind("srv_${server.id}_up") ?: Modifier,
+                onClick = onMoveUp,
+                icon = R.drawable.ic_chevron_up,
+                contentDescription = stringResource(R.string.settings_server_move_up),
+                variant = TvButtonVariant.Icon,
+                enabled = canMoveUp,
+            )
+            TvButton(
+                modifier = focus?.bind("srv_${server.id}_down") ?: Modifier,
+                onClick = onMoveDown,
+                icon = R.drawable.ic_chevron_down,
+                contentDescription = stringResource(R.string.settings_server_move_down),
+                variant = TvButtonVariant.Icon,
+                enabled = canMoveDown,
+            )
             // 启用开关放在最左：同一台 NAS 常同时配 SMB 与 WebDAV 两个条目，
             // 两个都启用会让扫描把同一部片扫两遍（条目内同一集出现两份文件），
             // 播放用哪个协议就变得不可预期。这里给用户一个直接的选择。

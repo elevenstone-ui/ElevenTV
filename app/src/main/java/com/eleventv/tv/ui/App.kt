@@ -27,6 +27,7 @@ import com.eleventv.tv.R
 import com.eleventv.tv.data.iptv.LiveChannel
 import com.eleventv.tv.data.model.ArtworkCandidates
 import com.eleventv.tv.data.model.ArtworkKind
+import com.eleventv.tv.data.model.JobStatus
 import com.eleventv.tv.data.model.LibraryEntry
 import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.MediaKind
@@ -58,6 +59,7 @@ import com.eleventv.tv.ui.screens.landHomeEntry
 import com.eleventv.tv.ui.screens.OnboardingScreen
 import com.eleventv.tv.ui.screens.SearchScreen
 import com.eleventv.tv.ui.screens.SettingsScreen
+import com.eleventv.tv.ui.screens.UnmatchedScreen
 import com.eleventv.tv.ui.screens.settings.SettingsSectionScreen
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -95,6 +97,9 @@ sealed interface Screen {
 
     /** 直播页：国内/全球两栏目，M3U 源自动刷新 */
     data object Live : Screen
+
+    /** 未命中清单页（2.4.17）：未刮削条目 + 失败原因 + 重新匹配 / 重新刮削入口 */
+    data object Unmatched : Screen
 
     data object Settings : Screen
 
@@ -145,6 +150,13 @@ fun AppRoot(
     val libraryHealth by repo.libraryHealth.collectAsState()
     val storageHealth by repo.storageHealth.collectAsState()
     val playerFailure by repo.playerFailure.collectAsState()
+
+    // 未命中清单（2.4.17）：未刮削条目按失败类别排序（同类原因连成一片，一眼看出这轮是
+    // 429、详情失败还是真搜不到），供「未命中清单」页与媒体库设置按钮计数共用
+    val unmatchedEntries = remember(library, scrapeFailures) {
+        library.entries.filterNot { it.scraped }
+            .sortedBy { e -> scrapeFailures[e.id]?.category?.ordinal ?: Int.MAX_VALUE }
+    }
 
     val scope = rememberCoroutineScope()
     var stack by remember { mutableStateOf<List<Screen>>(emptyList()) }
@@ -938,6 +950,17 @@ fun AppRoot(
                         },
                     )
 
+                    Screen.Unmatched -> UnmatchedScreen(
+                        entries = unmatchedEntries,
+                        reasons = scrapeFailures,
+                        scraping = scrapeJob.status == JobStatus.Running,
+                        onOpenEntry = { entryId -> go(Screen.Detail(entryId)) },
+                        onRematch = { entryId -> openRematch(entryId) },
+                        onRescrape = { entryId -> scope.launch { repo.scrapeOne(entryId) } },
+                        onRescrapeAll = { scope.launch { repo.scrapeAll(false) } },
+                        onBack = { stack = stack.dropLast(1) },
+                    )
+
                     Screen.Settings -> SettingsScreen(
                         servers = servers,
                         settings = settings,
@@ -966,33 +989,15 @@ fun AppRoot(
                         playerFailure = playerFailure,
                         onOpenSubSection = { id -> go(Screen.SettingsSection(id)) },
                         onOpenEntry = { entryId -> go(Screen.Detail(entryId)) },
-                        unmatched = library.entries.filterNot { it.scraped }
-                            // 按失败**类别**排（枚举序），同类原因连成一片：一眼看出这轮是
-                            // 429、详情失败还是真搜不到，各占多少。以前是按中文前缀切串，
-                            // 切英文界面就失效了。
-                            .sortedBy { e -> scrapeFailures[e.id]?.category?.ordinal ?: Int.MAX_VALUE }
-                            .map { e ->
-                                val dir = e.files.firstOrNull()?.path
-                                    ?.substringBeforeLast('/', "")
-                                    ?.substringAfterLast('/')
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: stringResource(R.string.diag_root_dir)
-                                val reason = scrapeFailures[e.id]?.text()?.resolve()
-                                    ?: stringResource(R.string.diag_no_reason)
-                                // 整行都走资源：原来「目录：」写死中文，类型直接打印枚举名
-                                // （MOVIE/SERIES），英文与繁中界面都会夹简中/英文枚举。
-                                stringResource(
-                                    R.string.settings_unmatched_line_fmt,
-                                    reason,
-                                    e.rawTitle,
-                                    dir,
-                                    stringResource(e.kind.labelRes),
-                                )
-                            },
+                        unmatchedCount = unmatchedEntries.size,
+                        onOpenUnmatched = { go(Screen.Unmatched) },
                         onTest = { server, countHealth -> repo.testServer(server, countHealth) },
                         onMeasureThroughput = { server -> repo.measureThroughput(server) },
                         onSaveServer = { server -> scope.launch { repo.saveServer(server) } },
                         onDeleteServer = { id -> scope.launch { repo.deleteServer(id) } },
+                        onMoveServer = { id, delta ->
+                            scope.launch { repo.moveServer(id, delta) }
+                        },
                         onScan = { startScan() },
                         onStopScan = { stopScan() },
                         onFullScan = { startScan(forceFull = true) },

@@ -1,5 +1,15 @@
 # 版本更新记录
 
+- **2.4.17-webdav**（versionCode 173）
+- 交付文件：`ElevenTV-2.4.17-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.17.zip`
+- 本版变化：**借鉴 BoxPlayer 的四项体验改进**（同名剧防误合并、多版本电影选择、未命中清单独立页、媒体来源排序）——
+  - **同名剧防误合并**：`Scanner.mergeEntries` 重写为顺序分簇。有 TMDB 编号的仍按编号合并；没有编号的剧集按「标题 + 组键」聚簇，只有在集号集合不相交（不同季集不撞车）或年份相差 ≤1 时才并入同一簇，否则拆成独立条目（簇键追加 `|年份|序号` 后缀，拆出的 id 由 `stableIdForMerge` 生成，不受输入顺序影响）。同名但明显不是同一部的剧（集号撞车且年份差 >1）不再被误合成一部；集号未识别的文件不参与撞车判定，保持旧行为。
+  - **多版本电影选择**：新增纯逻辑 `MovieVersions`（是否多版本、默认选中哪个文件、版本标签拼装）。电影有多个文件时，详情页简介下方多出一排「版本」按钮（`SeasonChip`，标签为「画质 · 编码 · 大小」，缺项跳过、全缺退回文件名）；选中版本后主按钮播放该文件，头部进度 / 已看未看也按所选版本记录；默认选播放记录指向的版本，没有记录就选主文件。
+  - **未命中清单独立页**：新增 `UnmatchedScreen`（走 `SettingsSectionScaffold`，返回键回设置），从设置 → 媒体库进入。条目按失败原因（`ScrapeFailure.category`）排序，每条显示失败原因、所在文件夹、判定类型，提供「打开详情」「重新匹配」「重新刮削」三个按钮；顶部有「全部重新刮削」；没有未命中时显示提示。`LibrarySettings` 的未命中入口改为显示数量并跳转到该页。
+  - **媒体来源排序**：新增 `ServerOrder` 纯函数（`upsertServerOrder` / `moveServerOrder`），`LocalRepository.saveServer` 改为保序更新（编辑原位、新增追加末尾，不再按名称重排），新增 `moveServer(id, delta)` 接口。设置 → 网络与存储的服务器卡片新增上移 / 下移按钮（首尾自动禁用），新增 `ic_chevron_up` / `ic_chevron_down` 图标。
+  - 三语字符串：删除 1 键（`settings_unmatched_line_fmt`）、改写 1 键（`settings_unmatched_help`）、新增 6 键（`unmatched_item_meta_fmt`、`unmatched_action_open`、`unmatched_action_rescrape`、`settings_server_move_up`、`settings_server_move_down`、`detail_versions_title`），三种语言键集一致，各 1006 条。
+  - 单测新增 18 例：`ScannerMergeTest` 新增 5 例（集号撞车且年份差大不合并、不同季集号不撞车仍合并、年份相近仍合并、集号未识别仍合并、拆出 id 不受输入顺序影响）、`MovieVersionsTest` 9 例、`ServerOrderTest` 4 例；总数 1087。
+
 - **2.4.16-webdav**（versionCode 172）
 - 交付文件：`ElevenTV-2.4.16-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.16.zip`
 - 本版变化：**一次补齐路线图最后两项**（本地 / USB 存储来源、Bangumi 动漫刮削源）——

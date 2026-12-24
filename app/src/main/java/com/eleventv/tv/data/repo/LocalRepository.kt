@@ -805,14 +805,24 @@ class LocalRepository(
 
     override suspend fun saveServer(server: SmbServer) = withContext(Dispatchers.IO) {
         serversMutex.withLock {
-            val list = _servers.value.filterNot { it.id == server.id } + server
-            _servers.value = list.sortedBy { it.name }
+            // 2.4.17：保留用户排好的顺序——编辑已有条目原位替换，新增追加到末尾，
+            // 不再按名称重排（否则「上移/下移」刚调好，一编辑就被打回字母序）
+            _servers.value = upsertServerOrder(_servers.value, server)
             // 用户重新保存过该服务器（通常就是来重填密码的），原密文可以安全替换
             passwordNeedsRefill -= server.id
             persistServers()
         }
         // 连接参数可能变了，旧连接作废
         pool.invalidate(server.id)
+    }
+
+    override suspend fun moveServer(id: String, delta: Int) = withContext(Dispatchers.IO) {
+        serversMutex.withLock {
+            val next = moveServerOrder(_servers.value, id, delta)
+            if (next === _servers.value) return@withLock
+            _servers.value = next
+            persistServers()
+        }
     }
 
     override suspend fun deleteServer(id: String) = withContext(Dispatchers.IO) {

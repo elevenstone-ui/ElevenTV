@@ -247,8 +247,10 @@
     <string name="settings_diagnose_title">Scraping network check</string>
     <string name="settings_unmatched_title_fmt">Unmatched list (%1$d)</string>
     <string name="settings_unmatched_none">Everything has been scraped</string>
-    <string name="settings_unmatched_help">Each line: reason | current title | containing folder | detected type.\nSorted by reason so similar failures sit together; reasons come from the previous run —\nif a line says \"not recorded this run\", scrape once first.</string>
-    <string name="settings_unmatched_line_fmt">%1$s | %2$s | Folder: %3$s | %4$s</string>
+    <string name="unmatched_item_meta_fmt">%1$s · Folder: %2$s · %3$s</string>
+    <string name="unmatched_action_open">Open details</string>
+    <string name="unmatched_action_rescrape">Rescrape</string>
+    <string name="settings_unmatched_help">These entries have not been matched to movie info yet, sorted by failure reason.\nOpen details to rematch, rescrape one entry, or scrape all — unmatched entries are retried after every scan.</string>
     <string name="settings_clear_confirm_text">All posters, overviews and ratings will be erased; scraping again requires another network round.</string>
     <string name="settings_nfo_export">Export NFO to NAS</string>
     <string name="settings_nfo_export_confirm">Writes movie.nfo, tvshow.nfo and episode NFO files with the library metadata back to the NAS. Existing files with the same name will be overwritten.</string>
@@ -269,6 +271,8 @@
     <string name="settings_test_fail">Connection failed</string>
     <string name="settings_test_ok_body_fmt">%1$s / %2$s is reachable.\n%3$s</string>
     <string name="settings_server_dirs_fmt">%1$d folders · %2$s</string>
+    <string name="settings_server_move_up">Move up</string>
+    <string name="settings_server_move_down">Move down</string>
     <string name="settings_server_root_kind_fmt">(%1$s)</string>
     <string name="settings_correction_title">Automatically corrected to what the server actually uses</string>
     <string name="settings_correction_body_fmt">%1$s\n\nWebDAV paths are case-sensitive, SMB paths are not — switching from SMB is where this bites most often.</string>
@@ -489,6 +493,7 @@
     <string name="detail_in_library_fmt">%1$d in library</string>
     <string name="detail_arrow_hint">Use left / right</string>
     <string name="detail_episodes_title">Episodes</string>
+    <string name="detail_versions_title">Versions</string>
     <string name="detail_special">Special</string>
     <string name="detail_episode_fmt">Episode %1$d</string>
     <string name="detail_cast_title">Cast</string>
