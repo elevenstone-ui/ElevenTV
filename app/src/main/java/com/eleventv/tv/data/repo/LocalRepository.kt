@@ -20,6 +20,7 @@ import com.eleventv.tv.data.model.StillCandidates
 import com.eleventv.tv.data.model.applyEpisodeStillChoice
 import com.eleventv.tv.data.model.applyFranchisePosterChoice
 import com.eleventv.tv.data.model.clearArtworkLocks
+import com.eleventv.tv.data.model.clearedScrapeKeepingManualArtwork
 import com.eleventv.tv.data.model.applyArtworkChoice
 import com.eleventv.tv.data.model.AppText
 import com.eleventv.tv.data.model.CardType
@@ -66,6 +67,7 @@ import com.eleventv.tv.data.scrape.ImageCacheSync
 import com.eleventv.tv.data.scrape.ScrapeHit
 import com.eleventv.tv.data.scrape.ScrapeFailure
 import com.eleventv.tv.data.scrape.Scraper
+import com.eleventv.tv.data.scrape.sameScrapedWork
 import com.eleventv.tv.data.scrape.text
 import com.eleventv.tv.data.scrape.TmdbSource
 import com.eleventv.tv.data.util.PerfStats
@@ -1404,36 +1406,10 @@ class LocalRepository(
 
     override suspend fun clearScraped() = withContext(Dispatchers.IO) {
         scrapeMutex.withLock {
-            val cleared = _library.value.entries.map { entry ->
-                // 手动锁定过匹配的条目是用户亲手纠正的结果，不清：一旦清空，重新刮削
-                // 只会又刮回那个错配，用户白纠正一次
-                if (entry.matchLocked) entry else entry.copy(
-                    title = null, originalTitle = null, overview = null, rating = null,
-                    posterUrl = null, backdropUrl = null, genres = emptyList(), tags = emptyList(),
-                    cast = emptyList(),
-                    seasonOverviews = emptyMap(), seasonPosters = emptyMap(),
-                    files = entry.files.map {
-                        it.copy(
-                            episodeTitle = null, episodeOverview = null,
-                            stillUrl = null, stillLocked = false, rating = null,
-                        )
-                    },
-                    scrapedAt = 0L, scrapeSource = null,
-                    // 清除后不再算「NFO 导入」：下次扫描会按磁盘上的 NFO 重新导入
-                    nfoImported = false,
-                    matchUnlocked = false,
-                    // 图片锁也一并清掉（2.4.1 / 2.4.2）：清空刮削结果后不应再留着手动图片锁定
-                    posterLocked = false,
-                    backdropLocked = false,
-                    franchisePosterUrl = null,
-                    franchisePosterLocked = false,
-                    // 身份与聚合字段一并清空：否则「系列」页仍残留旧系列、重新匹配弹窗
-                    // 仍把旧 tmdbId 标成「当前匹配」（B-12）
-                    tmdbId = null, imdbId = null, doubanId = null, bangumiId = null,
-                    franchise = null, totalEpisodes = null, seasonEpisodeCounts = emptyMap(),
-                    runtimeMin = null,
-                )
-            }
+            // 2.4.19：手动锁定匹配的条目整条保留；其余条目清掉自动刮削元数据，但保留
+            // 用户手动锁定的图片（海报/背景图/单集剧照/系列封面）与锁标记，规则见
+            // [clearedScrapeKeepingManualArtwork]（纯函数，ArtworkTest 覆盖）
+            val cleared = _library.value.entries.map { it.clearedScrapeKeepingManualArtwork() }
             publishLibrary(cleared)
             saveLibrary()
             // 下次扫描必须重新读磁盘上的 NFO：清空上面的 NFO 元数据后，若增量索引仍记着
@@ -1599,17 +1575,19 @@ class LocalRepository(
             scrapeMutex.withLock {
                 val entry = entry(entryId) ?: return@withLock null
                 if (hit == null) {
-                    // 没有候选可选（比如网络诊断全挂）：解除旧的匹配锁定并回到自动刮削；
-                    // 图片锁一并清掉（2.4.1 / 2.4.2 含单集剧照）：回到自动接管后新图片也要能写回来
-                    val unlocked = entry.copy(matchLocked = false, matchUnlocked = true).clearArtworkLocks()
+                    // 没有候选可选（比如网络诊断全挂）：解除旧的匹配锁定并回到自动刮削。
+                    // 2.4.19：手动图片锁保留；若后续自动刮削匹配到另一部作品，
+                    // Scraper.applyResult 会按作品身份变化清掉旧图片锁
+                    val unlocked = entry.copy(matchLocked = false, matchUnlocked = true)
                     mergeAndSave(mapOf(unlocked.id to unlocked))
                     return@withLock unlocked
                 }
                 val scraper = Scraper(_settings.value)
                 val result = runCatchingCancellable { scraper.lockTo(entry, hit) }.getOrElse {
                     // 详情拉不下来也保留锁定意图，不让自动刮削再把它冲掉；
-                    // 改选了另一部作品，旧图片锁不再适用
-                    entry.copy(matchLocked = true, matchUnlocked = false).clearArtworkLocks()
+                    // 2.4.19：同一部作品重锁保留手动图片锁，改选了另一部作品才清掉
+                    val base = if (sameScrapedWork(entry, hit)) entry else entry.clearArtworkLocks()
+                    base.copy(matchLocked = true, matchUnlocked = false)
                 }
                 mergeAndSave(mapOf(result.id to result))
                 result
@@ -1620,8 +1598,9 @@ class LocalRepository(
         scrapeMutex.withLock {
             val entry = entry(entryId) ?: return@withLock
             // 保留现有海报/简介，只把「待自动重刮」标上：下次「刮削未刮削」会重新纳入它；
-            // 图片锁一并清掉（2.4.1 / 2.4.2 含单集剧照）：回到自动匹配意味着接受自动刮削的新图片
-            val unlocked = entry.copy(matchLocked = false, matchUnlocked = true).clearArtworkLocks()
+            // 2.4.19：手动图片锁保留（用户明确的选择不该被「解除匹配」清掉）；若自动重刮
+            // 匹配到另一部作品，Scraper.applyResult 会按作品身份变化清掉旧图片锁
+            val unlocked = entry.copy(matchLocked = false, matchUnlocked = true)
             mergeAndSave(mapOf(unlocked.id to unlocked))
             // 立刻按自动规则重刮一次；失败时 matchUnlocked 仍在，下次批量刮削会再试
             scrapeOneLocked(entryId)

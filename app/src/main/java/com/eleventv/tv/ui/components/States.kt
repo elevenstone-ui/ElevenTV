@@ -73,7 +73,13 @@ fun StateView(
 
             errorCode?.takeIf { it.isNotBlank() }?.let {
                 VSpace(D.Sm)
-                TvText(it, style = T.Caption, color = C.Text3, textAlign = TextAlign.Center)
+                TvText(
+                    text = it,
+                    style = T.Caption,
+                    color = C.Text3,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.width(560.dp),
+                )
             }
 
             VSpace(D.X3l)

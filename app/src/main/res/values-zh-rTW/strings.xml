@@ -247,7 +247,7 @@
     <string name="unmatched_action_open">開啟詳情</string>
     <string name="unmatched_action_rescrape">重新刮削</string>
     <string name="settings_unmatched_help">這些項目還沒匹配到影視資訊，按失敗原因排序。\n可以開啟詳情重新匹配，或單獨重新刮削；每次掃描後也會自動重試未命中的項目。</string>
-    <string name="settings_clear_confirm_text">所有海報、簡介與評分會被清空，重新刮削需要再連網一次。</string>
+    <string name="settings_clear_confirm_text">所有海報、簡介與評分會被清空（手動鎖定的圖片會保留），重新刮削需要再連網一次。</string>
     <string name="settings_nfo_export">匯出 NFO 到 NAS</string>
     <string name="settings_nfo_export_confirm">會把媒體庫裡的資訊寫成 movie.nfo、tvshow.nfo 和單集 NFO 存回 NAS，已有同名檔案會被覆蓋。</string>
 
@@ -723,6 +723,17 @@
     <string name="player_err_file_missing">找不到檔案，可能已被移動或改名</string>
     <string name="player_err_decode">解碼失敗，試試換個解碼方式</string>
     <string name="player_error_switch_decoder">換解碼方式重試</string>
+    <string name="player_diag_position_fmt">位置：%1$s</string>
+    <string name="player_diag_attempts_fmt">已自動恢復 %1$d 次</string>
+    <string name="player_hint_network">檢查網路與 NAS 狀態後重試</string>
+    <string name="player_hint_decoder">換解碼方式重試，或在「設定 → 播放」切換預設解碼器</string>
+    <string name="player_hint_tls">到「設定 → 儲存」測試伺服器並信任憑證指紋</string>
+    <string name="player_hint_file">檔案可能已被移動或刪除，可重新掃描媒體庫</string>
+    <string name="player_hint_auth">核對伺服器帳號、密碼與權限後重試</string>
+    <string name="player_hint_protocol">檢查伺服器位址的協定設定（HTTP/HTTPS）</string>
+    <string name="player_hint_format">檔案封裝損壞或編碼不受支援，可換解碼方式或其他版本</string>
+    <string name="player_hint_drm">此檔案受 DRM 保護，無法在此裝置播放</string>
+    <string name="player_hint_generic">可重試；反覆失敗請查看「設定 → 播放 → 上次播放故障」</string>
     <string name="player_err_nas">連不上 NAS，檢查網路與伺服器狀態</string>
     <string name="player_err_play">播放失敗</string>
     <string name="live_connecting">正在連線直播串流…</string>

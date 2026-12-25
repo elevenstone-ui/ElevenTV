@@ -1,5 +1,6 @@
 package com.eleventv.tv.data.scrape
 
+import com.eleventv.tv.data.model.AppSettings
 import com.eleventv.tv.data.model.ArtworkKind
 import com.eleventv.tv.data.model.ArtworkOption
 import com.eleventv.tv.data.model.LibraryEntry
@@ -9,6 +10,7 @@ import com.eleventv.tv.data.model.applyArtworkChoice
 import com.eleventv.tv.data.model.applyEpisodeStillChoice
 import com.eleventv.tv.data.model.applyFranchisePosterChoice
 import com.eleventv.tv.data.model.clearArtworkLocks
+import com.eleventv.tv.data.model.clearedScrapeKeepingManualArtwork
 import com.eleventv.tv.ui.components.ArtworkLoadFailures
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -714,5 +716,174 @@ class ArtworkTest {
         assertTrue(empty.bySeason.isEmpty())
         assertNull(empty.showWide)
         assertNull(empty.pick(1))
+    }
+
+    // ---------------- 2.4.19 刮削数据保护 ----------------
+
+    @Test
+    fun `清空刮削保留手动锁定的图片与锁并清掉自动数据`() {
+        val lockedStill = mediaFile("f1", episode = 1, still = "https://img/manual-still.jpg")
+            .copy(stillLocked = true, episodeTitle = "自动标题")
+        val plainStill = mediaFile("f2", episode = 2, still = "https://img/auto-still.jpg")
+        val entry = LibraryEntry(
+            id = "e",
+            kind = MediaKind.SERIES,
+            rawTitle = "剧",
+            title = "刮削标题",
+            overview = "刮削简介",
+            rating = 8.5,
+            tmdbId = 123,
+            imdbId = "tt123",
+            franchise = "某系列",
+            posterUrl = "https://img/manual-poster.jpg",
+            posterLocked = true,
+            backdropUrl = "https://img/manual-backdrop.jpg",
+            backdropLocked = true,
+            franchisePosterUrl = "https://img/manual-franchise.jpg",
+            franchisePosterLocked = true,
+            files = listOf(lockedStill, plainStill),
+            scrapedAt = 100L,
+            scrapeSource = "TMDB",
+            matchUnlocked = true,
+        )
+        val cleared = entry.clearedScrapeKeepingManualArtwork()
+        // 手动锁定的图片与锁保留
+        assertEquals("https://img/manual-poster.jpg", cleared.posterUrl)
+        assertTrue(cleared.posterLocked)
+        assertEquals("https://img/manual-backdrop.jpg", cleared.backdropUrl)
+        assertTrue(cleared.backdropLocked)
+        assertEquals("https://img/manual-franchise.jpg", cleared.franchisePosterUrl)
+        assertTrue(cleared.franchisePosterLocked)
+        // 系列名随锁定封面一起保留，否则下次刮削会把「系列从无到有」当换系列清掉封面锁
+        assertEquals("某系列", cleared.franchise)
+        val f1 = cleared.files.first { it.id == "f1" }
+        assertEquals("https://img/manual-still.jpg", f1.stillUrl)
+        assertTrue(f1.stillLocked)
+        assertNull(f1.episodeTitle)
+        // 未锁定的剧照与自动元数据清空
+        val f2 = cleared.files.first { it.id == "f2" }
+        assertNull(f2.stillUrl)
+        assertFalse(f2.stillLocked)
+        assertNull(cleared.title)
+        assertNull(cleared.overview)
+        assertNull(cleared.rating)
+        assertNull(cleared.tmdbId)
+        assertNull(cleared.imdbId)
+        assertEquals(0L, cleared.scrapedAt)
+        assertNull(cleared.scrapeSource)
+        assertFalse(cleared.matchUnlocked)
+    }
+
+    @Test
+    fun `清空刮削不碰手动锁定匹配的条目且脏锁按未锁定处理`() {
+        val lockedMatch = LibraryEntry(
+            id = "e1",
+            kind = MediaKind.MOVIE,
+            rawTitle = "片",
+            title = "锁定标题",
+            matchLocked = true,
+            posterLocked = true,
+            posterUrl = "https://img/p.jpg",
+        )
+        assertEquals(lockedMatch, lockedMatch.clearedScrapeKeepingManualArtwork())
+
+        // 锁在但 URL 为空的脏数据：清锁，不留下无图锁定
+        val dirty = LibraryEntry(
+            id = "e2",
+            kind = MediaKind.MOVIE,
+            rawTitle = "片",
+            posterLocked = true,
+            backdropLocked = true,
+            franchisePosterLocked = true,
+            files = listOf(mediaFile("f1").copy(stillLocked = true, stillUrl = null)),
+        )
+        val cleaned = dirty.clearedScrapeKeepingManualArtwork()
+        assertFalse(cleaned.posterLocked)
+        assertFalse(cleaned.backdropLocked)
+        assertFalse(cleaned.franchisePosterLocked)
+        assertFalse(cleaned.files.single().stillLocked)
+    }
+
+    @Test
+    fun `同一作品判定按来源与身份字段`() {
+        val series = LibraryEntry(
+            id = "e",
+            kind = MediaKind.SERIES,
+            rawTitle = "剧",
+            tmdbId = 100,
+            imdbId = "tt100",
+        )
+        val tvHit = ScrapeHit(id = 100, title = "剧", mediaType = "tv")
+        assertTrue(sameScrapedWork(series, tvHit))
+        // 电影/剧集 id 撞号不能当同一部作品
+        assertFalse(sameScrapedWork(series, ScrapeHit(id = 100, title = "剧", mediaType = "movie")))
+        // imdb 兜底
+        assertTrue(sameScrapedWork(series, ScrapeHit(id = 999, imdbId = "tt100", title = "剧", mediaType = "tv")))
+        // 无身份信息保守返回 false
+        assertFalse(sameScrapedWork(LibraryEntry(id = "x", kind = MediaKind.SERIES, rawTitle = "x"), tvHit))
+        // Bangumi 按 bangumiId
+        val anime = LibraryEntry(id = "a", kind = MediaKind.SERIES, rawTitle = "番", bangumiId = 42)
+        assertTrue(sameScrapedWork(anime, ScrapeHit(id = 42, title = "番", source = "Bangumi")))
+        assertFalse(sameScrapedWork(anime, ScrapeHit(id = 43, title = "番", source = "Bangumi")))
+    }
+
+    @Test
+    fun `刮削结果身份变化判定只比较双方都有的字段`() {
+        val entry = LibraryEntry(
+            id = "e",
+            kind = MediaKind.SERIES,
+            rawTitle = "剧",
+            tmdbId = 100,
+            imdbId = "tt100",
+            bangumiId = 7,
+        )
+        assertFalse(scrapedWorkChanged(entry, ScrapeResult(tmdbId = 100, imdbId = "tt100", bangumiId = 7)))
+        assertTrue(scrapedWorkChanged(entry, ScrapeResult(tmdbId = 200)))
+        assertTrue(scrapedWorkChanged(entry, ScrapeResult(imdbId = "tt200")))
+        assertTrue(scrapedWorkChanged(entry, ScrapeResult(bangumiId = 8)))
+        // 降级源/搜索兜底没有身份字段：无法判定换作品，不误清手动图片锁
+        assertFalse(scrapedWorkChanged(entry, ScrapeResult(title = "只有标题")))
+        assertFalse(scrapedWorkChanged(LibraryEntry(id = "n", kind = MediaKind.SERIES, rawTitle = "n"), ScrapeResult(tmdbId = 100)))
+    }
+
+    @Test
+    fun `自动刮削同一作品保留手动图片锁 换作品才清锁并写入新图`() {
+        val scraper = Scraper(AppSettings())
+        val lockedStill = mediaFile("f1", episode = 1, still = "https://img/manual-still.jpg")
+            .copy(stillLocked = true)
+        val entry = LibraryEntry(
+            id = "e",
+            kind = MediaKind.SERIES,
+            rawTitle = "剧",
+            tmdbId = 100,
+            posterUrl = "https://img/manual-poster.jpg",
+            posterLocked = true,
+            backdropUrl = "https://img/manual-backdrop.jpg",
+            backdropLocked = true,
+            files = listOf(lockedStill),
+        )
+        val fresh = ScrapeResult(
+            title = "新标题",
+            tmdbId = 100,
+            posterUrl = "https://img/new-poster.jpg",
+            backdropUrl = "https://img/new-backdrop.jpg",
+            episodes = mapOf("1-1" to EpisodeScrape(stillUrl = "https://img/new-still.jpg")),
+            fromDetail = true,
+        )
+        val same = scraper.applyResult(entry, fresh)
+        assertEquals("https://img/manual-poster.jpg", same.posterUrl)
+        assertTrue(same.posterLocked)
+        assertEquals("https://img/manual-backdrop.jpg", same.backdropUrl)
+        assertTrue(same.backdropLocked)
+        assertEquals("https://img/manual-still.jpg", same.files.single().stillUrl)
+        assertTrue(same.files.single().stillLocked)
+
+        val other = scraper.applyResult(entry, fresh.copy(tmdbId = 200, title = "另一部"))
+        assertEquals("https://img/new-poster.jpg", other.posterUrl)
+        assertFalse("换作品后旧海报锁应清掉", other.posterLocked)
+        assertEquals("https://img/new-backdrop.jpg", other.backdropUrl)
+        assertFalse(other.backdropLocked)
+        assertEquals("https://img/new-still.jpg", other.files.single().stillUrl)
+        assertFalse(other.files.single().stillLocked)
     }
 }

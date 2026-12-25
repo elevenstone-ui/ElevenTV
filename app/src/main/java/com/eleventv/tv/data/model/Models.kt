@@ -459,6 +459,11 @@ data class MediaFile(
     val seasonNumber: Int = 1,
     val episodeNumber: Int = 1,
     /**
+     * 一文件多集（2.4.19）：`S01E01-E02` 这类文件覆盖的最后一集；单集文件为 null。
+     * 只在 [episodeNumber] 之后且大于它时才算范围，旧库 JSON 没有此字段按 null 处理。
+     */
+    val episodeTo: Int? = null,
+    /**
      * 季号 / 集号是否真的识别出来了（文件名、目录规则、NFO 或手动指定）。
      *
      * 扫描时没识别到的统一落默认占位 1，但写 NFO 时不能把占位的 1 当成 S01E01 写出去，
@@ -496,6 +501,12 @@ data class MediaFile(
      */
     val codec: String? = null,
 )
+
+/** 一个文件覆盖的集数（2.4.19）：普通文件 1，一文件多集（`S01E01-E02`）按范围算 */
+val MediaFile.episodeSpan: Int
+    get() = episodeTo?.takeIf { it > episodeNumber }
+        ?.let { (it - episodeNumber + 1).coerceAtMost(101) }
+        ?: 1
 
 /**
  * 参演艺人。
@@ -692,7 +703,8 @@ data class LibraryEntry(
 
     val seasons: List<Int> get() = files.map { it.seasonNumber }.distinct().sorted()
 
-    val episodeCount: Int get() = files.size
+    /** 库里实际覆盖的集数：一文件多集（2.4.19）按范围累加，不是文件个数 */
+    val episodeCount: Int get() = files.sumOf { it.episodeSpan }
 
     /**
      * 主文件：电影用第一个，剧集用第一集。

@@ -251,7 +251,7 @@
     <string name="unmatched_action_open">Open details</string>
     <string name="unmatched_action_rescrape">Rescrape</string>
     <string name="settings_unmatched_help">These entries have not been matched to movie info yet, sorted by failure reason.\nOpen details to rematch, rescrape one entry, or scrape all — unmatched entries are retried after every scan.</string>
-    <string name="settings_clear_confirm_text">All posters, overviews and ratings will be erased; scraping again requires another network round.</string>
+    <string name="settings_clear_confirm_text">All posters, overviews and ratings will be erased (manually locked artwork is kept); scraping again requires another network round.</string>
     <string name="settings_nfo_export">Export NFO to NAS</string>
     <string name="settings_nfo_export_confirm">Writes movie.nfo, tvshow.nfo and episode NFO files with the library metadata back to the NAS. Existing files with the same name will be overwritten.</string>
 
@@ -729,6 +729,17 @@
     <string name="player_err_file_missing">File not found — it may have been moved or renamed</string>
     <string name="player_err_decode">Decode failed — try switching the decoder</string>
     <string name="player_error_switch_decoder">Switch decoder &amp; retry</string>
+    <string name="player_diag_position_fmt">Position: %1$s</string>
+    <string name="player_diag_attempts_fmt">Auto-recovered %1$d time(s)</string>
+    <string name="player_hint_network">Check the network and NAS status, then retry</string>
+    <string name="player_hint_decoder">Retry with another decoder, or change the default decoder in Settings → Playback</string>
+    <string name="player_hint_tls">Test the server in Settings → Storage and trust its certificate fingerprint</string>
+    <string name="player_hint_file">The file may have been moved or deleted; rescan your library</string>
+    <string name="player_hint_auth">Check the server account, password and permissions, then retry</string>
+    <string name="player_hint_protocol">Check the server address protocol (HTTP/HTTPS)</string>
+    <string name="player_hint_format">The file may be corrupted or unsupported; try another decoder or version</string>
+    <string name="player_hint_drm">This file is DRM-protected and cannot be played on this device</string>
+    <string name="player_hint_generic">You can retry; if it keeps failing, check Settings → Playback → Last playback failure</string>
     <string name="player_err_nas">Cannot reach the NAS — check the network and server status</string>
     <string name="player_err_play">Playback failed</string>
     <string name="live_connecting">Connecting to the live stream…</string>

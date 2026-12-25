@@ -14,6 +14,11 @@ data class ParsedName(
     val kind: MediaKind,
     val season: Int?,
     val episode: Int?,
+    /**
+     * 一文件多集（2.4.19）：`S01E01-E02` / `S01E01E02` / `E01-02` 的结束集号；
+     * 单集文件为 null，一定大于 [episode]。
+     */
+    val episodeTo: Int? = null,
     val episodeTitle: String?,
     val quality: String?,
     val mergeKey: String,
@@ -42,7 +47,11 @@ object FilenameParser {
 
     // S01E02 / s1e2 / S01.E02 / S01 EP02；SP 是特别篇写法（S02SP1 / S02 SP01）
     // 第 2 个捕获组区分 E/EP/SP：SP 统一映射到 ep=0（特别篇），与 TMDB 的 SxxE00 对齐
-    private val SE = Regex("""(?i)\bS(\d{1,2})[\s._-]*(E|EP|SP)(\d{1,4})\b""")
+    // 2.4.19：末尾边界允许紧跟 `E02`（一文件多集 `S01E01E02` 写法），
+    // 其余情况仍要求词边界，避免把 `S01E01v2` 之类粘在一起的字母数字误认。
+    private val SE = Regex(
+        """(?i)\bS(\d{1,2})[\s._-]*(E|EP|SP)(\d{1,4})(?:\b|(?=(?:EP|E)\d{1,4}\b))""",
+    )
     // 1x02
     private val X = Regex("""(?i)(?<![0-9a-z])(\d{1,2})x(\d{1,3})(?![0-9a-z])""")
     // 第2季第5集 / 第二季第五集
@@ -53,14 +62,28 @@ object FilenameParser {
     private val TRAILING_NUM_EP = Regex("""(?i)[\s._-]+(\d{1,4})\s*(?:v\d)?$""")
     // 字幕组命名：[Group] Show - 01 [1080p] / [Group] Show - 12v2
     // 只在文件名以方括号组开头时启用，避免把「Kill Bill - 2」这类片名误判成第 2 集
-    private val DASH_EP = Regex("""(?i)[\s._]+-[\s._]+(\d{1,4})(?:v\d)?(?=\s*[\[\(【（]|\s*$)""")
+    private val DASH_EP = Regex(
+        """(?i)[\s._]+-[\s._]+(\d{1,4})(?:v\d)?(?:\s*[-~]\s*(?:E|EP)?\d{1,3})?(?=\s*[\[\(【（]|\s*$)""",
+    )
+    /**
+     * 一文件多集的集号范围（2.4.19）：紧跟在集号后面的 `-E02` / `E02` / `-02`。
+     *
+     * 先试带 E 的写法（`-E02`、`E02`），再试裸数字（`-02`，只认 1–3 位，
+     * 4 位像年份/分辨率不当范围）。裸数字靠 `\b` 挡住 `-1080p`（数字后紧跟字母不是边界）。
+     */
+    private val RANGE_WITH_E = Regex("""^\s*(?:[-~]\s*(?:E|EP)|E)\s*(\d{1,4})\b""", RegexOption.IGNORE_CASE)
+    // `(?!\.\d{1,2}(?!\d))` 挡住 `- 2.0ch` 这类音频声道写法被当成第 2 集，
+    // 但不挡 `- 02.1080p`（点后是 3–4 位分辨率数字）
+    private val RANGE_BARE = Regex("""^\s*[-~]\s*(\d{1,3})\b(?!\.\d{1,2}(?!\d))""")
     /**
      * 集号后面直接跟单集标题：`[Group] Show - 01 标题`。
      *
      * 必须要求**前导零**：放宽成任意数字会立刻误伤 `[Group] Kill Bill - 2 复仇`
      * 这类「片名里带数字 + 后面跟中文」的命名，把电影当成第 2 集。
      */
-    private val DASH_EP_TITLE = Regex("""(?i)[\s._]+-[\s._]+0(\d{1,3})(?:v\d)?\s+\S""")
+    private val DASH_EP_TITLE = Regex(
+        """(?i)[\s._]+-[\s._]+0(\d{1,3})(?:v\d)?(?:\s*[-~]\s*(?:E|EP)?\d{1,3})?\s+\S""",
+    )
     /**
      * 同上，但集号**不带前导零、带版本号**：`[Group] Show - 12v2 标题`。
      *
@@ -260,6 +283,7 @@ object FilenameParser {
         // 之前只认 SE / CN_EP 两种写法，于是 `[Group] Show - 01 标题`（DASH_EP）
         // 与 `Show 1x01 标题`（X）的单集标题永远取不到。
         var episodeEnd: Int? = null
+        var episodeTo: Int? = null
 
         SE.find(base)?.let { m ->
             season = m.groupValues[1].toIntOrNull()
@@ -270,6 +294,14 @@ object FilenameParser {
             }
             titlePart = base.substring(0, m.range.first)
             episodeEnd = m.range.last + 1
+            val ep = episode
+            if (ep != null && ep != 0) {
+                val (to, end) = episodeRangeAfter(base, episodeEnd ?: base.length, ep)
+                if (to != null) {
+                    episodeTo = to
+                    episodeEnd = end
+                }
+            }
         }
         if (episode == null) {
             X.find(base)?.let { m ->
@@ -277,6 +309,14 @@ object FilenameParser {
                 episode = m.groupValues[2].toIntOrNull()
                 titlePart = base.substring(0, m.range.first)
                 episodeEnd = m.range.last + 1
+                val ep = episode
+                if (ep != null) {
+                    val (to, end) = episodeRangeAfter(base, episodeEnd, ep)
+                    if (to != null) {
+                        episodeTo = to
+                        episodeEnd = end
+                    }
+                }
             }
         }
         if (episode == null) {
@@ -299,6 +339,14 @@ object FilenameParser {
                 episode = m.groupValues[1].toIntOrNull()
                 titlePart = base.substring(0, m.range.first)
                 episodeEnd = m.range.last + 1
+                val ep = episode
+                if (ep != null) {
+                    val (to, end) = episodeRangeAfter(base, episodeEnd, ep)
+                    if (to != null) {
+                        episodeTo = to
+                        episodeEnd = end
+                    }
+                }
             }
         }
         // 兜底：末尾的裸数字（"某剧 05.mkv"）。
@@ -348,6 +396,11 @@ object FilenameParser {
                     episode = n
                     titlePart = base.substring(0, m.range.first)
                     episodeEnd = j
+                    val (to, end) = episodeRangeAfter(base, j, n)
+                    if (to != null) {
+                        episodeTo = to
+                        episodeEnd = end
+                    }
                 }
             }
         }
@@ -462,6 +515,7 @@ object FilenameParser {
             kind = if (isSeriesLike) kind else MediaKind.MOVIE,
             season = if (isSeriesLike) (season ?: 1) else null,
             episode = if (isSeriesLike) episode else null,
+            episodeTo = if (isSeriesLike) episodeTo else null,
             episodeTitle = if (isSeriesLike) episodeTitle else null,
             quality = quality,
             mergeKey = mergeKey,
@@ -470,6 +524,21 @@ object FilenameParser {
             seasonKnown = if (isSeriesLike) season != null else true,
             codec = codec,
         )
+    }
+
+    /**
+     * 一文件多集的集号范围：从 [from] 起看有没有 `-E02` / `E02` / `-02`。
+     *
+     * @return 结束集号与新的集号结束位置；不是合法范围时返回 (null, [from])。
+     *   结束集号必须大于 [current]、跨度不超过 100（防止把 `-1080` 这类数字当范围）。
+     */
+    private fun episodeRangeAfter(base: String, from: Int, current: Int): Pair<Int?, Int> {
+        if (from >= base.length) return null to from
+        val rest = base.substring(from)
+        val m = RANGE_WITH_E.find(rest) ?: RANGE_BARE.find(rest) ?: return null to from
+        val to = m.groupValues[1].toIntOrNull() ?: return null to from
+        if (to <= current || to > current + 100 || to > 999) return null to from
+        return to to (from + m.range.last + 1)
     }
 
     /**

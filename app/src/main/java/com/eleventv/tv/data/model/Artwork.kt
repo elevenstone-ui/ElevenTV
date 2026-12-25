@@ -145,3 +145,62 @@ internal fun LibraryEntry.clearArtworkLocks(): LibraryEntry {
         files = if (stillLocked) files.map { if (it.stillLocked) it.copy(stillLocked = false) else it } else files,
     )
 }
+
+
+/**
+ * 清空自动刮削结果（2.4.19 纯函数），用于「清空刮削数据」。
+ *
+ * - 手动锁定匹配（[LibraryEntry.matchLocked]）的条目整条原样保留：用户亲手纠正的匹配
+ *   不能被一次清空抹掉；
+ * - 其余条目清掉自动刮削写入的元数据，但**保留用户手动锁定的图片**（海报 / 背景图 /
+ *   单集剧照 / 系列封面）及其锁标记——手动图片锁是用户明确的选择，不该被「清空刮削」
+ *   顺手清掉。锁在但 URL 为空的脏数据按未锁定处理（清锁）；
+ * - 系列封面被锁定时连同 `franchise` 系列名一起保留：否则下次刮削会把「系列从无到有」
+ *   当成换系列，反过来把刚保留的锁定封面清掉（锁定失去意义）；
+ * - 未锁定的图片 URL、身份字段、系列归属等仍按原语义清空。
+ */
+internal fun LibraryEntry.clearedScrapeKeepingManualArtwork(): LibraryEntry {
+    if (matchLocked) return this
+    val keepPoster = posterLocked && !posterUrl.isNullOrBlank()
+    val keepBackdrop = backdropLocked && !backdropUrl.isNullOrBlank()
+    val keepFranchise = franchisePosterLocked && !franchisePosterUrl.isNullOrBlank()
+    return copy(
+        title = null,
+        originalTitle = null,
+        overview = null,
+        rating = null,
+        posterUrl = if (keepPoster) posterUrl else null,
+        backdropUrl = if (keepBackdrop) backdropUrl else null,
+        genres = emptyList(),
+        tags = emptyList(),
+        cast = emptyList(),
+        seasonOverviews = emptyMap(),
+        seasonPosters = emptyMap(),
+        files = files.map { f ->
+            val keepStill = f.stillLocked && !f.stillUrl.isNullOrBlank()
+            f.copy(
+                episodeTitle = null,
+                episodeOverview = null,
+                stillUrl = if (keepStill) f.stillUrl else null,
+                stillLocked = keepStill,
+                rating = null,
+            )
+        },
+        scrapedAt = 0L,
+        scrapeSource = null,
+        nfoImported = false,
+        matchUnlocked = false,
+        posterLocked = keepPoster,
+        backdropLocked = keepBackdrop,
+        franchisePosterUrl = if (keepFranchise) franchisePosterUrl else null,
+        franchisePosterLocked = keepFranchise,
+        tmdbId = null,
+        imdbId = null,
+        doubanId = null,
+        bangumiId = null,
+        franchise = if (keepFranchise) franchise else null,
+        totalEpisodes = null,
+        seasonEpisodeCounts = emptyMap(),
+        runtimeMin = null,
+    )
+}

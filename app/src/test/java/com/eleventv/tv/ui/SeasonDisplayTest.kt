@@ -48,4 +48,16 @@ class SeasonDisplayTest {
         assertEquals("Sp", SeasonDisplay.episodeBadge(seasonNumber = 1, episodeNumber = 0, seasonCount = 1))
         assertEquals("S2Sp", SeasonDisplay.episodeBadge(seasonNumber = 2, episodeNumber = 0, seasonCount = 2))
     }
+
+    @Test
+    fun 多集文件角标带范围() {
+        assertEquals("E01-02", SeasonDisplay.episodeBadge(1, 1, 1, episodeTo = 2))
+        assertEquals("S2E03-04", SeasonDisplay.episodeBadge(2, 3, 2, episodeTo = 4))
+        assertEquals("SP01-02", SeasonDisplay.episodeBadge(0, 1, 2, episodeTo = 2))
+        // 终点不大于起点或无终点时保持单集样式
+        assertEquals("E01", SeasonDisplay.episodeBadge(1, 1, 1, episodeTo = 1))
+        assertEquals("E01", SeasonDisplay.episodeBadge(1, 1, 1, episodeTo = null))
+        // 0 号集不带范围
+        assertEquals("Sp", SeasonDisplay.episodeBadge(1, 0, 1, episodeTo = 2))
+    }
 }

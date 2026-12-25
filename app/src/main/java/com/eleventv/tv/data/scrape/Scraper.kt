@@ -186,6 +186,9 @@ class Scraper(private val settings: AppSettings) {
      * 拉详情失败时仍保留「标题/年份/海报/评分」兜底 + 锁定，让用户的手选不被丢。
      */
     suspend fun lockTo(entry: LibraryEntry, hit: ScrapeHit): LibraryEntry {
+        // 2.4.19：重新锁定到同一部作品时保留用户手选的海报/背景图/剧照/系列封面锁；
+        // 只有改选到另一部作品才清掉旧图片锁（避免新作品的图片写不回来）
+        val keepArtwork = sameScrapedWork(entry, hit)
         // 2.4.16：Bangumi 候选直接拉 Bangumi 详情写回；切到 Bangumi 时清掉旧 TMDB/IMDb 身份，
         // 避免「当前匹配」标记与图片候选仍指向上一部作品
         if (hit.source == "Bangumi") {
@@ -193,7 +196,8 @@ class Scraper(private val settings: AppSettings) {
                 BangumiSource.detail(hit.id, entry, settings)
             }.getOrNull()
             val result = detail ?: fromHit(hit)
-            val base = entry.clearArtworkLocks().copy(tmdbId = null, imdbId = null)
+            val base = (if (keepArtwork) entry else entry.clearArtworkLocks())
+                .copy(tmdbId = null, imdbId = null)
             return applyResult(base, result).copy(matchLocked = true, matchUnlocked = false)
         }
         // 季数按**候选的媒体类型**决定，不按条目 kind：条目可能被解析成 MOVIE
@@ -223,7 +227,8 @@ class Scraper(private val settings: AppSettings) {
 
         // 改选到另一部作品：旧作品的手动海报/背景图/单集剧照锁不再适用，先全部清掉，
         // 让新候选带来的图片写回（与解除匹配锁定时同一语义）。
-        val base = entry.clearArtworkLocks().copy(bangumiId = null)
+        val base = (if (keepArtwork) entry else entry.clearArtworkLocks())
+            .copy(bangumiId = null)
         return applyResult(base, result).copy(matchLocked = true, matchUnlocked = false)
     }
 
@@ -634,8 +639,11 @@ class Scraper(private val settings: AppSettings) {
         // 的根因就是旧的 `ifEmpty { entry.seasonOverviews }` 回填。搜索兜底/豆瓣降级
         // 没带本地化字段，仍沿用「只填空」，否则一次详情抖动就会把已有简介抹掉。
         val strict = r.fromDetail
-        val (posterUrl, backdropUrl) = mergeArtworkUrls(entry, r, settings.scrapePoster, settings.scrapeBackdrop)
-        val files = entry.files.map { file ->
+        // 2.4.19：自动重刮 / 解除锁定后匹配到了另一部作品时，旧作品的手动图片锁不再适用，
+        // 先清掉锁与旧系列封面，让新作品的图片能写回来；同一部作品则保留手动图片锁。
+        val base = if (scrapedWorkChanged(entry, r)) entry.clearArtworkLocks() else entry
+        val (posterUrl, backdropUrl) = mergeArtworkUrls(base, r, settings.scrapePoster, settings.scrapeBackdrop)
+        val files = base.files.map { file ->
             val scraped = r.episodes["${file.seasonNumber}-${file.episodeNumber}"]
             // 2.4.9：TMDB 没给剧照时用 Fanart 点赞最多的季缩略 / 整剧横版图兜底
             // （手动锁定的剧照仍优先，见 mergeEpisodeStillUrl）
@@ -663,51 +671,51 @@ class Scraper(private val settings: AppSettings) {
             )
         }
 
-        val nextFranchise = if (strict) r.franchise else r.franchise ?: entry.franchise
+        val nextFranchise = if (strict) r.franchise else r.franchise ?: base.franchise
         // 2.4.10 审查 P2-1：换系列（如重新匹配到另一部作品）时旧系列封面不再适用，
         // 清掉 URL 与锁；降级源（r.franchise == null）不误清。
         val freshFranchise = r.franchise?.trim()?.takeIf { it.isNotEmpty() }
-        val franchiseChanged = freshFranchise != null && freshFranchise != entry.franchise?.trim()
+        val franchiseChanged = freshFranchise != null && freshFranchise != base.franchise?.trim()
 
-        return entry.copy(
-            title = mergeLocalizedText(entry.title, r.title, strict),
-            originalTitle = r.originalTitle ?: entry.originalTitle,
+        return base.copy(
+            title = mergeLocalizedText(base.title, r.title, strict),
+            originalTitle = r.originalTitle ?: base.originalTitle,
             // 年份以刮削结果为准：扫描只能从文件名/目录名猜，`Blade Runner 2049` 会被猜成
             // 2049、目录写错年份更是常事。以前用 `entry.year ?: r.year`，于是这些错误年份
             // 永远覆盖不掉，详情页一直显示错的。
-            year = r.year ?: entry.year,
-            overview = mergeLocalizedText(entry.overview, r.overview, strict),
-            rating = r.rating ?: entry.rating,
+            year = r.year ?: base.year,
+            overview = mergeLocalizedText(base.overview, r.overview, strict),
+            rating = r.rating ?: base.rating,
             posterUrl = posterUrl,
             backdropUrl = backdropUrl,
             // 类型名/演员角色名/系列名都是 TMDB 按 language 返回的本地化文案：
             // 严格模式下本次没给就是空，别把旧语言的名字留下来混排。
-            genres = if (strict) r.genres else r.genres.ifEmpty { entry.genres },
-            tags = r.tags.ifEmpty { entry.tags },
-            cast = if (strict) r.cast else r.cast.ifEmpty { entry.cast },
-            runtimeMin = r.runtimeMin ?: entry.runtimeMin,
-            tmdbId = r.tmdbId ?: entry.tmdbId,
-            imdbId = r.imdbId ?: entry.imdbId,
-            doubanId = r.doubanId ?: entry.doubanId,
-            bangumiId = r.bangumiId ?: entry.bangumiId,
+            genres = if (strict) r.genres else r.genres.ifEmpty { base.genres },
+            tags = r.tags.ifEmpty { base.tags },
+            cast = if (strict) r.cast else r.cast.ifEmpty { base.cast },
+            runtimeMin = r.runtimeMin ?: base.runtimeMin,
+            tmdbId = r.tmdbId ?: base.tmdbId,
+            imdbId = r.imdbId ?: base.imdbId,
+            doubanId = r.doubanId ?: base.doubanId,
+            bangumiId = r.bangumiId ?: base.bangumiId,
             // 总集数：TMDB 给得出，豆瓣常常给不出；拿不到时保留上一次刮削到的值，
             // 别因为一次豆瓣降级就把已经显示的「共 N 集」抹掉。
-            totalEpisodes = r.totalEpisodes ?: entry.totalEpisodes,
+            totalEpisodes = r.totalEpisodes ?: base.totalEpisodes,
             // 系列名：仅 TMDB 电影详情给得出（belongs_to_collection）。没给到就保留旧值，
             // 与 totalEpisodes 同语义；「系列」分类页按这个字段分组。
             franchise = nextFranchise,
-            franchisePosterUrl = if (franchiseChanged) null else entry.franchisePosterUrl,
-            franchisePosterLocked = if (franchiseChanged) false else entry.franchisePosterLocked,
+            franchisePosterUrl = if (franchiseChanged) null else base.franchisePosterUrl,
+            franchisePosterLocked = if (franchiseChanged) false else base.franchisePosterLocked,
             // 每季集数：同 totalEpisodes 的语义——本次刮到就覆盖，没刮到（豆瓣源、或两季级
             // 开关都关导致没请求季详情）就保留上一次的值，不抹掉已有的按季统计。
             // 用 Map 的 `+`（右侧优先）合并：entry 旧值补缺，r 新值覆盖。
-            seasonEpisodeCounts = entry.seasonEpisodeCounts + r.seasonEpisodeCounts,
+            seasonEpisodeCounts = base.seasonEpisodeCounts + r.seasonEpisodeCounts,
             seasonOverviews = if (settings.scrapeSeasonOverview) {
-                mergeSeasonOverviews(entry.seasonOverviews, r.seasonOverviews, r.fetchedSeasons, strict)
+                mergeSeasonOverviews(base.seasonOverviews, r.seasonOverviews, r.fetchedSeasons, strict)
             } else {
-                entry.seasonOverviews
+                base.seasonOverviews
             },
-            seasonPosters = r.seasonPosters.ifEmpty { entry.seasonPosters },
+            seasonPosters = r.seasonPosters.ifEmpty { base.seasonPosters },
             files = files,
             scrapedAt = System.currentTimeMillis(),
             scrapeSource = r.source,
@@ -757,15 +765,45 @@ class Scraper(private val settings: AppSettings) {
 }
 
 /**
- * 本地化文本（片名/简介/单集标题/单集简介）的写回规则。
+ * 候选 hit 是否就是条目当前匹配的那部作品（2.4.19 纯函数）。
  *
- * - `strict = true`（本次结果是 TMDB 详情）：**严格按当前刮削语言**——新值为空就是空，
- *   绝不回填旧语言文本，否则英文刮削后旧中文简介会残留成中英混排；
- * - `strict = false`（搜索兜底/豆瓣降级）：保持「只填空」语义，没带本地化字段的结果
- *   不能把已有简介清掉。
- *
- * 空白串一律视为「没有」：TMDB 经常用 `""` 表示缺翻译，不能让它盖掉旧值或留在库里。
+ * 用于「重新锁定」与「自动重刮到另一部作品」时决定是否保留手动图片锁：
+ * - Bangumi 候选按 bangumiId 比对；
+ * - TMDB 候选优先按 tmdbId（要求媒体类型与条目类型一致，避免电影/剧集 id 撞号），
+ *   没有 tmdbId 时再按 imdbId 比对；
+ * - 条目尚无任何身份信息时返回 false（保守清锁，与原行为一致）。
  */
+internal fun sameScrapedWork(entry: LibraryEntry, hit: ScrapeHit): Boolean {
+    if (hit.source == "Bangumi") {
+        return entry.bangumiId != null && entry.bangumiId == hit.id
+    }
+    val hitIsTv = hit.mediaType == "tv"
+    val kindMatches = if (hitIsTv) {
+        entry.effectiveKind == MediaKind.SERIES
+    } else {
+        entry.effectiveKind == MediaKind.MOVIE
+    }
+    if (kindMatches && entry.tmdbId != null && entry.tmdbId == hit.id) return true
+    val hitImdb = hit.imdbId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    return entry.imdbId == hitImdb
+}
+
+/**
+ * 刮削结果 r 是否把条目指向了另一部作品（2.4.19 纯函数）：只比较双方都有的身份字段，
+ * 任一侧缺失视为「无法判定换作品」（不误清手动图片锁）。
+ */
+internal fun scrapedWorkChanged(entry: LibraryEntry, r: ScrapeResult): Boolean {
+    fun differs(old: Int?, fresh: Int?): Boolean = old != null && fresh != null && old != fresh
+    fun differsText(old: String?, fresh: String?): Boolean {
+        val a = old?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val b = fresh?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        return a != b
+    }
+    return differs(entry.tmdbId, r.tmdbId) ||
+        differs(entry.bangumiId, r.bangumiId) ||
+        differsText(entry.imdbId, r.imdbId)
+}
+
 /**
  * 刮削写回时海报 / 背景图的取值（2.4.1 纯函数）：
  * - 手动锁定（[LibraryEntry.posterLocked] / [LibraryEntry.backdropLocked]）时保留当前值，
@@ -798,6 +836,16 @@ internal fun mergeArtworkUrls(
 internal fun mergeEpisodeStillUrl(file: MediaFile, freshStillUrl: String?): String? =
     if (file.stillLocked) file.stillUrl else freshStillUrl ?: file.stillUrl
 
+/**
+ * 本地化文本（片名/简介/单集标题/单集简介）的写回规则。
+ *
+ * - `strict = true`（本次结果是 TMDB 详情）：**严格按当前刮削语言**——新值为空就是空，
+ *   绝不回填旧语言文本，否则英文刮削后旧中文简介会残留成中英混排；
+ * - `strict = false`（搜索兜底/豆瓣降级）：保持「只填空」语义，没带本地化字段的结果
+ *   不能把已有简介清掉。
+ *
+ * 空白串一律视为「没有」：TMDB 经常用 `""` 表示缺翻译，不能让它盖掉旧值或留在库里。
+ */
 internal fun mergeLocalizedText(previous: String?, fresh: String?, strict: Boolean): String? {
     val cleanFresh = fresh?.takeIf { it.isNotBlank() }
     return if (strict) cleanFresh else cleanFresh ?: previous

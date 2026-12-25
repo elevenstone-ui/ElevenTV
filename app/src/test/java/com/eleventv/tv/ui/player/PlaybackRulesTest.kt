@@ -107,6 +107,25 @@ class PlaybackRulesTest {
         assertTrue(PlaybackRules.uniqueFiles(emptyList(), "any").isEmpty())
         assertEquals(1, PlaybackRules.uniqueFiles(listOf(ep("x", 1, 1)), "x").size)
     }
+    @Test
+    fun `同一集多个版本时选集优先保留高画质版本`() {
+        // 2.4.19：同一集放了 720P 与 4K 两个版本，去重后应留 4K 而不是看扫描顺序
+        val low = ep("low", 1, 1).copy(quality = "720P", sizeBytes = 1_000)
+        val high = ep("high", 1, 1).copy(quality = "4K", sizeBytes = 2_000)
+        val unique = PlaybackRules.uniqueFiles(listOf(low, high), "low")
+        // 正在播的那份仍必须保留，否则自动连播找不到自己
+        assertEquals(listOf("low"), unique.map { it.id })
+        // 当前播的不是其中任何一份时按画质取高
+        assertEquals(listOf("high"), PlaybackRules.uniqueFiles(listOf(low, high), "other").map { it.id })
+    }
+
+    @Test
+    fun `一文件多集按起始集参与排序与去重`() {
+        val multi = ep("multi", 1, 1).copy(episodeTo = 2)
+        val e3 = ep("e3", 1, 3)
+        val next = PlaybackRules.nextEpisode(PlaybackRules.uniqueFiles(listOf(multi, e3), "multi"), "multi")
+        assertEquals("e3", next?.id)
+    }
 
     // ---------------- shouldRestoreAudio ----------------
 

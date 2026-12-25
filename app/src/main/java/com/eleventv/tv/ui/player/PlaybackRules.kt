@@ -3,6 +3,7 @@ package com.eleventv.tv.ui.player
 import androidx.annotation.StringRes
 import com.eleventv.tv.R
 import com.eleventv.tv.data.model.MediaFile
+import com.eleventv.tv.ui.EpisodeFiles
 
 /**
  * 播放器的**纯判断**逻辑，不碰 ExoPlayer / Context / 仓库。
@@ -44,15 +45,12 @@ object PlaybackRules {
      *
      * 当前 id 优先是为了让 nextEpisode 还能找到自己：若把正在播的第二份剔掉，
      * `nextEpisode` 会因 `indexOfFirst` 落空而返回 null，变成静默不连播。
+     *
+     * 2.4.19：去重取舍交给 [EpisodeFiles.bestPerEpisode]——同集多版本（1080P 与 4K）
+     * 时留画质高的那份，画质相同仍保留先出现的，行为与旧版一致。
      */
-    fun uniqueFiles(files: List<MediaFile>, currentId: String): List<MediaFile> {
-        val byEpisode = LinkedHashMap<Int, MediaFile>()
-        for (f in files) {
-            val key = f.seasonNumber * 1000 + f.episodeNumber
-            if (byEpisode[key] == null || f.id == currentId) byEpisode[key] = f
-        }
-        return byEpisode.values.toList()
-    }
+    fun uniqueFiles(files: List<MediaFile>, currentId: String): List<MediaFile> =
+        EpisodeFiles.bestPerEpisode(files, preferredId = currentId)
 
     /**
      * 这一轮 `onTracksChanged` 是否该尝试恢复记住的音轨。

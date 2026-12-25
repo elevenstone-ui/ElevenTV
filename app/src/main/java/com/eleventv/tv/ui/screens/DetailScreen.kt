@@ -59,10 +59,12 @@ import com.eleventv.tv.data.model.LibraryEntry
 import kotlinx.coroutines.launch
 import com.eleventv.tv.data.model.MediaFile
 import com.eleventv.tv.data.model.MediaKind
+import com.eleventv.tv.data.model.episodeSpan
 import com.eleventv.tv.data.model.PlaybackRecord
 import com.eleventv.tv.data.repo.continueFileFor
 import com.eleventv.tv.data.repo.episodeLabel
 import com.eleventv.tv.ui.DetailText
+import com.eleventv.tv.ui.EpisodeFiles
 import com.eleventv.tv.ui.FocusRules
 import com.eleventv.tv.ui.FormatCompatText
 import com.eleventv.tv.ui.MovieVersions
@@ -148,11 +150,10 @@ fun DetailScreen(
         mutableIntStateOf(currentFile?.seasonNumber ?: seasonOrder.firstOrNull() ?: 1)
     }
 
-    // 同一集可能有两份文件（同一台 NAS 的 SMB 与 WebDAV 条目都启用时各扫了一遍，
-    // 合并后一个条目里同集重复）。按集号去重，否则选集列表里每集会显示两次。
-    // 文件表可能上百条，按条目/季/文件表缓存，别每次重组都重算一遍。
+    // 同一集可能有多份文件（SMB/WebDAV 各扫一遍，或 1080P 与 4K 两版）。2.4.19 起按
+    // 「画质优先、其次体积」挑一份（[EpisodeFiles]），不再无脑留第一份。
     val episodes = remember(entry.id, season, entry.files) {
-        entry.filesOfSeason(season).distinctBy { it.episodeNumber }
+        EpisodeFiles.bestPerEpisode(entry.filesOfSeason(season))
     }
     // 2.4.15：当前焦点所在的集（用于「标记已看/未看」按钮）；没聚焦过时默认最近播放/第一集
     var focusedEpisodeId by remember(entry.id, season) { mutableStateOf<String?>(null) }
@@ -491,8 +492,10 @@ fun DetailScreen(
                             val totalPart = seasonTotal?.let {
                                 pluralStringResource(R.plurals.detail_episodes, it, it)
                             }
-                            val inLibraryPart =
-                                stringResource(R.string.detail_in_library_fmt, episodes.size)
+                            val inLibraryPart = stringResource(
+                                R.string.detail_in_library_fmt,
+                                episodes.sumOf { it.episodeSpan },
+                            )
                             val arrowHint = stringResource(R.string.detail_arrow_hint)
                             val episodeLine = buildList {
                                 if (multiSeason) add(seasonPart)
@@ -557,6 +560,7 @@ fun DetailScreen(
                                         file.seasonNumber,
                                         file.episodeNumber,
                                         seasons.size,
+                                        file.episodeTo,
                                     ),
                                     title = if (isMovie) {
                                         entry.displayTitle
@@ -830,8 +834,15 @@ private fun InfoColumn(
                     // 总集数还没刮到时只报「库里 M 集」，绝不退化成「共 X 季」。
                     // 2.4.18：第 0 季特别篇不算进「X 季」和「库里 M 集」
                     val regularSeasons = SeasonDisplay.regular(entry.seasons)
-                    val regularEpisodes = entry.files.count { !SeasonDisplay.isSpecials(it.seasonNumber) }
-                    val inLibrary = if (regularEpisodes > 0) regularEpisodes else entry.files.size
+                    // 2.4.19：一文件多集按覆盖集数累加，不是文件个数
+                    val regularEpisodes = entry.files
+                        .filter { !SeasonDisplay.isSpecials(it.seasonNumber) }
+                        .sumOf { it.episodeSpan }
+                    val inLibrary = if (regularEpisodes > 0) {
+                        regularEpisodes
+                    } else {
+                        entry.files.sumOf { it.episodeSpan }
+                    }
                     val total = entry.totalEpisodes?.takeIf { it > 0 }
                     val multiSeason = regularSeasons.size > 1
                     when {

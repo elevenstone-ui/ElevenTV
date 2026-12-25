@@ -18,6 +18,7 @@ class ScannerEpKeyTest {
         season: Int,
         episode: Int,
         seasonKnown: Boolean,
+        episodeTo: Int? = null,
     ) = ParsedName(
         title = "万物生灵",
         year = 2016,
@@ -28,6 +29,7 @@ class ScannerEpKeyTest {
         quality = null,
         mergeKey = "series|万物生灵|show",
         seasonKnown = seasonKnown,
+        episodeTo = episodeTo,
     )
 
     @Test
@@ -56,5 +58,21 @@ class ScannerEpKeyTest {
         val keys = epKeySet(listOf(s1, s5), bucketHasKnownSeason = true)
         assertTrue("1-1" in keys)
         assertTrue("5-1" in keys)
+    }
+
+    @Test
+    fun `一文件多集按范围展开集键`() {
+        val multi = parsed(season = 1, episode = 1, seasonKnown = true, episodeTo = 3)
+        val keys = epKeySet(listOf(multi), bucketHasKnownSeason = true)
+        assertEquals(setOf("1-1", "1-2", "1-3"), keys)
+    }
+
+    @Test
+    fun `范围展开有上限且终点不大于起点时只算起始集`() {
+        assertEquals(listOf("1-5"), episodeRangeKeys("1", 5, 5))
+        assertEquals(listOf("1-5"), episodeRangeKeys("1", 5, 3))
+        // 跨度上限 100（防御异常文件名导致超大集合）
+        assertEquals(101, episodeRangeKeys("1", 1, 500).size)
+        assertEquals("1-101", episodeRangeKeys("1", 1, 500).last())
     }
 }

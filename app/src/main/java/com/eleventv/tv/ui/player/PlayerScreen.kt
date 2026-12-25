@@ -51,8 +51,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import com.eleventv.tv.R
+import com.eleventv.tv.data.health.PlaybackFailureKind
+import com.eleventv.tv.data.model.Decoder
 import com.eleventv.tv.ui.labelRes
 import com.eleventv.tv.data.repo.episodeNumberLabel
+import com.eleventv.tv.ui.screens.settings.playerFailureKindRes
 import com.eleventv.tv.ui.components.StateView
 import com.eleventv.tv.ui.components.TvButton
 import com.eleventv.tv.ui.components.TvButtonVariant
@@ -63,6 +66,7 @@ import com.eleventv.tv.ui.design.D
 import com.eleventv.tv.ui.design.G
 import com.eleventv.tv.ui.design.M
 import com.eleventv.tv.ui.design.T
+import java.util.Locale
 
 /**
  * 全屏播放界面。
@@ -221,9 +225,11 @@ fun PlayerScreen(state: PlayerState, modifier: Modifier = Modifier) {
 
         state.error?.let { message ->
             val decodeError = state.errorIsDecode
+            val diagnostics = state.errorInfo?.let { errorDiagnostics(it) }.orEmpty()
             StateView(
                 title = stringResource(R.string.player_play_failed),
                 description = message,
+                errorCode = diagnostics,
                 iconRes = R.drawable.ic_alert,
                 action = {
                     // 遥控器按键不走 Compose 焦点（PlayerActivity.onKeyDown 全交给 state.handleKey），
@@ -257,6 +263,73 @@ fun PlayerScreen(state: PlayerState, modifier: Modifier = Modifier) {
                 },
             )
         }
+    }
+}
+
+/**
+ * 错误页诊断行（2.4.19）：失败类型 · 错误码 · 协议 · 解码方式 · 位置 · 已自动恢复次数，
+ * 第二行给恢复建议。字段来自 [PlaybackErrorInfo]，不含凭证或完整地址。
+ */
+@Composable
+private fun errorDiagnostics(info: PlaybackErrorInfo): String {
+    val parts = buildList {
+        add(stringResource(R.string.settings_player_failure_kind_fmt, stringResource(playerFailureKindRes(info.kind))))
+        val code = info.errorCodeName.ifBlank {
+            if (info.errorCode != 0) info.errorCode.toString() else ""
+        }
+        if (code.isNotBlank()) {
+            val codeText = info.httpStatus?.let { "$code (HTTP $it)" } ?: code
+            add(stringResource(R.string.settings_player_failure_code_fmt, codeText))
+        }
+        if (info.protocol.isNotBlank()) {
+            val protocol = when (info.protocol) {
+                "SMB" -> "SMB"
+                "WEBDAV" -> "WebDAV"
+                "NFS" -> "NFS"
+                "LOCAL" -> stringResource(R.string.protocol_local)
+                else -> info.protocol
+            }
+            add(stringResource(R.string.settings_player_failure_protocol_fmt, protocol))
+        }
+        if (info.decoder.isNotBlank()) {
+            val decoder = Decoder.entries.firstOrNull { it.name == info.decoder }
+                ?.let { stringResource(it.labelRes) }
+                ?: info.decoder
+            add(stringResource(R.string.settings_player_failure_decoder_fmt, decoder))
+        }
+        if (info.positionMs > 0L) {
+            add(stringResource(R.string.player_diag_position_fmt, formatPlaybackPosition(info.positionMs)))
+        }
+        if (info.attempts > 0) {
+            add(stringResource(R.string.player_diag_attempts_fmt, info.attempts))
+        }
+    }
+    val hint = stringResource(recoveryHintRes(recoveryHintFor(info.kind, info.fromStall)))
+    return parts.joinToString(" · ") + "\n" + hint
+}
+
+@Composable
+private fun recoveryHintRes(hint: PlaybackRecoveryHint): Int = when (hint) {
+    PlaybackRecoveryHint.CHECK_NETWORK -> R.string.player_hint_network
+    PlaybackRecoveryHint.SWITCH_DECODER -> R.string.player_hint_decoder
+    PlaybackRecoveryHint.TRUST_CERT -> R.string.player_hint_tls
+    PlaybackRecoveryHint.CHECK_FILE -> R.string.player_hint_file
+    PlaybackRecoveryHint.CHECK_AUTH -> R.string.player_hint_auth
+    PlaybackRecoveryHint.CHECK_PROTOCOL -> R.string.player_hint_protocol
+    PlaybackRecoveryHint.CHECK_FORMAT -> R.string.player_hint_format
+    PlaybackRecoveryHint.DRM_LIMITED -> R.string.player_hint_drm
+    PlaybackRecoveryHint.GENERIC -> R.string.player_hint_generic
+}
+
+private fun formatPlaybackPosition(ms: Long): String {
+    val total = (ms / 1000L).coerceAtLeast(0L)
+    val hours = total / 3600L
+    val minutes = (total % 3600L) / 60L
+    val seconds = total % 60L
+    return if (hours > 0L) {
+        String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.ROOT, "%d:%02d", minutes, seconds)
     }
 }
 

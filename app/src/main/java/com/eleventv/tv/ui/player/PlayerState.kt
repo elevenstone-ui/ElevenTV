@@ -198,6 +198,13 @@ class PlayerState(
     var errorIsDecode by mutableStateOf(false)
         private set
 
+    /**
+     * 当前错误页的诊断快照（2.4.19）：失败分类、错误码、协议、解码方式、位置与已自动恢复次数。
+     * 随 [error] 一起设置/清空；为 null 表示没有可展示的诊断信息。
+     */
+    var errorInfo by mutableStateOf<PlaybackErrorInfo?>(null)
+        private set
+
     var toast by mutableStateOf<String?>(null)
         private set
 
@@ -465,6 +472,7 @@ class PlayerState(
     init {
         if (boundServer == null) {
             error = context.getString(R.string.player_no_server)
+            errorInfo = PlaybackErrorInfo(kind = PlaybackFailureKind.UNKNOWN)
         } else {
             start(file, resumePositionOf(file))
         }
@@ -1699,6 +1707,11 @@ class PlayerState(
             isBuffering = false
             isPlaying = false
             errorFromStall = false
+            errorInfo = PlaybackErrorInfo(
+                kind = PlaybackFailureKind.UNKNOWN,
+                decoder = decoder.name,
+                positionMs = startMs,
+            )
             repo.reportPlaybackFailure(
                 PlayerFailureReport(
                     at = System.currentTimeMillis(),
@@ -1750,6 +1763,7 @@ class PlayerState(
         ended = false
         error = null
         errorIsDecode = false
+        errorInfo = null
         errorSelected = 0
         isBuffering = true
         durationMs = 0L
@@ -2010,6 +2024,15 @@ class PlayerState(
                         )
                     }
                     error = context.getString(R.string.player_timeout_fmt, tail)
+                    errorInfo = PlaybackErrorInfo(
+                        kind = PlaybackFailureKind.TRANSIENT_NETWORK,
+                        errorCodeName = "STALL_TIMEOUT",
+                        protocol = boundServer?.protocol?.name ?: "",
+                        decoder = decoder.name,
+                        positionMs = positionMs,
+                        attempts = autoRetryCount,
+                        fromStall = true,
+                    )
                     Log.w(TAG, "读取超时：${ioSummary()}")
                     // 2.4.10 审查 P2-3：卡顿超时也要写入播放故障报告（此前 STALL_TIMEOUT
                     // 是死枚举，健康面板与 NAS 健康记录看不到「NAS 假死 / 链路卡住」类故障）
@@ -2204,6 +2227,7 @@ class PlayerState(
             if (errorFromStall) {
                 errorFromStall = false
                 error = null
+                errorInfo = null
             }
             // 2.4.15：片头自动跳过 + 下一集预加载（都在 READY 后触发）
             maybeSkipIntro()
@@ -2307,6 +2331,7 @@ class PlayerState(
             error = null
             errorFromStall = false
             errorIsDecode = false
+            errorInfo = null
             errorSelected = 0
             isBuffering = true
             repo.reportPlaybackFailure(
@@ -2347,6 +2372,7 @@ class PlayerState(
             error = null
             errorFromStall = false
             errorIsDecode = false
+            errorInfo = null
             errorSelected = 0
             isBuffering = true
             applyDecoder(target, positionMs.coerceAtLeast(0L), autoPlay = true)
@@ -2357,18 +2383,29 @@ class PlayerState(
         // 2.4.13：错误页背后不再等首帧，结束等待并提交已有待定比例（没有就保留旧比例）
         handler.removeCallbacks(aspectFallback)
         applyAspectTransition(aspectTransition.forceCommit())
+        val failedAttempts = when (kind) {
+            PlaybackFailureKind.TRANSIENT_NETWORK -> autoRetryCount
+            PlaybackFailureKind.DECODER -> decoderFallbacks
+            else -> 0
+        }
         repo.reportPlaybackFailure(
             baseReport.copy(
-                attempt = when (kind) {
-                    PlaybackFailureKind.TRANSIENT_NETWORK -> autoRetryCount
-                    PlaybackFailureKind.DECODER -> decoderFallbacks
-                    else -> 0
-                },
+                attempt = failedAttempts,
                 outcome = PlayerFailureOutcome.FAILED,
             ),
         )
         errorFromStall = false
         errorIsDecode = kind == PlaybackFailureKind.DECODER
+        errorInfo = PlaybackErrorInfo(
+            kind = kind,
+            errorCode = e.errorCode,
+            errorCodeName = codeName,
+            httpStatus = httpStatus,
+            protocol = boundServer?.protocol?.name ?: "",
+            decoder = decoder.name,
+            positionMs = baseReport.positionMs,
+            attempts = failedAttempts,
+        )
         error = if (davTlsFailure) {
             context.getString(R.string.player_err_webdav_tls)
         } else when (kind) {

@@ -436,4 +436,68 @@ class FilenameParserTest {
     fun `文件名没写编码时返回空而不是拿扩展名猜`() {
         assertNull(parse("a.2160p.BluRay.mkv", "m/a.mkv").codec)
     }
+
+    // ---------------- 一文件多集（2.4.19） ----------------
+
+    @Test
+    fun `连字符与连续 E 写法识别多集范围`() {
+        val a = parse("Show.S01E01-E02.1080p.mkv", "剧集/Show/Show.S01E01-E02.1080p.mkv")
+        assertEquals(1, a.season)
+        assertEquals(1, a.episode)
+        assertEquals(2, a.episodeTo)
+        assertEquals("1080P", a.quality)
+
+        val b = parse("Show.S01E01E02.1080p.mkv", "剧集/Show/Show.S01E01E02.1080p.mkv")
+        assertEquals(1, b.episode)
+        assertEquals(2, b.episodeTo)
+
+        val c = parse("Show.S01E01-02.1080p.mkv", "剧集/Show/Show.S01E01-02.1080p.mkv")
+        assertEquals(1, c.episode)
+        assertEquals(2, c.episodeTo)
+    }
+
+    @Test
+    fun `1x 与纯 E 写法也识别多集范围`() {
+        val a = parse("Show.1x01-02.mkv", "剧集/Show/Show.1x01-02.mkv")
+        assertEquals(1, a.season)
+        assertEquals(1, a.episode)
+        assertEquals(2, a.episodeTo)
+
+        val b = parse("Show.E01-E02.mkv", "剧集/Show/Show.E01-E02.mkv")
+        assertEquals(1, b.episode)
+        assertEquals(2, b.episodeTo)
+    }
+
+    @Test
+    fun `单集与分辨率数字不被误判为集数范围`() {
+        assertNull(parse("Show.S01E01.1080p.mkv", "剧集/Show/Show.S01E01.1080p.mkv").episodeTo)
+        assertNull(parse("Show.S01E01-1080p.mkv", "剧集/Show/Show.S01E01-1080p.mkv").episodeTo)
+        assertNull(parse("Show.S01E01.mkv", "剧集/Show/Show.S01E01.mkv").episodeTo)
+    }
+
+    @Test
+    fun `范围终点不大于起点或跨度过大时不采用`() {
+        assertNull(parse("Show.S01E05-05.mkv", "剧集/Show/Show.S01E05-05.mkv").episodeTo)
+        assertNull(parse("Show.S01E05-03.mkv", "剧集/Show/Show.S01E05-03.mkv").episodeTo)
+        assertNull(parse("Show.S01E01-E200.mkv", "剧集/Show/Show.S01E01-E200.mkv").episodeTo)
+    }
+
+    @Test
+    fun `字幕组写法与音频声道不误判范围`() {
+        val dash = parse("[Group] Show - 01-02 [1080p].mkv", "剧集/Show/[Group] Show - 01-02 [1080p].mkv")
+        assertEquals(1, dash.episode)
+        assertEquals(2, dash.episodeTo)
+        assertNull(parse("Show.S01E01 - 2.0ch.mkv", "剧集/Show/Show.S01E01 - 2.0ch.mkv").episodeTo)
+        assertNull(parse("Show.S01E01 - 8bit.mkv", "剧集/Show/Show.S01E01 - 8bit.mkv").episodeTo)
+    }
+
+    @Test
+    fun `特别篇与第0集不解析范围`() {
+        val sp = parse("Show.S01SP01-E02.mkv", "剧集/Show/Show.S01SP01-E02.mkv")
+        assertEquals(0, sp.episode)
+        assertNull(sp.episodeTo)
+        val zero = parse("Show.S01E00-E01.mkv", "剧集/Show/Show.S01E00-E01.mkv")
+        assertEquals(0, zero.episode)
+        assertNull(zero.episodeTo)
+    }
 }

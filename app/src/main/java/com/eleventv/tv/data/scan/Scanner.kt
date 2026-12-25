@@ -412,6 +412,7 @@ class Scanner internal constructor(
                     modifiedAt = r.modifiedAt,
                     seasonNumber = parsed.season ?: 1,
                     episodeNumber = parsed.episode ?: 1,
+                    episodeTo = parsed.episodeTo,
                     seasonKnown = parsed.season != null,
                     episodeKnown = parsed.episode != null,
                     kindOverride = r.kindOverride,
@@ -1360,13 +1361,26 @@ internal fun numericEpisodeDirMap(
  */
 internal fun epKeySet(parsed: List<ParsedName>, bucketHasKnownSeason: Boolean): Set<String> {
     if (!bucketHasKnownSeason) {
-        return parsed.mapNotNullTo(HashSet()) { p ->
-            p.episode?.let { ep -> "${p.season}-$ep" }
+        return parsed.flatMapTo(HashSet()) { p ->
+            p.episode?.let { ep -> episodeRangeKeys(p.season.toString(), ep, p.episodeTo) }.orEmpty()
         }
     }
-    return parsed.mapNotNullTo(HashSet()) { p ->
-        if (p.seasonKnown) p.episode?.let { ep -> "${p.season}-$ep" } else null
+    return parsed.flatMapTo(HashSet()) { p ->
+        if (p.seasonKnown) {
+            p.episode?.let { ep -> episodeRangeKeys(p.season.toString(), ep, p.episodeTo) }.orEmpty()
+        } else {
+            emptyList()
+        }
     }
+}
+
+/**
+ * 一个文件（或解析结果）覆盖的集键集合（2.4.19）：一文件多集按范围展开，
+ * 让同名消歧与防误合并的「集号撞车」判定知道 `E01-E02` 同时占了第 1、2 集。
+ */
+internal fun episodeRangeKeys(season: String, episode: Int, episodeTo: Int?): List<String> {
+    val last = episodeTo?.takeIf { it > episode }?.coerceAtMost(episode + 100) ?: episode
+    return (episode..last).map { "$season-$it" }
 }
 
 /**
@@ -1522,10 +1536,12 @@ private class TvFallbackCluster(
 
 /** 条目里可识别的「季-集」集合；集号没识别出来的文件不参与判断（空集合 = 不比集号） */
 private fun entryEpisodeKeys(e: LibraryEntry): Set<String> =
-    e.files.mapNotNullTo(HashSet()) { f ->
-        if (!f.episodeKnown) return@mapNotNullTo null
-        // 季号未识别时按第 1 季算，与扫描阶段 epKeySet 的兜底口径一致
-        "${if (f.seasonKnown) f.seasonNumber else 1}-${f.episodeNumber}"
+    e.files.flatMapTo(HashSet()) { f ->
+        if (!f.episodeKnown) return@flatMapTo emptyList()
+        // 季号未识别时按第 1 季算，与扫描阶段 epKeySet 的兜底口径一致；
+        // 一文件多集（2.4.19）按范围展开，防止 E01-E02 与别的剧的 E02 误合并
+        val season = if (f.seasonKnown) f.seasonNumber else 1
+        episodeRangeKeys(season.toString(), f.episodeNumber, f.episodeTo)
     }
 
 /**

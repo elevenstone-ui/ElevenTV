@@ -1,5 +1,15 @@
 # 版本更新记录
 
+- **2.4.19-webdav**（versionCode 175）
+- 交付文件：`ElevenTV-2.4.19-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.19.zip`
+- 本版变化：**借鉴 BoxPlayer 的最后三项体验改进**（一文件多集分组、播放器错误页诊断、刮削数据保护）——
+  - **一文件多集分组**：`MediaFile` 新增 `episodeTo`（旧库 JSON 缺字段按 null 兼容）与扩展属性 `episodeSpan`（覆盖集数，上限 101）；`LibraryEntry.episodeCount` 与各处集数统计（`Mappers.subtitleMeta`、`HomeFeed.metaOf`、详情页头部与每季统计）改为按 `episodeSpan` 累加。`FilenameParser` 新增范围解析 `episodeRangeAfter`：支持 `S01E01-E02`、`S01E01E02`、`S01E01-02`、`1x01-02`、`E01-E02`、字幕组 `- 01-02`，只接受终点大于起点且跨度 ≤100 的范围；裸数字范围用 `(?!\.\d{1,2}(?!\d))` 挡住 `- 2.0ch` 这类声道写法，`- 8bit` / `-1080p` / 4 位年份不被误认，SP 与第 0 集不解析范围。`Scanner` 的 `epKeySet` / `entryEpisodeKeys` 按范围展开集键（新增 `episodeRangeKeys`），让同名消歧与防误合并知道 `E01-E02` 同时占了第 1、2 集。角标与标签统一显示范围：`SeasonDisplay.episodeBadge`、`MediaFile.episodeLabel` / `episodeNumberLabel`、剧照弹窗胶囊（`E01-02` / `S2E03-04` / `SP01-02`）。
+  - **同一集多份文件取舍**：新增纯逻辑 `EpisodeFiles.bestPerEpisode`（按 (季, 集) 归组，正在播的优先，否则画质高者、体积大者、先出现者），详情页选集列表与 `PlaybackRules.uniqueFiles`（自动连播）都改用它，不再无脑留第一份；`uniqueFiles` 旧行为（当前播放优先、先出现优先）保持。
+  - **播放器错误页诊断增强**：新增纯函数 `recoveryHintFor(kind, fromStall)` 与枚举 `PlaybackRecoveryHint`（9 类失败各对应一条恢复建议，缓冲超时统一走网络方向），`PlayerState` 新增 `errorInfo: PlaybackErrorInfo?`（失败分类、错误码 / 名称、HTTP 状态、协议、解码方式、位置、已自动恢复次数、是否卡顿超时），随错误设置与清空（无服务器、起播、卡顿超时、自动重试 / 切解码、终局错误全覆盖）。错误页复用 `StateView.errorCode` 展示「失败类型 · 错误码 · 协议 · 解码方式 · 位置 · 已自动恢复 N 次」加一条恢复建议；`StateView` 的说明行限宽 560dp 居中，长诊断不再撑破版面。
+  - **刮削数据保护**：新增纯函数 `LibraryEntry.clearedScrapeKeepingManualArtwork()`：「清除刮削结果」对手动锁定匹配的条目整条保留，其余条目清掉自动刮削元数据，但保留用户手动锁定的海报 / 背景图 / 单集剧照 / 系列封面及其锁标记（系列封面被锁时连同 `franchise` 系列名一起保留，否则下次刮削会把「系列从无到有」当换系列清掉封面锁；锁在但 URL 为空的脏数据按未锁定处理）。新增 `sameScrapedWork(entry, hit)` 与 `scrapedWorkChanged(entry, r)`：`Scraper.lockTo` 重新锁定、`LocalRepository.lockMatch` 失败兜底、`Scraper.applyResult` 自动重刮都改为「同一部作品保留手动图片锁，改选 / 刮到另一部作品才清锁」；解除匹配（`unlockMatch` / `hit == null`）不再顺手清掉手动图片锁，改由后续自动刮削按作品身份变化决定。
+  - 三语字符串新增 11 键（`player_diag_position_fmt`、`player_diag_attempts_fmt`、`player_hint_*` 9 键）、改写 1 键（`settings_clear_confirm_text` 注明手动锁定图片会保留），三种语言键集一致，各 1021 条。
+  - 单测新增 27 例：`FilenameParserTest` 6 例（连字符 / 连续 E、1x 与纯 E、分辨率不误判、终点非法 / 跨度上限、特别篇与第 0 集、字幕组与音频声道）、`EpisodeFilesTest` 6 例（画质、体积、正在播优先、顺序与分季、未知画质、空与单份）、`PlaybackRulesTest` 2 例（同集多版本、多集文件参与连播）、`SeasonDisplayTest` 1 例、`EpisodeLabelTest` 3 例（范围标签、顶栏集号、span 计数）、`ScannerEpKeyTest` 2 例（范围展开、上限与非法终点）、`PlayerRecoveryTest` 2 例（恢复建议全覆盖、诊断快照）、`ArtworkTest` 5 例（清空保留手锁图片与系列名、锁定匹配不碰与脏锁、同一作品判定、换作品判定、自动刮削同作品保留 / 换作品清锁）；总数 1139。
+
 - **2.4.18-webdav**（versionCode 174）
 - 交付文件：`ElevenTV-2.4.18-webdav-debug.apk`、`ElevenTV-2.0-src-2.4.18.zip`
 - 本版变化：**首页栏目自定义 + 特别篇单独分组**——

@@ -425,7 +425,7 @@ private fun playerFailureOutcomeRes(outcome: PlayerFailureOutcome): Int = when (
     PlayerFailureOutcome.FAILED -> R.string.player_failure_outcome_failed
 }
 
-private fun playerFailureKindRes(kind: PlaybackFailureKind): Int = when (kind) {
+internal fun playerFailureKindRes(kind: PlaybackFailureKind): Int = when (kind) {
     PlaybackFailureKind.TRANSIENT_NETWORK -> R.string.player_failure_kind_network
     PlaybackFailureKind.DECODER -> R.string.player_failure_kind_decoder
     PlaybackFailureKind.TLS_TRUST -> R.string.player_failure_kind_tls

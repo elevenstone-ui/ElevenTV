@@ -6,6 +6,7 @@ import com.eleventv.tv.data.model.MetaItem
 import com.eleventv.tv.data.model.PlaybackRecord
 import com.eleventv.tv.data.model.PosterBadge
 import com.eleventv.tv.data.model.TitleSummary
+import com.eleventv.tv.data.model.episodeSpan
 import com.eleventv.tv.data.repo.continueFileFor
 import com.eleventv.tv.data.repo.episodeLabel
 import com.eleventv.tv.data.repo.toSummary
@@ -138,14 +139,17 @@ object HomeFeed {
         entry.year?.let { add(MetaItem.Text(it.toString())) }
         add(MetaItem.Kind(entry.kind))
         entry.genres.take(2).forEach { add(MetaItem.Text(it)) }
-        // 2.4.18：第 0 季是特别篇，不算进「共 N 季」和「N 集」
+        // 2.4.18：第 0 季是特别篇，不算进「共 N 季」和「N 集」；2.4.19：一文件多集按范围累加
         val regularSeasons = SeasonDisplay.regular(entry.seasons)
-        val regularFiles = entry.files.count { !SeasonDisplay.isSpecials(it.seasonNumber) }
+        val regularFiles = entry.files
+            .filter { !SeasonDisplay.isSpecials(it.seasonNumber) }
+            .sumOf { it.episodeSpan }
         when {
             entry.kind == MediaKind.MOVIE -> entry.runtimeMin?.let { add(MetaItem.Minutes(it)) }
             regularSeasons.size > 1 -> add(MetaItem.Seasons(regularSeasons.size))
             regularFiles > 0 -> add(MetaItem.Episodes(regularFiles))
-            else -> entry.files.size.takeIf { it > 0 }?.let { add(MetaItem.Episodes(it)) }
+            else -> entry.files.sumOf { it.episodeSpan }.takeIf { it > 0 }
+                ?.let { add(MetaItem.Episodes(it)) }
         }
     }
 

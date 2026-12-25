@@ -22,15 +22,30 @@ object SeasonDisplay {
     /**
      * 集号角标：特别篇（第 0 季）用 `SP01`；0 号集（特别篇但季号未知或已标季）
      * 沿用 `Sp` / `S2Sp`；单季 `E03`，多季 `S2E03`。
+     *
+     * 2.4.19：一文件多集（[episodeTo] > [episodeNumber]）写成范围，如 `E01-02`、
+     * `S1E01-02`、`SP01-02`。
      */
-    fun episodeBadge(seasonNumber: Int, episodeNumber: Int, seasonCount: Int): String {
+    fun episodeBadge(
+        seasonNumber: Int,
+        episodeNumber: Int,
+        seasonCount: Int,
+        episodeTo: Int? = null,
+    ): String {
+        val last = episodeTo?.takeIf { it > episodeNumber }
         if (seasonNumber == 0) {
-            return if (episodeNumber <= 0) "SP" else "SP" + episodeNumber.toString().padStart(2, '0')
+            val head = if (episodeNumber <= 0) "SP" else "SP" + episodeNumber.toString().padStart(2, '0')
+            return if (last != null) "$head-${last.toString().padStart(2, '0')}" else head
         }
         if (episodeNumber == 0) {
             return if (seasonCount > 1 || seasonNumber > 1) "S${seasonNumber}Sp" else "Sp"
         }
         val ep = episodeNumber.toString().padStart(2, '0')
-        return if (seasonCount > 1 || seasonNumber > 1) "S${seasonNumber}E$ep" else "E$ep"
+        val range = if (last != null) "-${last.toString().padStart(2, '0')}" else ""
+        return if (seasonCount > 1 || seasonNumber > 1) {
+            "S${seasonNumber}E$ep$range"
+        } else {
+            "E$ep$range"
+        }
     }
 }

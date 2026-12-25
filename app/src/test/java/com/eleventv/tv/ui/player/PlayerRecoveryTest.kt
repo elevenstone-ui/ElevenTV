@@ -118,4 +118,47 @@ class PlayerRecoveryTest {
         assertEquals(2, AUTO_RETRY_MAX_ATTEMPTS)
         assertEquals(1, DECODER_FALLBACK_MAX)
     }
+
+    @Test
+    fun `恢复建议按失败分类映射且缓冲超时走网络方向`() {
+        val expected = mapOf(
+            PlaybackFailureKind.TRANSIENT_NETWORK to PlaybackRecoveryHint.CHECK_NETWORK,
+            PlaybackFailureKind.DECODER to PlaybackRecoveryHint.SWITCH_DECODER,
+            PlaybackFailureKind.TLS_TRUST to PlaybackRecoveryHint.TRUST_CERT,
+            PlaybackFailureKind.NOT_FOUND to PlaybackRecoveryHint.CHECK_FILE,
+            PlaybackFailureKind.AUTH to PlaybackRecoveryHint.CHECK_AUTH,
+            PlaybackFailureKind.CLEARTEXT to PlaybackRecoveryHint.CHECK_PROTOCOL,
+            PlaybackFailureKind.MALFORMED_MEDIA to PlaybackRecoveryHint.CHECK_FORMAT,
+            PlaybackFailureKind.DRM to PlaybackRecoveryHint.DRM_LIMITED,
+            PlaybackFailureKind.UNKNOWN to PlaybackRecoveryHint.GENERIC,
+        )
+        // 每个枚举值都必须有明确建议，新增分类忘了配会在这里红灯
+        assertEquals(PlaybackFailureKind.entries.size, expected.size)
+        for (kind in PlaybackFailureKind.entries) {
+            assertEquals(kind.name, expected[kind], recoveryHintFor(kind))
+        }
+        assertEquals(
+            PlaybackRecoveryHint.CHECK_NETWORK,
+            recoveryHintFor(PlaybackFailureKind.UNKNOWN, fromStall = true),
+        )
+    }
+
+    @Test
+    fun `诊断快照保留错误码与恢复次数供错误页展示`() {
+        val info = PlaybackErrorInfo(
+            kind = PlaybackFailureKind.DECODER,
+            errorCode = 2000,
+            errorCodeName = "ERROR_CODE_DECODING_FAILED",
+            httpStatus = null,
+            protocol = "SMB",
+            decoder = "Hardware",
+            positionMs = 125_000L,
+            attempts = 1,
+        )
+        assertEquals(PlaybackFailureKind.DECODER, info.kind)
+        assertEquals(2000, info.errorCode)
+        assertEquals("Hardware", info.decoder)
+        assertEquals(1, info.attempts)
+        assertFalse(info.fromStall)
+    }
 }

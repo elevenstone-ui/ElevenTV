@@ -98,3 +98,54 @@ fun shouldAutoFallbackDecoder(
     fallbacksUsed: Int,
     maxFallbacks: Int = DECODER_FALLBACK_MAX,
 ): Boolean = kind == PlaybackFailureKind.DECODER && fallbacksUsed < maxFallbacks
+
+/**
+ * 错误页展示的诊断快照（2.4.19）：失败分类、错误码、协议、解码方式、位置与已用自动恢复次数。
+ * 纯数据、不含凭证或完整地址；与持久化的 [com.eleventv.tv.data.health.PlayerFailureReport] 区分开，
+ * 后者落盘供健康面板使用，这里只服务当前错误页。
+ */
+data class PlaybackErrorInfo(
+    val kind: PlaybackFailureKind,
+    val errorCode: Int = 0,
+    val errorCodeName: String = "",
+    val httpStatus: Int? = null,
+    val protocol: String = "",
+    val decoder: String = "",
+    val positionMs: Long = 0L,
+    val attempts: Int = 0,
+    val fromStall: Boolean = false,
+)
+
+/** 错误页的恢复建议类型（与文案资源解耦，纯逻辑可单测）。 */
+enum class PlaybackRecoveryHint {
+    CHECK_NETWORK,
+    SWITCH_DECODER,
+    TRUST_CERT,
+    CHECK_FILE,
+    CHECK_AUTH,
+    CHECK_PROTOCOL,
+    CHECK_FORMAT,
+    DRM_LIMITED,
+    GENERIC,
+}
+
+/**
+ * 按失败分类给出恢复建议（2.4.19 纯函数）。
+ * 缓冲超时推断出的错误即使归类为瞬态网络，也按网络方向给建议。
+ */
+fun recoveryHintFor(kind: PlaybackFailureKind, fromStall: Boolean = false): PlaybackRecoveryHint =
+    if (fromStall) {
+        PlaybackRecoveryHint.CHECK_NETWORK
+    } else {
+        when (kind) {
+            PlaybackFailureKind.TRANSIENT_NETWORK -> PlaybackRecoveryHint.CHECK_NETWORK
+            PlaybackFailureKind.DECODER -> PlaybackRecoveryHint.SWITCH_DECODER
+            PlaybackFailureKind.TLS_TRUST -> PlaybackRecoveryHint.TRUST_CERT
+            PlaybackFailureKind.NOT_FOUND -> PlaybackRecoveryHint.CHECK_FILE
+            PlaybackFailureKind.AUTH -> PlaybackRecoveryHint.CHECK_AUTH
+            PlaybackFailureKind.CLEARTEXT -> PlaybackRecoveryHint.CHECK_PROTOCOL
+            PlaybackFailureKind.MALFORMED_MEDIA -> PlaybackRecoveryHint.CHECK_FORMAT
+            PlaybackFailureKind.DRM -> PlaybackRecoveryHint.DRM_LIMITED
+            PlaybackFailureKind.UNKNOWN -> PlaybackRecoveryHint.GENERIC
+        }
+    }

@@ -323,12 +323,14 @@ private fun ArtworkTab.toArtworkKind(): ArtworkKind = when (this) {
 /** 集号胶囊文字：与 [com.eleventv.tv.data.repo.episodeLabel] 的集号段一致（不含标题）。 */
 private fun stillChipLabel(file: MediaFile, multiSeason: Boolean): String {
     val withSeason = multiSeason || file.seasonNumber > 1
+    // 2.4.19：一文件多集写成范围（E1-2 / S1E1-2 / SP1-2）
+    val range = file.episodeTo?.takeIf { it > file.episodeNumber }?.let { "-$it" }.orEmpty()
     return when {
         file.episodeNumber == 0 -> if (withSeason) "S${file.seasonNumber}Sp" else "Sp"
         // 2.4.18：第 0 季是特别篇，用 SP 前缀，和 episodeLabel 口径一致
-        file.seasonNumber == 0 -> "SP${file.episodeNumber}"
-        withSeason -> "S${file.seasonNumber}E${file.episodeNumber}"
-        else -> "E${file.episodeNumber}"
+        file.seasonNumber == 0 -> "SP${file.episodeNumber}$range"
+        withSeason -> "S${file.seasonNumber}E${file.episodeNumber}$range"
+        else -> "E${file.episodeNumber}$range"
     }
 }
 
